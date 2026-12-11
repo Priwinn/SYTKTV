@@ -29,6 +29,10 @@ Click the SYTKTV Lyrics toolbar icon while a YouTube tab is active:
 
 Settings apply live to open YouTube tabs, no reload needed.
 
+Hover controls above the lyrics (same settings, in-player): hide (×, this
+video only — a "♪ Lyrics" pill brings it back), lines mode, font size,
+±250ms offset for this video, and the plain-lyrics auto-scroll toggle.
+
 ## Notes
 
 - YouTube only for now (YouTube Music/Spotify not covered).
