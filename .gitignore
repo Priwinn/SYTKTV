@@ -184,6 +184,8 @@ cython_debug/
 .vscode/
 next_up.txt
 play_counts.json
-qrcodes/youtube_qr.png
-qrcodes/spotify_qr.png
+play_counts.json.tmp
+vr_calibration.json.tmp
+qrcodes/*.png
 vr_calibration.json
+.spotify_user_token_cache
