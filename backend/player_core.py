@@ -15,6 +15,7 @@ from typing import Optional
 import pyautogui
 import pygetwindow as gw
 
+from backend.services import app_audio
 from backend.services.lrclib import LRCLibLyrics
 from backend.services.musixmatch import MusixmatchLyrics
 from backend.services.spotify_playlist import SpotifyPlaylist
@@ -100,6 +101,16 @@ class RandomPlayer:
 		self._demucs_sep_prewarm_started = False
 		# Vocal mix level to restore when VR is turned back on
 		self._vr_last_mix: Optional[float] = None
+		# Per-app output routing state (SoundVolumeView)
+		self._vr_apps_routed: bool = False
+		self._vr_global_routed: bool = False
+		self._vr_restore_device: Optional[str] = None
+		self._vr_restore_device_id: Optional[str] = None
+		self._vr_restore_app_guids: dict[str, str] = {}
+		self._vr_restore_output_index: Optional[int] = None
+		self._vr_output_override: Optional[int] = None
+		self._vr_output_device_pref: Optional[str] = os.getenv("SYTKTV_VR_OUTPUT_DEVICE", "").strip() or None
+		self._vr_devices_cache: Optional[tuple[float, list]] = None
 		# Load persisted play counts from disk if present
 		self._load_play_counts()
 
@@ -194,8 +205,145 @@ class RandomPlayer:
 
 		threading.Thread(target=_prewarm, daemon=True, name="demucs-prewarm").start()
 
+	def _route_apps_to_cable(self):
+		"""Point Spotify/browsers at the VB-CABLE input so their audio enters
+		the Demucs pipeline. Captures the pre-route default device once for
+		later restore. No-op when already routed or SYTKTV_AUTO_ROUTE=0."""
+		if self._vr_apps_routed or os.getenv("SYTKTV_AUTO_ROUTE", "1").strip() == "0":
+			return
+		svv = app_audio.find_soundvolumeview()
+		if not svv:
+			print("[app-audio] SoundVolumeView.exe not found (set SYTKTV_SVV_PATH or place it in tools/); routing skipped, route audio manually")
+			return
+		cable = app_audio.find_cable_input_name(svv)
+		if not cable:
+			print("[app-audio] no CABLE Input output device found; routing skipped")
+			return
+		if self._vr_restore_device is None:
+			self._vr_restore_device = app_audio.current_default_output_name(svv)
+			self._vr_restore_device_id = app_audio.current_default_output_id(svv)
+		if self._vr_restore_output_index is None:
+			# Pin playback to the pre-route default endpoint, resolved by its
+			# endpoint GUID (unambiguous) -> friendly name -> WASAPI index.
+			# (System default may differ from PortAudio's MME default, and
+			# several endpoints share the friendly name 'Altavoces'.)
+			pinned = None
+			try:
+				import sounddevice as sd
+
+				# Capture per-app restore endpoint GUIDs (prefer the row on
+				# the pre-route default endpoint, else first non-cable row).
+				rows = app_audio.svv_all_rows(svv)
+				cable_guid = None
+				for r in app_audio.svv_render_devices(svv):
+					if "cable" in (r.get("Name") or "").lower():
+						cable_guid = (r.get("Item ID") or "").lower()
+						break
+				for proc, app_name in (("Spotify.exe", "Spotify"), ("chrome.exe", "Google Chrome"),
+				                       ("msedge.exe", "Microsoft Edge"), ("firefox.exe", "Firefox")):
+					cands = []
+					for r in rows:
+						if r.get("Type") == "Application" and r.get("Name") == app_name:
+							guid = (r.get("Item ID") or "").split("|")[0].lower()
+							if guid and guid != cable_guid:
+								cands.append(guid)
+					chosen = next((g for g in cands if g == (self._vr_restore_device_id or "").lower()), cands[0] if cands else None)
+					if chosen:
+						self._vr_restore_app_guids[proc] = chosen
+				friendly = app_audio.endpoint_friendly_name(self._vr_restore_device_id)
+				if friendly:
+					hostnames = [h["name"] for h in sd.query_hostapis()]
+					pinned = app_audio.match_wasapi_output_index(friendly, sd.query_devices(), hostnames)
+				if pinned is None:
+					from vr.rt_audio_harness_demucs import get_system_default_output_index
+
+					pinned = int(get_system_default_output_index())
+			except Exception:
+				pinned = None
+			if pinned is not None:
+				self._vr_restore_output_index = pinned
+		for proc in ("Spotify.exe", "chrome.exe", "msedge.exe", "firefox.exe"):
+			app_audio.set_app_default_output(proc, cable, svv)
+		self._vr_apps_routed = True
+		# Spotify (Electron) does not reopen its audio endpoint for persisted
+		# per-app changes alone; switching the system default forces it.
+		if os.getenv("SYTKTV_ROUTE_GLOBAL", "1").strip() != "0":
+			if app_audio.set_default_device(cable, svv):
+				self._vr_global_routed = True
+
+	def _restore_app_routing(self):
+		if not self._vr_apps_routed and not self._vr_global_routed:
+			return
+		target = self._vr_restore_device
+		svv = app_audio.find_soundvolumeview()
+		if target:
+			for proc in ("Spotify.exe", "chrome.exe", "msedge.exe", "firefox.exe"):
+				guid = self._vr_restore_app_guids.get(proc)
+				app_audio.set_app_default_output(proc, guid or target, svv)
+			if self._vr_global_routed:
+				app_audio.set_default_device(self._vr_restore_device_id or target, svv)
+		self._vr_apps_routed = False
+		self._vr_global_routed = False
+
+	def list_vr_output_devices(self):
+		"""WASAPI output devices [(index, name)], cached for 5s."""
+		now = time.monotonic()
+		cache = self._vr_devices_cache
+		if cache is not None and now - cache[0] < 5.0:
+			return cache[1]
+		devices = app_audio.list_wasapi_outputs()
+		self._vr_devices_cache = (now, devices)
+		return devices
+
+	def resolve_vr_output_index(self) -> int:
+		"""Playback device for the Demucs harness: GUI override, else env
+		name pref, else pre-route captured device, else WASAPI default."""
+		if self._vr_output_override is not None:
+			return int(self._vr_output_override)
+		if self._vr_output_device_pref:
+			try:
+				import sounddevice as sd
+
+				hostnames = [h["name"] for h in sd.query_hostapis()]
+				idx = app_audio.match_wasapi_output_index(self._vr_output_device_pref, sd.query_devices(), hostnames)
+				if idx is not None:
+					return idx
+			except Exception:
+				pass
+		if self._vr_restore_output_index is not None:
+			return int(self._vr_restore_output_index)
+		from vr.rt_audio_harness_demucs import get_system_default_output_index
+
+		return int(get_system_default_output_index())
+
+	def _restart_demucs_if_running(self):
+		if self._demucs_live_thread and self._demucs_live_thread.is_alive():
+			self.stop_demucs_live_processing()
+			self.start_demucs_live_processing()
+
+	def set_vr_output_override(self, idx):
+		"""Pin harness playback to a sounddevice index (None = auto)."""
+		self._vr_output_override = int(idx) if idx is not None else None
+		self._restart_demucs_if_running()
+
+	def set_vr_output_by_name(self, name: str):
+		"""Pin harness playback to the first WASAPI output whose name
+		contains `name` (case-insensitive). Returns (index, full_name)."""
+		needle = (name or "").strip().lower()
+		if not needle:
+			return None
+		for idx, dev_name in self.list_vr_output_devices():
+			if needle in dev_name.lower():
+				self.set_vr_output_override(idx)
+				return idx, dev_name
+		return None
+
 	def activate_demucs_vr(self):
-		"""VR ON: start Demucs separation, restoring the pre-off mix level."""
+		"""VR ON: route app audio to the cable (incl. the system default so
+		existing sessions migrate), start Demucs separation restoring the
+		pre-off mix level. No song restart: relies on the default switch
+		migrating the running app sessions."""
+		self._route_apps_to_cable()
 		self.start_demucs_live_processing()
 		controller = self.get_demucs_mix_controller()
 		if self._vr_last_mix is not None:
@@ -203,14 +351,19 @@ class RandomPlayer:
 		print(f"[demucs-vr] ON (vocal mix {controller.get_vocal_mix():.2f})")
 
 	def deactivate_demucs_vr(self):
-		"""VR OFF: passthrough at mix 1.0 (separation off, audio keeps flowing)."""
+		"""VR OFF: set passthrough mix 1.0 and restore per-app routing.
+		The pipeline keeps running (passthrough = original audio through the
+		unified alignment delay). No song restart and no pipeline stop: the
+		default switch migrates sessions back to the speakers."""
 		controller = self._demucs_mix_controller
 		if controller is None:
 			print("[demucs-vr] OFF (was not active)")
+			self._restore_app_routing()
 			return
 		self._vr_last_mix = controller.get_vocal_mix()
 		controller.set_vocal_mix(1.0)
 		print("[demucs-vr] OFF (passthrough)")
+		self._restore_app_routing()
 
 	def reset_demucs_vr(self):
 		"""Restart Demucs processing cleanly if it is running."""
@@ -250,7 +403,10 @@ class RandomPlayer:
 		if "Windows WASAPI" not in [api["name"] for api in demucs_live.sd.query_hostapis()]:
 			raise RuntimeError("Windows WASAPI host API was not found.")
 
-		output_index = demucs_live.get_system_default_output_index()
+		# Playback device: GUI override > env pref > pre-route captured
+		# device > WASAPI system default. Never blindly use the current
+		# system default: VR routing may have switched it to CABLE Input.
+		output_index = self.resolve_vr_output_index()
 		preferred_input_host = demucs_live.hostapi_name_for_device(output_index)
 		input_index = demucs_live.find_vb_cable_input(preferred_host_name=preferred_input_host)
 		if input_index is None:
@@ -942,6 +1098,7 @@ class RandomPlayer:
 
 	def stop_menu_window(self):
 		"""Stop the Next Up (Menu) GUI window if running."""
+		self._restore_app_routing()
 		self.stop_demucs_live_processing()
 		if self._next_up_window:
 			self._next_up_window.stop()

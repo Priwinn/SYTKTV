@@ -147,6 +147,19 @@ def main():
                     print(f"  {i}. {track.title} by {track.artist} ({track.platform.upper()})")
             else:
                 print("\n📋 Queue is empty.")
+        elif choice == "out" or choice.startswith("out "):
+            arg = choice[3:].strip()
+            if not arg:
+                print("\nVR output devices (WASAPI):")
+                for idx, name in player.list_vr_output_devices():
+                    print(f"  [{idx}] {name}")
+                print(f"Current: [{player.resolve_vr_output_index()}]")
+            elif arg == "default":
+                player.set_vr_output_override(None)
+                print(f"VR output: system default (resolved [{player.resolve_vr_output_index()}])")
+            else:
+                res = player.set_vr_output_by_name(arg)
+                print(f"VR output: {res}" if res else f"No WASAPI output matching '{arg}'")
         else:
             player.play_random()
 

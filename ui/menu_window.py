@@ -45,6 +45,15 @@ class Menu:
 
 	def stop(self):
 		self._running.clear()
+		# Window closed (X button): restore app audio routing so the system
+		# default isn't stranded on CABLE Input (Quit button path restores
+		# via player.stop_menu_window; this covers the WM_DELETE_WINDOW path).
+		try:
+			restore = getattr(self.player, "_restore_app_routing", None)
+			if callable(restore):
+				restore()
+		except Exception:
+			pass
 		if self.root:
 			self.root.quit()
 
@@ -427,6 +436,37 @@ class Menu:
 			b_qr = tk.Button(btn_frame, text="QR", command=_toggle_qr_display, font=btn_font, padx=10, pady=4)
 			b_quit = tk.Button(btn_frame, text="Quit", command=_quit_app, font=btn_font, padx=12, pady=6)
 
+			# VR playback (monitor) output selector
+			try:
+				_vr_devices = self.player.list_vr_output_devices()
+			except Exception:
+				_vr_devices = []
+			_vr_out_initial = "System default"
+			try:
+				_cur_idx = self.player.resolve_vr_output_index()
+				for _idx, _name in _vr_devices:
+					if _idx == _cur_idx and (getattr(self.player, "_vr_output_override", None) is not None or getattr(self.player, "_vr_output_device_pref", None)):
+						_vr_out_initial = _name
+						break
+			except Exception:
+				pass
+			vr_out_var = tk.StringVar(value=_vr_out_initial)
+
+			def _on_vr_out_selected(event=None):
+				try:
+					name = vr_out_var.get()
+					if name == "System default":
+						self.player.set_vr_output_override(None)
+						print("VR output: system default (captured at VR ON)")
+					else:
+						res = self.player.set_vr_output_by_name(name)
+						print(f"VR output: {res}")
+				except Exception as e:
+					_report("VR output select failed", e)
+
+			vr_out_combo = ttk.Combobox(btn_frame2, textvariable=vr_out_var, values=["System default"] + [_n for _i, _n in _vr_devices], state="readonly", width=34)
+			vr_out_combo.bind("<<ComboboxSelected>>", _on_vr_out_selected)
+
 			b_shuffle.pack(side="left", padx=8, pady=4)
 			b_next.pack(side="left", padx=8, pady=4)
 			b_pause.pack(side="left", padx=8, pady=4)
@@ -435,6 +475,7 @@ class Menu:
 			b_vron.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_vroff.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_voice_mix.pack(in_=btn_frame2, side="left", padx=8, pady=4)
+			vr_out_combo.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_adder.pack(side="right", padx=8, pady=4)
 			b_qr.pack(side="right", padx=8, pady=4)
 			b_quit.pack(side="right", padx=8, pady=4)

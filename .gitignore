@@ -189,3 +189,4 @@ vr_calibration.json.tmp
 qrcodes/*.png
 vr_calibration.json
 .spotify_user_token_cache
+tools/*.exe
