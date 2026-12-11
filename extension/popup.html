@@ -31,6 +31,16 @@
 
   <label class="row"><span>Auto-scroll plain lyrics</span><input type="checkbox" id="autoscroll" /></label>
 
+  <label class="row">
+    <span>Lyrics source</span>
+    <select id="source">
+      <option value="auto">Auto (Musixmatch → LRCLIB)</option>
+      <option value="musixmatch">Musixmatch only</option>
+      <option value="lrclib">LRCLIB only</option>
+      <option value="off">Off</option>
+    </select>
+  </label>
+
   <div class="section">
     <div class="row"><span>Global offset</span><span id="offsetVal" class="val">0 ms</span></div>
     <input type="range" id="offset" min="-10000" max="10000" step="250" />

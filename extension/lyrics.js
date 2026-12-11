@@ -226,11 +226,15 @@
     return null;
   }
 
-  async function fetchLyrics(meta) {
+  async function fetchLyrics(meta, sourcePref) {
+    const pref = ["auto", "musixmatch", "lrclib", "off"].includes(sourcePref) ? sourcePref : "auto";
+    if (pref === "off") return null;
+    if (pref === "lrclib") return fetchLrclib(meta);
+    let mxm = null;
     try {
-      const mxm = await fetchMusixmatch(meta);
-      if (mxm) return mxm;
+      mxm = await fetchMusixmatch(meta);
     } catch (e) { /* fall through */ }
+    if (mxm || pref === "musixmatch") return mxm;
     return fetchLrclib(meta);
   }
 

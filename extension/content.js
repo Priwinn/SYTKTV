@@ -13,7 +13,7 @@
   const STYLE_ID = "sytktv-lyrics-style";
   const OVERLAY_ID = "sytktv-lyrics-overlay";
   const PILL_ID = "sytktv-lyrics-show";
-  const DEFAULT_SETTINGS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0 };
+  const DEFAULT_SETTINGS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto" };
   const SIZE_STEPS = [0.9, 1.0, 1.25, 1.6, 2.2];
   const state = {
     videoId: null,
@@ -63,8 +63,11 @@
       if (area !== "local") return;
       if (changes.sytktvSettings || changes.sytktvVideoOffsets) {
         const wasEnabled = state.settings.enabled;
+        const wasSource = state.settings.source;
         loadSettings().then(() => {
-          if (!wasEnabled && state.settings.enabled) loadForCurrentVideo(true);
+          if ((!wasEnabled && state.settings.enabled) || wasSource !== state.settings.source) {
+            loadForCurrentVideo(true);
+          }
         });
       }
     });
@@ -270,7 +273,7 @@
     state.loading = true;
     let result = null;
     try {
-      result = await globalThis.SYTKTVLyrics.fetchLyrics(getMetadata());
+      result = await globalThis.SYTKTVLyrics.fetchLyrics(getMetadata(), state.settings.source);
     } catch (e) {
       result = null;
     }
