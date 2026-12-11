@@ -59,6 +59,8 @@ class RandomPlayer:
 		self._queue: list[Track] = []
 		# Next Up window handle (optional)
 		self._next_up_window = None
+		# Last browser window a tab was successfully focused in (tried first)
+		self._last_browser_window = None
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
 		# Optional Demucs live mix slider integration for the main menu UI.
@@ -313,8 +315,28 @@ class RandomPlayer:
 		if thread is not None and thread.is_alive():
 			thread.join(timeout=2.0)
 
+	def _wait_until(self, predicate, timeout: float = 0.5, interval: float = 0.02):
+		"""Poll predicate until it returns truthy or timeout expires.
+
+		Returns the predicate's truthy result, or None on timeout. Replaces
+		fixed sleeps: fast paths return almost immediately.
+		"""
+		deadline = time.monotonic() + timeout
+		while True:
+			result = predicate()
+			if result:
+				return result
+			if time.monotonic() >= deadline:
+				return None
+			time.sleep(interval)
+
 	def _focus_tab_by_title(self, search_title: str) -> Optional[gw.Window]:
-		"""Find and focus a browser tab containing the track title."""
+		"""Find and focus a browser tab containing the track title.
+
+		Polls for window activation/tab switches instead of fixed sleeps,
+		remembers the last-used browser window, and stops after one full
+		tab cycle instead of always pressing ctrl+tab up to 15 times.
+		"""
 
 		pyautogui.FAILSAFE = False
 
@@ -323,37 +345,78 @@ class RandomPlayer:
 		search_words = search_title.lower().split()[:3]
 		search_partial = " ".join(search_words) if search_words else search_title[:20].lower()
 
-		all_windows = gw.getAllWindows()
+		def _matches(title) -> bool:
+			if not title:
+				return False
+			title_lower = title.lower()
+			return search_partial in title_lower or any(word in title_lower for word in search_words if len(word) > 3)
 
-		# If not found directly, search through browser tabs
 		browser_windows = []
-		for win in all_windows:
-			if not win.title or not win.title.strip():
+		for win in gw.getAllWindows() or []:
+			try:
+				title = win.title
+			except Exception:
 				continue
-			title_lower = win.title.lower()
-			if any(b in title_lower for b in ["chrome", "edge", "firefox", "brave", "opera"]):
+			if not title or not title.strip():
+				continue
+			if any(b in title.lower() for b in ["chrome", "edge", "firefox", "brave", "opera"]):
 				browser_windows.append(win)
 
+		# Try the browser window that worked last time first
+		cached = getattr(self, "_last_browser_window", None)
+		if cached is not None and browser_windows:
+			cached_hwnd = getattr(cached, "_hWnd", None)
+			for idx, win in enumerate(browser_windows):
+				if cached_hwnd is not None and getattr(win, "_hWnd", None) == cached_hwnd:
+					browser_windows.insert(0, browser_windows.pop(idx))
+					break
+
 		for browser_win in browser_windows:
-			browser_win.activate()
-			time.sleep(0.3)
+			try:
+				browser_win.activate()
+			except Exception:
+				continue
 
-			original_title = browser_win.title
-			max_tabs = 15
+			target_hwnd = getattr(browser_win, "_hWnd", None)
 
-			for i in range(max_tabs):
-				current_win = gw.getActiveWindow()
-				if current_win and current_win.title:
-					title_lower = current_win.title.lower()
-					if search_partial in title_lower or any(word in title_lower for word in search_words if len(word) > 3):
-						return gw.getActiveWindow()
+			def _is_active():
+				active = gw.getActiveWindow()
+				if active is None:
+					return None
+				if target_hwnd is not None and getattr(active, "_hWnd", None) != target_hwnd:
+					return None
+				return active
+
+			if self._wait_until(_is_active, timeout=0.5) is None:
+				continue
+
+			visited_titles = set()
+			for _ in range(15):
+				active = gw.getActiveWindow()
+				if active is not None and _matches(active.title):
+					self._last_browser_window = browser_win
+					return active
+
+				current_title = active.title if active else None
+				if current_title:
+					visited_titles.add(current_title)
 
 				pyautogui.hotkey("ctrl", "tab")
-				time.sleep(0.2)
 
-				new_win = gw.getActiveWindow()
-				if new_win and new_win.title == original_title and i > 0:
-					break
+				def _title_changed():
+					new_active = gw.getActiveWindow()
+					if new_active is not None and new_active.title and new_active.title != current_title:
+						return new_active
+					return None
+
+				new_active = self._wait_until(_title_changed, timeout=0.3)
+				if new_active is None:
+					break  # Tab did not switch (likely the only tab)
+				if _matches(new_active.title):
+					self._last_browser_window = browser_win
+					return new_active
+				if new_active.title in visited_titles:
+					break  # Full cycle through this browser's tabs
 
 		return None
 
@@ -365,8 +428,14 @@ class RandomPlayer:
 		if not focused:
 			return False
 
+		focused_title = focused.title
 		pyautogui.hotkey("ctrl", "w")
-		time.sleep(0.2)
+
+		def _tab_closed():
+			active = gw.getActiveWindow()
+			return active is None or active.title != focused_title
+
+		self._wait_until(_tab_closed, timeout=0.5)
 		return True
 
 	def _navigate_in_same_tab(self, search_title: str, new_url: str) -> bool:
