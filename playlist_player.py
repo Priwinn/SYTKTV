@@ -141,8 +141,6 @@ def main():
             player.stop_current(wait_after=False)
         elif choice == "y":
             player.play_random_from_platform("youtube")
-        elif choice == "vr":
-            player.perform_vr_sequence()
         elif choice == "adder":
             player.toggle_show_adder_menu()
         elif choice == "shuffle":
