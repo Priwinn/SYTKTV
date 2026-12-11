@@ -26,6 +26,24 @@ def get_qr_lines(url: str) -> list[str]:
     return lines
 
 
+def print_qr_codes(spotify_lines: list[str], youtube_lines: list[str]) -> None:
+    """Print pre-generated QR lines side by side (or whichever exist)."""
+    if spotify_lines and youtube_lines:
+        print("\n📱 Spotify Playlist QR Code    📱 YouTube Playlist QR Code")
+        for i in range(max(len(spotify_lines), len(youtube_lines))):
+            s_line = spotify_lines[i] if i < len(spotify_lines) else ""
+            y_line = youtube_lines[i] if i < len(youtube_lines) else ""
+            print(f"{s_line}    {y_line}")
+    elif spotify_lines:
+        print("\n📱 Spotify Playlist QR Code:")
+        for line in spotify_lines:
+            print(line)
+    elif youtube_lines:
+        print("\n📱 YouTube Playlist QR Code:")
+        for line in youtube_lines:
+            print(line)
+
+
 def main():
     """Main entry point."""
     print("=" * 50)
@@ -72,42 +90,13 @@ def main():
     except Exception:
         pass
 
-    # Generate and display QR codes for playlist links
-    if youtube_url:
-        print("\n📱 YouTube Playlist QR Code:")
-        qr = qrcode.QRCode(version=1, box_size=1, border=1)
-        qr.add_data(youtube_url)
-        qr.make(fit=True)
-        qr.print_ascii()
-
-    if spotify_url:
-        print("\n📱 Spotify Playlist QR Code:")
-        qr = qrcode.QRCode(version=1, box_size=1, border=1)
-        qr.add_data(spotify_url)
-        qr.make(fit=True)
-        qr.print_ascii()
+    # Generate QR codes once; the URLs do not change during the session
+    spotify_lines = get_qr_lines(spotify_url) if spotify_url else []
+    youtube_lines = get_qr_lines(youtube_url) if youtube_url else []
+    print_qr_codes(spotify_lines, youtube_lines)
 
     # Main loop
     while True:
-        # Always display QR codes and commands
-        spotify_lines = get_qr_lines(spotify_url) if spotify_url else []
-        youtube_lines = get_qr_lines(youtube_url) if youtube_url else []
-
-        if spotify_lines and youtube_lines:
-            print("\n📱 Spotify Playlist QR Code    📱 YouTube Playlist QR Code")
-            max_len = max(len(spotify_lines), len(youtube_lines))
-            for i in range(max_len):
-                s_line = spotify_lines[i] if i < len(spotify_lines) else ""
-                y_line = youtube_lines[i] if i < len(youtube_lines) else ""
-                print(f"{s_line}    {y_line}")
-        elif spotify_lines:
-            print("\n📱 Spotify Playlist QR Code:")
-            for line in spotify_lines:
-                print(line)
-        elif youtube_lines:
-            print("\n📱 YouTube Playlist QR Code:")
-            for line in youtube_lines:
-                print(line)
 
         if player._queue:
             next_track = player._queue[0]
