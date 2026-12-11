@@ -16,6 +16,19 @@ and seeks stay accurate. No account or configuration needed.
 4. Open any YouTube music video — lyrics appear at the bottom of the player
    when a match is found.
 
+## Settings (toolbar popup)
+
+Click the SYTKTV Lyrics toolbar icon while a YouTube tab is active:
+
+- **Show lyrics** — master on/off (the × on the overlay does the same)
+- **Lines shown** — 1, 2 (current + next), or 3 (prev + current + next)
+- **Size** — Tiny → Maximum font scaling
+- **Auto-scroll plain lyrics** — advance unsynced lyrics proportionally
+- **Global offset** — ±10s slider (positive = lyrics later), all videos
+- **This video offset** — ±500ms buttons per video, stored per video ID
+
+Settings apply live to open YouTube tabs, no reload needed.
+
 ## Notes
 
 - YouTube only for now (YouTube Music/Spotify not covered).

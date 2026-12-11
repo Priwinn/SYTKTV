@@ -3,7 +3,11 @@
   "name": "SYTKTV Lyrics",
   "version": "0.1.0",
   "description": "Synced Musixmatch/LRCLIB lyrics overlay for YouTube (part of SYTKTV).",
-  "permissions": ["storage"],
+  "permissions": ["storage", "activeTab"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "SYTKTV Lyrics"
+  },
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://youtu.be/*",

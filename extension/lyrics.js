@@ -234,25 +234,34 @@
     return fetchLrclib(meta);
   }
 
-  // Pick the one line to show (KM-style single-line display).
+  // Pick the window of lines to show (KM-style display modes):
+  // mode 1 = current only, 2 = current+next, 3 = prev+current+next.
   // Synced: line whose timestamp <= pos. Unsynced: proportional to
-  // position/duration, like KM's plain-text auto-scroll.
-  function pickLine(lyrics, pos, duration) {
-    if (!lyrics || !lyrics.lines || !lyrics.lines.length) return "";
+  // position/duration (KM's plain-text auto-scroll), or static first
+  // lines when autoScroll is off. Returns [{text, current}].
+  function pickLine(lyrics, pos, duration, mode, autoScroll) {
+    if (!lyrics || !lyrics.lines || !lyrics.lines.length) return [];
     const lines = lyrics.lines;
-    if (!lyrics.synced) {
-      if (duration && Number.isFinite(duration) && duration > 0 && pos != null) {
-        const idx = Math.min(lines.length - 1, Math.max(0, Math.floor((pos / duration) * lines.length)));
-        return lines[idx][1];
+    let idx = 0;
+    if (lyrics.synced) {
+      idx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i][0] <= pos) idx = i;
+        else break;
       }
-      return lines[0][1];
+      if (idx < 0) idx = 0;
+    } else if (autoScroll !== false && duration && Number.isFinite(duration) && duration > 0 && pos != null) {
+      idx = Math.min(lines.length - 1, Math.max(0, Math.floor((pos / duration) * lines.length)));
     }
-    let idx = -1;
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i][0] <= pos) idx = i;
-      else break;
+    let start = idx;
+    let end = idx + 1;
+    if (mode >= 2) end = idx + 2;
+    if (mode >= 3) start = Math.max(0, idx - 1);
+    const out = [];
+    for (let i = start; i < Math.min(end, lines.length); i++) {
+      out.push({ text: lines[i][1], current: i === idx });
     }
-    return lines[idx < 0 ? 0 : idx][1];
+    return out;
   }
 
   global.SYTKTVLyrics = {

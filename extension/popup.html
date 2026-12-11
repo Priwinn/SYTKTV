@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <h1>SYTKTV Lyrics</h1>
+
+  <label class="row"><span>Show lyrics</span><input type="checkbox" id="enabled" /></label>
+
+  <label class="row">
+    <span>Lines shown</span>
+    <select id="mode">
+      <option value="1">1 line</option>
+      <option value="2">2 lines</option>
+      <option value="3">3 lines</option>
+    </select>
+  </label>
+
+  <label class="row">
+    <span>Size</span>
+    <select id="size">
+      <option value="0.9">Tiny</option>
+      <option value="1">Small</option>
+      <option value="1.25">Medium</option>
+      <option value="1.6">Large</option>
+      <option value="2.2">Maximum</option>
+    </select>
+  </label>
+
+  <label class="row"><span>Auto-scroll plain lyrics</span><input type="checkbox" id="autoscroll" /></label>
+
+  <div class="section">
+    <div class="row"><span>Global offset</span><span id="offsetVal" class="val">0 ms</span></div>
+    <input type="range" id="offset" min="-10000" max="10000" step="250" />
+    <div class="hint">Positive = lyrics appear later. Applies to all videos.</div>
+    <button id="resetOffset">Reset offset</button>
+  </div>
+
+  <div class="section">
+    <div class="row"><span>This video offset</span><span id="videoOffsetVal" class="val">—</span></div>
+    <div class="row btnrow">
+      <button id="videoMinus">−500 ms</button>
+      <button id="videoPlus">+500 ms</button>
+      <button id="videoReset">Reset video</button>
+    </div>
+    <div class="hint" id="videoLabel">No YouTube tab active</div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
