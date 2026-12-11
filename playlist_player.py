@@ -76,6 +76,11 @@ def main():
 
     # Initialize player through backend module boundary
     player = PlayerCore()
+    # Preload the Demucs separator in the background (VR buttons activate instantly)
+    try:
+        player.prewarm_demucs_model()
+    except Exception:
+        pass
     player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)
 
     if not player.all_tracks:

@@ -72,9 +72,17 @@ class RandomPlayer:
 			self._lyrics_offset = float(os.getenv("SYTKTV_LYRICS_OFFSET", "0") or 0)
 		except ValueError:
 			self._lyrics_offset = 0.0
+		try:
+			self._vr_delay_sec = max(0.0, float(os.getenv("SYTKTV_VR_DELAY_SEC", "0") or 0))
+		except ValueError:
+			self._vr_delay_sec = 0.0
+		self._vr_delay_active = False
 		self._lyrics_lock = threading.Lock()
 		self._lyrics_cache: dict[str, object] = {}
 		self._lyrics_pending: set[str] = set()
+		self._lyrics_generation = 0
+		_lyrics_source = os.getenv("SYTKTV_LYRICS_SOURCE", "auto").strip().lower()
+		self._lyrics_source = _lyrics_source if _lyrics_source in ("auto", "musixmatch", "lrclib", "off") else "auto"
 		self._musixmatch = MusixmatchLyrics()
 		self._lrclib = LRCLibLyrics()
 		# Whether to show who added tracks in the Next Up window
@@ -87,22 +95,13 @@ class RandomPlayer:
 		self._demucs_live_thread: Optional[threading.Thread] = None
 		self._demucs_live_harness = None
 		self._demucs_live_lock = threading.Lock()
-		# VR calibration points (can be updated via GUI)
-		# Structure:
-		#  'base': [(x1,y1),(x2,y2)]
-		#  'spotify_last': (x,y)
-		#  'youtube_last': (x,y)
-		#  'youtube_extra': (x,y)  # extra click for YouTube
-		self._vr_points = {
-			"base": [(1694, 69), (1640, 127)],
-			"spotify_last": (1640, 590),
-			"youtube_last": (1640, 640),
-			"youtube_extra": (1643, 20),
-		}
+		# Separator prewarmed at startup (consumed by first harness build)
+		self._prewarmed_separator = None
+		self._demucs_sep_prewarm_started = False
+		# Vocal mix level to restore when VR is turned back on
+		self._vr_last_mix: Optional[float] = None
 		# Load persisted play counts from disk if present
 		self._load_play_counts()
-		# Load persisted VR calibration if present
-		self._load_vr_points()
 
 	def _project_root(self) -> str:
 		return os.path.dirname(os.path.dirname(__file__))
@@ -134,53 +133,6 @@ class RandomPlayer:
 			json.dump(self.play_counts, f, indent=2, ensure_ascii=False)
 		os.replace(tmp, path)
 
-	def _vr_points_path(self) -> str:
-		return os.path.join(self._project_root(), "vr_calibration.json")
-
-	def _load_vr_points(self):
-		"""Load VR calibration points from JSON file into self._vr_points."""
-		path = self._vr_points_path()
-		if not os.path.exists(path):
-			return
-		with open(path, "r", encoding="utf-8") as f:
-			data = json.load(f)
-		if not isinstance(data, dict):
-			return
-		base = data.get("base")
-		if isinstance(base, list) and len(base) >= 2:
-			if (
-				isinstance(base[0], (list, tuple))
-				and isinstance(base[1], (list, tuple))
-				and len(base[0]) >= 2
-				and len(base[1]) >= 2
-			):
-				self._vr_points["base"] = [
-					(int(base[0][0]), int(base[0][1])),
-					(int(base[1][0]), int(base[1][1])),
-				]
-		for key in ("spotify_last", "youtube_last", "youtube_extra"):
-			v = data.get(key)
-			if isinstance(v, (list, tuple)) and len(v) >= 2:
-				self._vr_points[key] = (int(v[0]), int(v[1]))
-
-	def _save_vr_points(self):
-		"""Atomically save vr calibration to JSON on disk."""
-		path = self._vr_points_path()
-		tmp = path + ".tmp"
-		out = {}
-		b = self._vr_points.get("base", [])
-		if isinstance(b, (list, tuple)) and len(b) >= 2:
-			out["base"] = [[int(b[0][0]), int(b[0][1])], [int(b[1][0]), int(b[1][1])]]
-		else:
-			out["base"] = []
-		for key in ("spotify_last", "youtube_last", "youtube_extra"):
-			v = self._vr_points.get(key)
-			if isinstance(v, (list, tuple)) and len(v) >= 2:
-				out[key] = [int(v[0]), int(v[1])]
-		with open(tmp, "w", encoding="utf-8") as f:
-			json.dump(out, f, indent=2, ensure_ascii=False)
-		os.replace(tmp, path)
-
 	def get_demucs_mix_controller(self):
 		"""Return a shared StemMixController instance for live voice-mix UI."""
 		if self._demucs_mix_controller is not None:
@@ -205,6 +157,68 @@ class RandomPlayer:
 		except Exception as exc:
 			print(f"Failed to open Demucs mix slider: {exc}")
 			return False
+
+	def prewarm_demucs_model(self):
+		"""Load the Demucs separator (+ one warmup inference) in a background
+		thread so the first VR activation is fast. Called once at startup."""
+		if self._demucs_sep_prewarm_started:
+			return
+		self._demucs_sep_prewarm_started = True
+
+		def _prewarm():
+			try:
+				from vr import rt_audio_harness_demucs as demucs_live
+
+				separator = demucs_live.create_separator(
+					"demucs-vocals-inst",
+					demucs_model="htdemucs",
+					demucs_device="cuda",
+					demucs_segment_sec=demucs_live.parse_demucs_segment_arg("1"),
+					demucs_overlap=0.0,
+					demucs_loudness_match=True,
+					demucs_hop_sec=0.25,
+				)
+				# Warmup: feed one full window so CUDA kernels are compiled,
+				# then reset streaming state for clean live use.
+				import numpy as _np
+
+				for _ in range(4):
+					separator.separate(_np.zeros((12000, 2), dtype=_np.float32))
+				reset_stream = getattr(separator, "reset_stream", None)
+				if callable(reset_stream):
+					reset_stream()
+				self._prewarmed_separator = separator
+				print("[demucs] separator prewarmed and ready")
+			except Exception as exc:
+				print(f"[demucs] prewarm failed (will load lazily on VR activation): {exc}")
+
+		threading.Thread(target=_prewarm, daemon=True, name="demucs-prewarm").start()
+
+	def activate_demucs_vr(self):
+		"""VR ON: start Demucs separation, restoring the pre-off mix level."""
+		self.start_demucs_live_processing()
+		controller = self.get_demucs_mix_controller()
+		if self._vr_last_mix is not None:
+			controller.set_vocal_mix(self._vr_last_mix)
+		print(f"[demucs-vr] ON (vocal mix {controller.get_vocal_mix():.2f})")
+
+	def deactivate_demucs_vr(self):
+		"""VR OFF: passthrough at mix 1.0 (separation off, audio keeps flowing)."""
+		controller = self._demucs_mix_controller
+		if controller is None:
+			print("[demucs-vr] OFF (was not active)")
+			return
+		self._vr_last_mix = controller.get_vocal_mix()
+		controller.set_vocal_mix(1.0)
+		print("[demucs-vr] OFF (passthrough)")
+
+	def reset_demucs_vr(self):
+		"""Restart Demucs processing cleanly if it is running."""
+		was_running = bool(self._demucs_live_thread and self._demucs_live_thread.is_alive())
+		self.stop_demucs_live_processing()
+		if was_running:
+			self.start_demucs_live_processing()
+		print("[demucs-vr] reset")
 
 	def prewarm_demucs_mix_controller(self):
 		"""Initialize Demucs mix controller/UI in a background thread once."""
@@ -259,31 +273,35 @@ class RandomPlayer:
 		# streaming mode: 1s windows, 0.25s hops, center-emit — every sample
 		# keeps full 1s context while output delay is ~0.375s lookahead +
 		# inference instead of a full 1s block plus deep queueing. Queues
-		# are sized in hops (6 hops = 1.5s max capture depth).
+		# are sized in hops (4 hops = 1s max capture depth).
 		segment_sec = 1.0
 		hop_sec = 0.25
-		separator = demucs_live.create_separator(
-			"demucs-vocals-inst",
-			demucs_model="htdemucs",
-			demucs_device="cuda",
-			demucs_segment_sec=demucs_live.parse_demucs_segment_arg(str(segment_sec)),
-			demucs_overlap=0.0,
-			demucs_loudness_match=True,
-			demucs_hop_sec=hop_sec,
-		)
+		separator = self._prewarmed_separator
+		self._prewarmed_separator = None
+		if separator is None:
+			separator = demucs_live.create_separator(
+				"demucs-vocals-inst",
+				demucs_model="htdemucs",
+				demucs_device="cuda",
+				demucs_segment_sec=demucs_live.parse_demucs_segment_arg(str(segment_sec)),
+				demucs_overlap=0.0,
+				demucs_loudness_match=True,
+				demucs_hop_sec=hop_sec,
+			)
 
 		return demucs_live.LiveLoopbackHarness(
 			samplerate=48000,
 			channels=2,
 			blocksize=int(48000 * hop_sec),
-			latency_buffers=6,
+			latency_buffers=4,
 			gain=1.0,
 			input_device=input_index,
 			output_device=output_index,
 			separator=separator,
 			mix_controller=self.get_demucs_mix_controller(),
-			bypass_high_watermark=4,
-			bypass_low_watermark=2,
+			output_delay_sec=self._vr_delay_sec,
+			bypass_high_watermark=3,
+			bypass_low_watermark=1,
 			bypass_enabled=True,
 		)
 
@@ -291,6 +309,7 @@ class RandomPlayer:
 		"""Start the live Demucs processing harness on a background thread."""
 		with self._demucs_live_lock:
 			if self._demucs_live_thread and self._demucs_live_thread.is_alive():
+				self._vr_delay_active = self._vr_delay_sec > 0
 				return
 
 		def _runner():
@@ -323,13 +342,16 @@ class RandomPlayer:
 				with self._demucs_live_lock:
 					self._demucs_live_harness = None
 					self._demucs_live_thread = None
+					self._vr_delay_active = False
 
 		thread = threading.Thread(target=_runner, daemon=True)
 		self._demucs_live_thread = thread
+		self._vr_delay_active = self._vr_delay_sec > 0
 		thread.start()
 
 	def stop_demucs_live_processing(self):
 		"""Stop the live Demucs processing harness if it's running."""
+		self._vr_delay_active = False
 		with self._demucs_live_lock:
 			harness = self._demucs_live_harness
 			thread = self._demucs_live_thread
@@ -607,219 +629,6 @@ class RandomPlayer:
 		except Exception:
 			return False
 
-	def perform_vr_reset(self):
-		"""Bring a browser window to the foreground and click a predefined sequence of points that resets Voice Removal."""
-		pyautogui.FAILSAFE = False
-
-		# Try to find a browser window by common browser names
-		browser_keywords = ["chrome", "firefox", "edge", "brave", "opera"]
-		all_windows = gw.getAllWindows()
-		target_win = None
-		for w in all_windows:
-			if w.title and any(b in w.title.lower() for b in browser_keywords):
-				target_win = w
-				break
-
-		# Fallback: pick the first top-level window
-		if not target_win and all_windows:
-			target_win = all_windows[0]
-
-		if target_win:
-			target_win.activate()
-			time.sleep(0.3)
-
-		# Detect platform playing state and toggle fullscreen for YouTube
-		is_youtube = self.current_platform == "youtube"
-		is_spotify = self.current_platform == "spotify"
-
-		# Deactivate fullscreen if needed
-		if self.is_window_fullscreen(target_win):
-			pyautogui.press("f11")
-			time.sleep(0.2)
-			pyautogui.press("f")
-			time.sleep(0.2)
-			pyautogui.press("f")
-			time.sleep(0.2)
-
-		# Build the points list using calibration if available.
-		base = self._vr_points.get("base", [(1694, 69), (1640, 127)])
-		if is_youtube:
-			last = self._vr_points.get("youtube_last", (1640, 640))
-		else:
-			last = self._vr_points.get("spotify_last", (1640, 590))
-
-		points = list(base) + [last]
-		print(f"   [DEBUG] Performing VR reset (YouTube: {is_youtube}, Spotify: {is_spotify}), points={points}")
-		for x, y in points:
-			if pyautogui.pixel(x, y) == (76, 255, 0):
-				time.sleep(0.1)
-				pyautogui.click(x, y)
-				print("   [DEBUG] Detected green, turning it off and on")
-			time.sleep(0.3)
-			pyautogui.click(x, y)
-			time.sleep(0.1)
-			time.sleep(0.25)
-
-		if is_youtube:
-			time.sleep(0.2)
-			y_extra = self._vr_points.get("youtube_extra", (1643, 20))
-			pyautogui.click(y_extra[0], y_extra[1])
-			# Press F11 once more before restoring via 'f'
-			pyautogui.press("f11")
-			time.sleep(0.2)
-			# pyautogui.press('f')
-
-		# If Spotify was playing, press F11 again and bring the desktop Spotify app back to front
-		if is_spotify:
-			time.sleep(0.2)
-			pyautogui.press("f11")
-			time.sleep(0.1)
-			self._focus_spotify_app()
-
-	def perform_vr_on(self):
-		"""Perform VR ON sequence: click first point always; for remaining
-		points click only if the pixel at that coordinate is NOT green.
-		Returns set of playing pids like perform_vr_reset.
-		"""
-
-		pyautogui.FAILSAFE = False
-
-		# Find a browser window to activate
-		browser_keywords = ["chrome", "firefox", "edge", "brave", "opera"]
-		all_windows = gw.getAllWindows()
-		target_win = None
-		for w in all_windows:
-			if w.title and any(b in w.title.lower() for b in browser_keywords):
-				target_win = w
-				break
-
-		if not target_win and all_windows:
-			target_win = all_windows[0]
-
-		if target_win:
-			target_win.activate()
-			time.sleep(0.3)
-
-		is_youtube = self.current_platform == "youtube"
-		is_spotify = self.current_platform == "spotify"
-
-		# Determine last point based on platform and calibration
-		base = self._vr_points.get("base", [(1694, 69), (1640, 127)])
-		if is_youtube:
-			last = self._vr_points.get("youtube_last", (1640, 640))
-		else:
-			last = self._vr_points.get("spotify_last", (1640, 590))
-
-		# Deactivate fullscreen if needed
-		if self.is_window_fullscreen(target_win):
-			pyautogui.press("f11")
-			time.sleep(0.2)
-			pyautogui.press("f")
-			time.sleep(0.2)
-			pyautogui.press("f")
-			time.sleep(0.2)
-
-		# Points to click (first is always clicked)
-		points = list(base) + [last]
-
-		for idx, (x, y) in enumerate(points):
-			if idx == 0:
-				# Always click first point
-				pyautogui.click(x, y)
-			else:
-				pix = pyautogui.pixel(x, y)
-				# If pixel is green (76,255,0) skip click
-				if pix is None or tuple(pix) != (76, 255, 0):
-					pyautogui.click(x, y)
-			time.sleep(0.25)
-			time.sleep(0.25)
-
-		if is_youtube:
-			time.sleep(0.2)
-			y_extra = self._vr_points.get("youtube_extra", (1643, 20))
-			pyautogui.click(y_extra[0], y_extra[1])
-			# Press F11 then restore via 'f'
-			pyautogui.press("f11")
-			time.sleep(0.2)
-			pyautogui.press("f")
-
-		if is_spotify:
-			time.sleep(0.2)
-			pyautogui.press("f11")
-			time.sleep(0.1)
-			self._focus_spotify_app()
-
-	def perform_vr_off(self):
-		"""Perform VR OFF sequence: click the first point always; check the
-		last point and click it only if it is GREEN (indicates ON), then
-		perform the same pre/post F/F11 handling as the other VR routines.
-		Returns set of playing pids like perform_vr_on.
-		"""
-		pyautogui.FAILSAFE = False
-
-		# Find a browser window to activate
-		browser_keywords = ["chrome", "firefox", "edge", "brave", "opera"]
-		all_windows = gw.getAllWindows()
-		target_win = None
-		for w in all_windows:
-			if w.title and any(b in w.title.lower() for b in browser_keywords):
-				target_win = w
-				break
-
-		if not target_win and all_windows:
-			target_win = all_windows[0]
-
-		if target_win:
-			target_win.activate()
-			time.sleep(0.3)
-
-		is_youtube = self.current_platform == "youtube"
-		is_spotify = self.current_platform == "spotify"
-
-		# Determine last point based on platform and calibration
-		base = self._vr_points.get("base", [(1694, 69), (1640, 127)])
-		if is_youtube:
-			last = self._vr_points.get("youtube_last", (1640, 640))
-		else:
-			last = self._vr_points.get("spotify_last", (1640, 590))
-
-		# Deactivate fullscreen if needed
-		if self.is_window_fullscreen(target_win):
-			pyautogui.press("f11")
-			time.sleep(0.2)
-			pyautogui.press("f")
-			time.sleep(0.2)
-			pyautogui.press("f")
-			time.sleep(0.2)
-
-		first = tuple(base[0]) if base and len(base) > 0 else (1694, 69)
-		# last is already set above
-
-		# Always click first point
-		pyautogui.click(first[0], first[1])
-		time.sleep(0.3)
-
-		# Check last pixel; click it only if it's green (76,255,0)
-		pix = pyautogui.pixel(last[0], last[1])
-		if pix is not None and tuple(pix) == (76, 255, 0):
-			pyautogui.click(last[0], last[1])
-			time.sleep(0.3)
-
-		# Post-click state: mirror other routines
-		if is_youtube:
-			time.sleep(0.2)
-			y_extra = self._vr_points.get("youtube_extra", (1643, 20))
-			pyautogui.click(y_extra[0], y_extra[1])
-			pyautogui.press("f11")
-			time.sleep(0.2)
-			pyautogui.press("f")
-
-		if is_spotify:
-			time.sleep(0.2)
-			pyautogui.press("f11")
-			time.sleep(0.1)
-			self._focus_spotify_app()
-
 	def _track_key(self, track: Track) -> str:
 		"""Return a stable key identifying a track for counting plays."""
 		if track.uri:
@@ -895,20 +704,43 @@ class RandomPlayer:
 		pos = self._sync_base
 		if self._sync_running:
 			pos += time.monotonic() - self._sync_anchor
+		if getattr(self, "_vr_delay_active", False):
+			pos -= getattr(self, "_vr_delay_sec", 0.0)  # heard audio lags song timeline
 		return pos + getattr(self, "_lyrics_offset", 0.0)
 
+	def set_lyrics_source(self, source: str):
+		"""Select lyrics provider: auto|musixmatch|lrclib|off. Clears cache."""
+		source = (source or "auto").strip().lower()
+		if source not in ("auto", "musixmatch", "lrclib", "off"):
+			source = "auto"
+		with self._lyrics_lock:
+			self._lyrics_source = source
+			self._lyrics_generation += 1
+			self._lyrics_cache.clear()
+			self._lyrics_pending.clear()
+
 	def _fetch_lyrics_blocking(self, track: Track):
+		source = getattr(self, "_lyrics_source", "auto")
+		if source == "off":
+			return None
+		if source == "musixmatch":
+			return self._musixmatch.fetch(track)
+		if source == "lrclib":
+			return self._lrclib.fetch(track)
 		result = self._musixmatch.fetch(track)
 		if result:
 			return result
 		return self._lrclib.fetch(track)
 
 	def _ensure_lyrics_async(self, track: Track):
+		if getattr(self, "_lyrics_source", "auto") == "off":
+			return
 		key = self._track_key(track)
 		with self._lyrics_lock:
 			if key in self._lyrics_cache or key in self._lyrics_pending:
 				return
 			self._lyrics_pending.add(key)
+			generation = self._lyrics_generation
 
 		def _run():
 			try:
@@ -916,13 +748,18 @@ class RandomPlayer:
 			except Exception:
 				result = None
 			with self._lyrics_lock:
-				self._lyrics_cache[key] = result
+				# Drop stale results if the source changed mid-fetch
+				if generation == self._lyrics_generation:
+					self._lyrics_cache[key] = result
 				self._lyrics_pending.discard(key)
 
 		threading.Thread(target=_run, daemon=True).start()
 
 	def get_current_lyric(self):
 		"""Return (current_line, next_line) for the playing track, or None."""
+		source = getattr(self, "_lyrics_source", "auto")
+		if source == "off":
+			return None
 		if not self.played_tracks:
 			return None
 		track = self.played_tracks[-1]

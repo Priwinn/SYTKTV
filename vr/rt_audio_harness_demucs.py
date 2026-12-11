@@ -1,5 +1,6 @@
 import argparse
 import queue
+from collections import deque
 import sys
 import threading
 import time
@@ -282,6 +283,7 @@ class LiveLoopbackHarness:
         bypass_high_watermark: int = 6,
         bypass_low_watermark: int = 3,
         bypass_enabled: bool = True,
+        output_delay_sec: float = 0.0,
     ) -> None:
         self.samplerate = samplerate
         self.channels = channels
@@ -290,7 +292,11 @@ class LiveLoopbackHarness:
         self.input_device = input_device
         self.output_device = output_device
         self.capture_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max(2, latency_buffers))
-        self.playback_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max(2, latency_buffers))
+        # Global output delay: playback holds blocks until this many are
+        # buffered, so lyric display can align to heard audio with
+        # lookahead. Queue must be able to hold it.
+        self._delay_blocks = int(round(float(output_delay_sec) * samplerate / blocksize)) if blocksize > 0 else 0
+        self.playback_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max(2, latency_buffers, self._delay_blocks + 1))
         self.stats = Stats(started_at=time.perf_counter())
         self.stop_event = threading.Event()
         self.separator = separator
@@ -301,14 +307,24 @@ class LiveLoopbackHarness:
         self.bypass_enabled = bypass_enabled
         self.bypass_high_watermark = max(2, bypass_high_watermark)
         self.bypass_low_watermark = max(0, min(bypass_low_watermark, self.bypass_high_watermark - 1))
-        # 50ms crossfade between consecutive output blocks hides segment
-        # boundary discontinuities from short-window separation.
-        self._crossfade_samples = int(samplerate * 0.05)
+        # 5ms crossfade between consecutive *processed* blocks hides
+        # segment-boundary clicks. Passthrough blocks are contiguous
+        # original audio and must never be blended (would smear the
+        # previous block's tail into the current head).
+        self._crossfade_samples = int(samplerate * 0.005)
         self._prev_out_tail: Optional[np.ndarray] = None
         if self._crossfade_samples > 0:
             self._fade_ramp = np.linspace(0.0, 1.0, self._crossfade_samples, dtype=np.float32)[:, None]
         else:
             self._fade_ramp = None
+        # Alignment delay for passthrough/bypass paths, in blocks: the
+        # streaming separator's priming lag (window/hop - 1 hops of
+        # silence). Raw blocks are delayed by this much so switching
+        # between processed and passthrough audio never jumps the timeline.
+        _win = getattr(separator, "_window_samples", None)
+        _hop = getattr(separator, "_hop_samples", None)
+        self._align_delay_hops = int(_win // _hop - 1) if (_win and _hop) else 0
+        self._raw_delay: deque = deque()
 
     def _enqueue_latest(self, q: queue.Queue[np.ndarray], block: np.ndarray) -> None:
         if q.full():
@@ -350,6 +366,11 @@ class LiveLoopbackHarness:
             except queue.Empty:
                 continue
 
+            # Feed the alignment delay line every block; pop the raw block
+            # whose timeline matches the processed path's constant lag.
+            self._raw_delay.append(block)
+            aligned_raw = self._raw_delay.popleft() if len(self._raw_delay) > self._align_delay_hops else None
+
             in_depth = self.capture_queue.qsize()
             if self.bypass_enabled:
                 if self.processor_bypass_active and in_depth <= self.bypass_low_watermark:
@@ -371,8 +392,11 @@ class LiveLoopbackHarness:
                     reset_stream()
                 prev_processing_active = processing_active
 
-            if self.processor_bypass_active or slider_passthrough_active:
+            is_passthrough = self.processor_bypass_active or slider_passthrough_active
+            used_aligned_raw = False
+            if is_passthrough:
                 self.stats.bypass_blocks += 1
+                out_block = aligned_raw if aligned_raw is not None else np.zeros_like(block)
             else:
                 started = time.perf_counter()
                 try:
@@ -391,10 +415,17 @@ class LiveLoopbackHarness:
                             -1.0,
                             1.0,
                         ).astype(np.float32)
+                        # While a streaming separator is priming (silent
+                        # outputs), emit the aligned raw block instead so
+                        # the timeline has no hole at activation.
+                        if not getattr(self.separator, "_primed", True) and aligned_raw is not None:
+                            out_block = aligned_raw
+                            used_aligned_raw = True
                 except Exception as exc:
                     self.stats.processor_errors += 1
                     self.processor_bypass_active = True
-                    out_block = block
+                    out_block = aligned_raw if aligned_raw is not None else np.zeros_like(block)
+                    used_aligned_raw = aligned_raw is not None
                     print(f"[processor] error: {exc}", flush=True)
 
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -407,7 +438,7 @@ class LiveLoopbackHarness:
                 out_block = out_block.astype(np.float32)
 
             fade = self._crossfade_samples
-            if fade > 0 and self._fade_ramp is not None and len(out_block) > fade:
+            if not is_passthrough and not used_aligned_raw and fade > 0 and self._fade_ramp is not None and len(out_block) > fade:
                 if self._prev_out_tail is not None and self._prev_out_tail.shape == (fade, out_block.shape[1]):
                     out_block = out_block.copy()
                     ramp = self._fade_ramp
@@ -421,6 +452,10 @@ class LiveLoopbackHarness:
     def _playback_callback(self, outdata: np.ndarray, frames: int, _time_info, status: sd.CallbackFlags) -> None:
         if status:
             print(f"[playback] status: {status}", flush=True)
+
+        if self._delay_blocks and self.playback_queue.qsize() < self._delay_blocks:
+            outdata.fill(0)
+            return
 
         try:
             block = self.playback_queue.get_nowait()

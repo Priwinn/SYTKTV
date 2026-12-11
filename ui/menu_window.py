@@ -251,6 +251,29 @@ class Menu:
 			top_txt.pack(fill="x", padx=8, pady=(8, 4))
 			self._top_lbl = top_txt
 
+			# Lyrics source selector (cycles Auto -> Musixmatch -> LRCLIB -> Off)
+			lyrics_sources = ["auto", "musixmatch", "lrclib", "off"]
+			lyrics_source_labels = {"auto": "Auto", "musixmatch": "Musixmatch", "lrclib": "LRCLIB", "off": "Off"}
+
+			def _cycle_lyrics_source():
+				try:
+					cur = getattr(self.player, "_lyrics_source", "auto")
+					nxt_src = lyrics_sources[(lyrics_sources.index(cur) + 1) % len(lyrics_sources)] if cur in lyrics_sources else "auto"
+					self.player.set_lyrics_source(nxt_src)
+					btn = getattr(self, "_lyrics_source_btn", None)
+					if btn is not None:
+						btn.config(text=f"Lyrics: {lyrics_source_labels[nxt_src]}")
+					self._last_lyric_texts = None
+					self._update_lyrics()
+					print(f"Lyrics source: {lyrics_source_labels[nxt_src]}")
+				except Exception as e:
+					_report("Cycle lyrics source failed", e)
+
+			src_frame = tk.Frame(self.root)
+			src_frame.pack(fill="x", padx=8, pady=(2, 0))
+			self._lyrics_source_btn = tk.Button(src_frame, text=f"Lyrics: {lyrics_source_labels.get(getattr(self.player, '_lyrics_source', 'auto'), 'Auto')}", command=_cycle_lyrics_source)
+			self._lyrics_source_btn.pack(side="right")
+
 			# Synced lyrics: current line (large) + next line (small)
 			lyric_font = tkfont.Font(size=36, weight="bold")
 			self._lyric_lbl = tk.Label(self.root, text="", font=lyric_font, wraplength=1040, justify="center")
@@ -295,15 +318,8 @@ class Menu:
 
 			def _reset_vr():
 				try:
-					bx = b_reset.winfo_rootx()
-					by = b_reset.winfo_rooty()
-					bw = b_reset.winfo_width()
-					bh = b_reset.winfo_height()
-					btn_center = (bx + bw // 2, by + bh // 2)
-					self.player.perform_vr_reset()
-					pyautogui.FAILSAFE = False
-					pyautogui.moveTo(btn_center[0], btn_center[1])
-					print("VR reset triggered from NextUp window")
+					self.player.reset_demucs_vr()
+					print("Demucs VR reset triggered from NextUp window")
 				except Exception as e:
 					_report("VR reset failed", e)
 
@@ -389,110 +405,15 @@ class Menu:
 
 			def _vr_on():
 				try:
-					bx = b_vron.winfo_rootx()
-					by = b_vron.winfo_rooty()
-					bw = b_vron.winfo_width()
-					bh = b_vron.winfo_height()
-					btn_center = (bx + bw // 2, by + bh // 2)
-					self.player.perform_vr_on()
-					pyautogui.FAILSAFE = False
-					pyautogui.moveTo(btn_center[0], btn_center[1])
+					self.player.activate_demucs_vr()
 				except Exception as e:
 					_report("VR ON failed", e)
 
 			def _vroff():
 				try:
-					bx = b_vroff.winfo_rootx()
-					by = b_vroff.winfo_rooty()
-					bw = b_vroff.winfo_width()
-					bh = b_vroff.winfo_height()
-					btn_center = (bx + bw // 2, by + bh // 2)
-					self.player.perform_vr_off()
-					pyautogui.FAILSAFE = False
-					pyautogui.moveTo(btn_center[0], btn_center[1])
+					self.player.deactivate_demucs_vr()
 				except Exception as e:
 					_report("VR OFF failed", e)
-
-			def _calibrate_vr():
-				try:
-					dlg = tk.Toplevel(self.root)
-					dlg.title("Calibrate VR")
-					dlg.geometry("560x220")
-					dlg.transient(self.root)
-
-					status = tk.Label(
-						dlg,
-						text="Press Start to begin. Hover over each point and press Enter to capture. Before starting calibration open a youtube video and fullscreen the browser window via f11 and then fullscreen the video via F.",
-						wraplength=520,
-						justify="left",
-					)
-					status.pack(fill="x", padx=8, pady=(8, 4))
-
-					pos_lbl = tk.Label(dlg, text="Current mouse: (x, y)")
-					pos_lbl.pack(anchor="w", padx=8)
-					btn_frame_cal = tk.Frame(dlg)
-					btn_frame_cal.pack(fill="x", pady=8, padx=8)
-
-					capturing = {"active": False}
-					steps: list[str] = []
-					captures: dict[str, tuple[int, int]] = {}
-
-					def update_pos():
-						try:
-							p = pyautogui.position()
-							pos_lbl.config(text=f"Current mouse: ({p.x}, {p.y})")
-						except Exception:
-							pass
-						if dlg.winfo_exists():
-							dlg.after(100, update_pos)
-
-					def start_capture():
-						steps[:] = ["base1", "base2", "spotify_last", "youtube_last", "youtube_extra"]
-						captures.clear()
-						capturing["active"] = True
-						status.config(text=f"Step 1/{len(steps)}: hover the first point and press Enter")
-
-						def on_return(event=None):
-							if not capturing["active"]:
-								return "break"
-							p = pyautogui.position()
-							idx = len(captures)
-							step_name = steps[idx]
-							captures[step_name] = (p.x, p.y)
-							if len(captures) >= len(steps):
-								capturing["active"] = False
-								dlg.unbind("<Return>")
-								if "base1" in captures and "base2" in captures:
-									self.player._vr_points["base"] = [captures["base1"], captures["base2"]]
-								if "spotify_last" in captures:
-									self.player._vr_points["spotify_last"] = captures["spotify_last"]
-								if "youtube_last" in captures:
-									self.player._vr_points["youtube_last"] = captures["youtube_last"]
-								if "youtube_extra" in captures:
-									self.player._vr_points["youtube_extra"] = captures["youtube_extra"]
-								self.player._save_vr_points()
-								print(f"VR calibration saved: {self.player._vr_points}")
-								status.config(text="Calibration complete. You can close this window.")
-								return "break"
-							next_idx = len(captures)
-							status.config(text=f"Step {next_idx + 1}/{len(steps)}: hover next point and press Enter")
-							return "break"
-
-						dlg.bind("<Return>", on_return)
-
-					def cancel():
-						capturing["active"] = False
-						dlg.unbind("<Return>")
-						dlg.destroy()
-
-					b_start = tk.Button(btn_frame_cal, text="Start", command=start_capture)
-					b_cancel = tk.Button(btn_frame_cal, text="Cancel", command=cancel)
-					b_start.pack(side="left", padx=8)
-					b_cancel.pack(side="left", padx=8)
-					dlg.after(100, update_pos)
-					dlg.focus_force()
-				except Exception as e:
-					_report("Calibrate VR dialog failed", e)
 
 			b_shuffle = tk.Button(btn_frame, text="Shuffle", command=_shuffle_queue, font=btn_font, padx=16, pady=8)
 			b_next = tk.Button(btn_frame, text="Next", command=_next_track, font=btn_font, padx=16, pady=8)
@@ -501,7 +422,6 @@ class Menu:
 			b_reset = tk.Button(btn_frame2, text="Reset VR", command=_reset_vr, font=btn_font, padx=16, pady=8)
 			b_vron = tk.Button(btn_frame2, text="VR ON", command=_vr_on, font=btn_font, padx=16, pady=8)
 			b_vroff = tk.Button(btn_frame2, text="VR OFF", command=_vroff, font=btn_font, padx=16, pady=8)
-			b_calibrate = tk.Button(btn_frame2, text="Calibrate VR", command=_calibrate_vr, font=btn_font, padx=12, pady=6)
 			b_voice_mix = tk.Button(btn_frame2, text="Voice Mix", command=_open_voice_mix_slider, font=btn_font, padx=12, pady=6)
 			b_adder = tk.Button(btn_frame, text="Adder", command=_toggle_adder, font=btn_font, padx=12, pady=6)
 			b_qr = tk.Button(btn_frame, text="QR", command=_toggle_qr_display, font=btn_font, padx=10, pady=4)
@@ -514,7 +434,6 @@ class Menu:
 			b_reset.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_vron.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_vroff.pack(in_=btn_frame2, side="left", padx=8, pady=4)
-			b_calibrate.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_voice_mix.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_adder.pack(side="right", padx=8, pady=4)
 			b_qr.pack(side="right", padx=8, pady=4)
@@ -622,10 +541,20 @@ class Menu:
 					with self.player._playlist_lock:
 						q = list(self.player._queue)
 					self.schedule_update(q)
-					self._update_lyrics()
 					self.root.after(1000, refresh_loop)
 				except Exception as e:
 					_report("Refresh loop failed", e)
+
+			def lyrics_loop():
+				# Finer tick than the queue refresh so lyric changes land
+				# within ~250ms of their scheduled time.
+				try:
+					if not self._running.is_set():
+						return
+					self._update_lyrics()
+					self.root.after(250, lyrics_loop)
+				except Exception as e:
+					_report("Lyrics loop failed", e)
 
 			with self.player._playlist_lock:
 				q = list(self.player._queue)
@@ -633,6 +562,7 @@ class Menu:
 
 			self.root.protocol("WM_DELETE_WINDOW", self.stop)
 			self.root.after(1000, refresh_loop)
+			self.root.after(250, lyrics_loop)
 			self.root.mainloop()
 		except Exception as e:
 			print(f"[Menu] UI thread crashed: {e}")
