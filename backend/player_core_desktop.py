@@ -325,6 +325,11 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._focus_spotify_app()
 		else:
 			print("   [DEBUG] Spotify API play failed. No fallback is enabled.")
+			# Reset playback state so later pause/stop/switch calls don't
+			# act on a track that never started.
+			self._spotify_playing = False
+			self.current_platform = None
+			self._current_track_title = None
 			return
 
 		if track.duration:
