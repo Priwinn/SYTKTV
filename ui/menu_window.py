@@ -6,6 +6,25 @@ from typing import Optional
 import pyautogui
 
 
+def _make_qr_image(url: str, target_px: int = 360):
+    """Render a QR code as a PIL image at ~target_px, integer-scaled.
+
+    No resizing: box_size is chosen so modules*box_size ≈ target_px,
+    keeping modules square and edges crisp. (Never use the returned
+    image's .width — for qrcode's PilImage it is the module count, not
+    pixels; use .size.)
+    """
+    import qrcode
+
+    border = 2
+    qr = qrcode.QRCode(version=1, border=border)
+    qr.add_data(url)
+    qr.make(fit=True)
+    modules = qr.modules_count + 2 * border
+    qr.box_size = max(1, round(target_px / modules))
+    return qr.make_image(fill_color="black", back_color="white").convert("RGB")
+
+
 class Menu:
 	"""A small Tkinter window that displays the upcoming queue and refreshes automatically."""
 
@@ -296,8 +315,7 @@ class Menu:
 					# when a playlist URL changes, never read from stale PNGs.
 					urls_key = (spotify_url, youtube_url)
 					if getattr(self, "_qr_urls_key", None) != urls_key:
-						import qrcode
-						from PIL import Image, ImageTk
+						from PIL import ImageTk
 
 						if not getattr(self, "_qr_frame", None):
 							self._qr_frame = tk.Frame(self.root)
@@ -309,14 +327,7 @@ class Menu:
 						for name, url in (("spotify_playlist", spotify_url), ("youtube_playlist", youtube_url)):
 							if not url:
 								continue
-							qr = qrcode.QRCode(version=1, box_size=10, border=2)
-							qr.add_data(url)
-							qr.make(fit=True)
-							img = qr.make_image(fill_color="black", back_color="white")
-							target_h = 400
-							w = int(img.width * (target_h / img.height)) if img.height else img.width
-							img = img.resize((w, target_h), Image.LANCZOS)
-							photo = ImageTk.PhotoImage(img)
+							photo = ImageTk.PhotoImage(_make_qr_image(url))
 							sub = tk.Frame(self._qr_frame)
 							sub.pack(side="left", padx=6, pady=4)
 							tk.Label(sub, image=photo, bd=0).pack(side="top")
