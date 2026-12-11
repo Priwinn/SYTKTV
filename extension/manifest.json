@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "SYTKTV Lyrics",
+  "version": "0.1.0",
+  "description": "Synced Musixmatch/LRCLIB lyrics overlay for YouTube (part of SYTKTV).",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://youtu.be/*",
+    "https://lrclib.net/*",
+    "https://apic-desktop.musixmatch.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*", "*://youtu.be/*"],
+      "js": ["lyrics.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
