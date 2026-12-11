@@ -951,9 +951,6 @@ class RandomPlayer:
 
 		new_youtube_tracks: list[Track] = []
 		new_spotify_tracks: list[Track] = []
-		tracks = self.all_tracks
-		counts = [self.play_counts.get(self._track_key(t), 0) for t in tracks]
-		min_count = min(counts) if counts else 0
 
 		# Load YouTube playlist (service reused across refreshes)
 		if youtube_url:
@@ -963,7 +960,6 @@ class RandomPlayer:
 			new_youtube_tracks = self._youtube_service.fetch_videos(quiet=silent, known_durations=known_durations)
 			if silent and not new_youtube_tracks:
 				new_youtube_tracks = list(self.youtube_tracks)  # Keep existing on refresh failure
-			new_youtube_tracks = [t for t in new_youtube_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
 
 		# Load Spotify playlist (service reused across refreshes)
 		if spotify_url and spotify_client_id and spotify_client_secret:
@@ -974,6 +970,14 @@ class RandomPlayer:
 			new_spotify_tracks = self._spotify_service.fetch_tracks(quiet=silent)
 			if silent and not new_spotify_tracks:
 				new_spotify_tracks = list(self.spotify_tracks)  # Keep existing on refresh failure
+
+		# Keep only the least-played tier among the fetched tracks. Computing
+		# the minimum over the previous (possibly empty) all_tracks instead
+		# yielded 0 at startup and filtered out everything ever played.
+		fetched_counts = [self.play_counts.get(self._track_key(t), 0) for t in new_youtube_tracks + new_spotify_tracks]
+		if fetched_counts:
+			min_count = min(fetched_counts)
+			new_youtube_tracks = [t for t in new_youtube_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
 			new_spotify_tracks = [t for t in new_spotify_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
 
 		# Update tracks with lock
