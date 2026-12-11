@@ -162,6 +162,27 @@ class Menu:
 		except Exception:
 			pass
 
+	def _update_lyrics(self):
+		"""Refresh the synced-lyrics labels (called on the 1s GUI tick)."""
+		cur = getattr(self, "_lyric_lbl", None)
+		nxt = getattr(self, "_lyric_next_lbl", None)
+		if cur is None:
+			return
+		try:
+			state = self.player.get_current_lyric()
+		except Exception:
+			return
+		texts = state if state else ("", "")
+		if texts == getattr(self, "_last_lyric_texts", None):
+			return
+		self._last_lyric_texts = texts
+		try:
+			cur.config(text=texts[0])
+			if nxt is not None:
+				nxt.config(text=texts[1])
+		except Exception:
+			pass
+
 	def _reflow_columns(self, tree, show_adder: bool):
 		"""Set Treeview column widths as percentages of available width.
 
@@ -229,6 +250,14 @@ class Menu:
 			top_txt.config(state="disabled")
 			top_txt.pack(fill="x", padx=8, pady=(8, 4))
 			self._top_lbl = top_txt
+
+			# Synced lyrics: current line (large) + next line (small)
+			lyric_font = tkfont.Font(size=36, weight="bold")
+			self._lyric_lbl = tk.Label(self.root, text="", font=lyric_font, wraplength=1040, justify="center")
+			self._lyric_lbl.pack(fill="x", padx=8, pady=(2, 0))
+			lyric_next_font = tkfont.Font(size=20)
+			self._lyric_next_lbl = tk.Label(self.root, text="", font=lyric_next_font, wraplength=1040, justify="center", fg="#888888")
+			self._lyric_next_lbl.pack(fill="x", padx=8, pady=(0, 4))
 
 			# Controls
 			btn_font = tkfont.Font(size=18, weight="bold")
@@ -593,6 +622,7 @@ class Menu:
 					with self.player._playlist_lock:
 						q = list(self.player._queue)
 					self.schedule_update(q)
+					self._update_lyrics()
 					self.root.after(1000, refresh_loop)
 				except Exception as e:
 					_report("Refresh loop failed", e)

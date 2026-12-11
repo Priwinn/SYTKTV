@@ -32,6 +32,7 @@ class RandomPlayer(BrowserHybridPlayer):
 		self._autoplay_duration = None
 		self._autoplay_remaining = None
 		self._autoplay_paused = False
+		self._sync_clock_reset()
 
 	def _spotify_uri_for_track(self, track: Track) -> str:
 		"""Return a spotify:track URI when possible for desktop app launching."""
@@ -343,6 +344,9 @@ class RandomPlayer(BrowserHybridPlayer):
 		self.play_counts[key] = self.play_counts.get(key, 0) + 1
 		print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
 		self._save_play_counts()
+		# Spotify API playback starts ~immediately (0.8s focus wait in play_track)
+		self._sync_clock_start(0.8)
+		self._ensure_lyrics_async(track)
 
 	def stop_current(self, wait_after: bool = True):
 		"""Stop current track: close browser tab for YouTube, pause app for Spotify."""
@@ -386,6 +390,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			if not toggled:
 				print("   [DEBUG] Spotify API pause/play failed. No fallback is enabled.")
 				return False
+			self._sync_clock_toggle()
 			return True
 
 		return super().pause_playback()

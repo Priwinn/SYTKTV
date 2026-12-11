@@ -1,5 +1,6 @@
 """Backend player core and playback/session logic."""
 
+import bisect
 import json
 import os
 import random
@@ -14,6 +15,8 @@ from typing import Optional
 import pyautogui
 import pygetwindow as gw
 
+from backend.services.lrclib import LRCLibLyrics
+from backend.services.musixmatch import MusixmatchLyrics
 from backend.services.spotify_playlist import SpotifyPlaylist
 from backend.services.youtube_playlist import YouTubePlaylist
 from models import Track
@@ -61,6 +64,19 @@ class RandomPlayer:
 		self._next_up_window = None
 		# Last browser window a tab was successfully focused in (tried first)
 		self._last_browser_window = None
+		# Lyrics: playback clock for lyric sync + per-track fetch cache
+		self._sync_anchor = None
+		self._sync_base = 0.0
+		self._sync_running = False
+		try:
+			self._lyrics_offset = float(os.getenv("SYTKTV_LYRICS_OFFSET", "0") or 0)
+		except ValueError:
+			self._lyrics_offset = 0.0
+		self._lyrics_lock = threading.Lock()
+		self._lyrics_cache: dict[str, object] = {}
+		self._lyrics_pending: set[str] = set()
+		self._musixmatch = MusixmatchLyrics()
+		self._lrclib = LRCLibLyrics()
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
 		# Optional Demucs live mix slider integration for the main menu UI.
@@ -841,6 +857,86 @@ class RandomPlayer:
 				for idx, track in zip(positions, group):
 					self._queue[idx] = track
 
+	# ---- lyrics clock + fetching (for synced GUI display) ----
+
+	def _sync_clock_start(self, offset: float = 0.0):
+		self._sync_anchor = time.monotonic()
+		self._sync_base = float(offset)
+		self._sync_running = True
+
+	def _sync_clock_toggle(self):
+		if getattr(self, "_sync_anchor", None) is None:
+			return
+		if self._sync_running:
+			self._sync_base += time.monotonic() - self._sync_anchor
+			self._sync_running = False
+		else:
+			self._sync_anchor = time.monotonic()
+			self._sync_running = True
+
+	def _sync_clock_reset(self):
+		self._sync_anchor = None
+		self._sync_base = 0.0
+		self._sync_running = False
+
+	def get_playback_position(self) -> Optional[float]:
+		"""Approximate seconds into the current track, or None if not playing."""
+		if getattr(self, "_sync_anchor", None) is None:
+			return None
+		pos = self._sync_base
+		if self._sync_running:
+			pos += time.monotonic() - self._sync_anchor
+		return pos + getattr(self, "_lyrics_offset", 0.0)
+
+	def _fetch_lyrics_blocking(self, track: Track):
+		result = self._musixmatch.fetch(track)
+		if result:
+			return result
+		return self._lrclib.fetch(track)
+
+	def _ensure_lyrics_async(self, track: Track):
+		key = self._track_key(track)
+		with self._lyrics_lock:
+			if key in self._lyrics_cache or key in self._lyrics_pending:
+				return
+			self._lyrics_pending.add(key)
+
+		def _run():
+			try:
+				result = self._fetch_lyrics_blocking(track)
+			except Exception:
+				result = None
+			with self._lyrics_lock:
+				self._lyrics_cache[key] = result
+				self._lyrics_pending.discard(key)
+
+		threading.Thread(target=_run, daemon=True).start()
+
+	def get_current_lyric(self):
+		"""Return (current_line, next_line) for the playing track, or None."""
+		if not self.played_tracks:
+			return None
+		track = self.played_tracks[-1]
+		self._ensure_lyrics_async(track)
+		with self._lyrics_lock:
+			result = self._lyrics_cache.get(self._track_key(track))
+		if not result:
+			return None
+		lines = result.get("lines") or []
+		if not lines:
+			return None
+		if not result.get("synced"):
+			return ("\n".join(text for _, text in lines[:12]), "")
+		pos = self.get_playback_position()
+		if pos is None:
+			return None
+		times = [t for t, _ in lines]
+		idx = bisect.bisect_right(times, pos) - 1
+		if idx < 0:
+			return ("", lines[0][1])
+		next_text = lines[idx + 1][1] if idx + 1 < len(lines) else ""
+		return (lines[idx][1], next_text)
+
 	def stop_current(self, wait_after: bool = True):
 		"""Stop the currently playing track - closes the tab by searching for the track title."""
 		# cancel any autoplay timer
@@ -852,6 +948,7 @@ class RandomPlayer:
 		self._autoplay_duration = None
 		self._autoplay_remaining = None
 		self._autoplay_paused = False
+		self._sync_clock_reset()
 		if not self._current_track_title:
 			return
 
@@ -899,6 +996,7 @@ class RandomPlayer:
 			self._autoplay_remaining = None
 			self._autoplay_paused = False
 
+		self._sync_clock_toggle()
 		pyautogui.press("space")
 		# If playing spotify, focus the app
 		if self._spotify_playing or (self.current_platform == "spotify"):
@@ -1282,6 +1380,10 @@ class RandomPlayer:
 		print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
 		# persist updated counts
 		self._save_play_counts()
+		# Start lyric sync clock (YouTube media starts during the load wait
+		# before the autoplay timer; Spotify browser after ~3s)
+		self._sync_clock_start(5.0 if track.platform == "youtube" else 3.0)
+		self._ensure_lyrics_async(track)
 
 	def play_random(self) -> Optional[Track]:
 		"""Play the next track from the queue (randomly filled)."""
