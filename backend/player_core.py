@@ -735,21 +735,42 @@ class RandomPlayer:
 		return f"{track.platform}:{track.title} - {track.artist}"
 
 	def _fill_queue(self, platform: Optional[str] = None):
-		"""Fill the queue with upcoming random tracks, prioritizing least played."""
+		"""Fill the queue ordered by play-count tier (least played first).
+
+		Tracks within each tier are shuffled; higher tiers follow after.
+		"""
 		with self._playlist_lock:
 			tracks = self.all_tracks if platform is None else (self.youtube_tracks if platform == "youtube" else self.spotify_tracks)
 			if not tracks:
 				return
-			# Get candidates: tracks with lowest play count
-			counts = [self.play_counts.get(self._track_key(t), 0) for t in tracks]
-			min_count = min(counts) if counts else 0
-			candidates = [t for t, c in zip(tracks, counts) if c == min_count]
-			if not candidates:
-				candidates = tracks
-			# Shuffle and add to queue
-			random.shuffle(candidates)
-			self._queue.extend(candidates)
+			tiers: dict[int, list[Track]] = {}
+			for track in tracks:
+				count = self.play_counts.get(self._track_key(track), 0)
+				tiers.setdefault(count, []).append(track)
+			for count in sorted(tiers):
+				group = tiers[count]
+				random.shuffle(group)
+				self._queue.extend(group)
 			print(f"   [DEBUG] Filled queue with {len(self._queue)} tracks ({platform or 'all'})")
+
+	def shuffle_queue_within_tiers(self):
+		"""Shuffle the queue within each play-count tier only.
+
+		Each position keeps its tier (play count); which track occupies it
+		is shuffled among tracks of the same tier.
+		"""
+		with self._playlist_lock:
+			positions_by_tier: dict[int, list[int]] = {}
+			for idx, track in enumerate(self._queue):
+				count = self.play_counts.get(self._track_key(track), 0)
+				positions_by_tier.setdefault(count, []).append(idx)
+			for positions in positions_by_tier.values():
+				if len(positions) < 2:
+					continue
+				group = [self._queue[idx] for idx in positions]
+				random.shuffle(group)
+				for idx, track in zip(positions, group):
+					self._queue[idx] = track
 
 	def stop_current(self, wait_after: bool = True):
 		"""Stop the currently playing track - closes the tab by searching for the track title."""
@@ -971,14 +992,8 @@ class RandomPlayer:
 			if silent and not new_spotify_tracks:
 				new_spotify_tracks = list(self.spotify_tracks)  # Keep existing on refresh failure
 
-		# Keep only the least-played tier among the fetched tracks. Computing
-		# the minimum over the previous (possibly empty) all_tracks instead
-		# yielded 0 at startup and filtered out everything ever played.
-		fetched_counts = [self.play_counts.get(self._track_key(t), 0) for t in new_youtube_tracks + new_spotify_tracks]
-		if fetched_counts:
-			min_count = min(fetched_counts)
-			new_youtube_tracks = [t for t in new_youtube_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
-			new_spotify_tracks = [t for t in new_spotify_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
+		# All fetched tracks stay in the pool; ordering (least-played first,
+		# more-played after) is applied when filling/maintaining the queue.
 
 		# Update tracks with lock
 		with self._playlist_lock:
@@ -999,10 +1014,18 @@ class RandomPlayer:
 			old_url_set = {o.url for o in old_all_tracks}
 			new_tracks = [t for t in self.all_tracks if t.url not in old_url_set]
 			if new_tracks:
-				# Add new tracks to the queue, avoiding duplicates
+				# Add new tracks to the queue, avoiding duplicates, inserted
+				# at their play-count tier position (least-played first)
 				queue_url_set = {q.url for q in self._queue}
 				new_unique = [t for t in new_tracks if t.url not in queue_url_set]
-				self._queue.extend(new_unique)
+				def _count(track):
+					return self.play_counts.get(self._track_key(track), 0)
+				for track in sorted(new_unique, key=_count):
+					insert_at = next(
+						(i for i, queued in enumerate(self._queue) if _count(queued) > _count(track)),
+						len(self._queue),
+					)
+					self._queue.insert(insert_at, track)
 			else:
 				new_unique = []
 

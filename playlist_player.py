@@ -2,7 +2,6 @@
 
 import io
 import os
-import random
 from contextlib import redirect_stdout
 
 import qrcode
@@ -144,7 +143,7 @@ def main():
         elif choice == "adder":
             player.toggle_show_adder_menu()
         elif choice == "shuffle":
-            random.shuffle(player._queue)
+            player.shuffle_queue_within_tiers()
             print("Queue shuffled.")
             player.update_menu_file()
         elif choice == "p":
