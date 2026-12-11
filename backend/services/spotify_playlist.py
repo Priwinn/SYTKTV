@@ -16,6 +16,9 @@ class SpotifyPlaylist:
         self.tracks: list[Track] = []
         # Cache mapping Spotify user id -> display name (to avoid repeated API calls)
         self._user_display_cache: dict[str, str] = {}
+        # Reused across refreshes so client-credentials tokens aren't
+        # requested on every poll; reset on error in fetch_tracks.
+        self._client = None
 
     def extract_playlist_id(self) -> Optional[str]:
         """Extract playlist ID from URL."""
@@ -29,23 +32,27 @@ class SpotifyPlaylist:
                 return match.group(1)
         return None
 
-    def fetch_tracks(self) -> list[Track]:
+    def fetch_tracks(self, quiet: bool = False) -> list[Track]:
         """Fetch tracks from the playlist using Spotipy."""
         try:
-            import spotipy
-            from spotipy.oauth2 import SpotifyClientCredentials
-
             playlist_id = self.extract_playlist_id()
             if not playlist_id:
-                print("Error: Could not extract playlist ID from Spotify URL")
+                if not quiet:
+                    print("Error: Could not extract playlist ID from Spotify URL")
                 return []
 
-            auth_manager = SpotifyClientCredentials(
-                client_id=self.client_id,
-                client_secret=self.client_secret,
-            )
-            sp = spotipy.Spotify(auth_manager=auth_manager)
+            if self._client is None:
+                import spotipy
+                from spotipy.oauth2 import SpotifyClientCredentials
 
+                auth_manager = SpotifyClientCredentials(
+                    client_id=self.client_id,
+                    client_secret=self.client_secret,
+                )
+                self._client = spotipy.Spotify(auth_manager=auth_manager)
+            sp = self._client
+
+            tracks: list[Track] = []
             results = sp.playlist_tracks(playlist_id)
 
             while results:
@@ -73,7 +80,7 @@ class SpotifyPlaylist:
                                 added_by_name = added_by_id
                         track_id = track.get("id", "")
 
-                        self.tracks.append(
+                        tracks.append(
                             Track(
                                 title=track.get("name", "Unknown Title"),
                                 artist=artists or "Unknown Artist",
@@ -94,9 +101,12 @@ class SpotifyPlaylist:
                 else:
                     results = None
 
-            print(f"✓ Loaded {len(self.tracks)} tracks from Spotify playlist")
-            return self.tracks
+            self.tracks = tracks
+            if not quiet:
+                print(f"✓ Loaded {len(tracks)} tracks from Spotify playlist")
+            return tracks
 
         except Exception as e:
+            self._client = None  # Force re-auth on next refresh
             print(f"Error fetching Spotify playlist: {e}")
             return []

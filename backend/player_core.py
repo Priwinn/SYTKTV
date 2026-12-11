@@ -39,6 +39,10 @@ class RandomPlayer:
 		self._spotify_client_id: str = ""
 		self._spotify_client_secret: str = ""
 		self.refresh_interval: int = 10  # seconds
+		# Reused across refreshes so caches (Spotify user names, client) survive
+		self._youtube_service = None
+		self._spotify_service = None
+		self._spotify_service_key = None
 		self._youtube_playing: bool = False
 		self._spotify_playing: bool = False
 		self._current_track_title: Optional[str] = None
@@ -951,20 +955,25 @@ class RandomPlayer:
 		counts = [self.play_counts.get(self._track_key(t), 0) for t in tracks]
 		min_count = min(counts) if counts else 0
 
-		# Load YouTube playlist
+		# Load YouTube playlist (service reused across refreshes)
 		if youtube_url:
-			yt_playlist = YouTubePlaylist(youtube_url)
-			new_youtube_tracks = yt_playlist.fetch_videos() if not silent else self._fetch_youtube_silent(youtube_url)
+			if self._youtube_service is None or self._youtube_service.playlist_url != youtube_url:
+				self._youtube_service = YouTubePlaylist(youtube_url)
+			known_durations = {t.url: t.duration for t in self.youtube_tracks if t.duration}
+			new_youtube_tracks = self._youtube_service.fetch_videos(quiet=silent, known_durations=known_durations)
+			if silent and not new_youtube_tracks:
+				new_youtube_tracks = list(self.youtube_tracks)  # Keep existing on refresh failure
 			new_youtube_tracks = [t for t in new_youtube_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
 
-		# Load Spotify playlist
+		# Load Spotify playlist (service reused across refreshes)
 		if spotify_url and spotify_client_id and spotify_client_secret:
-			sp_playlist = SpotifyPlaylist(spotify_url, spotify_client_id, spotify_client_secret)
-			new_spotify_tracks = (
-				sp_playlist.fetch_tracks()
-				if not silent
-				else self._fetch_spotify_silent(spotify_url, spotify_client_id, spotify_client_secret)
-			)
+			service_key = (spotify_url, spotify_client_id, spotify_client_secret)
+			if self._spotify_service is None or self._spotify_service_key != service_key:
+				self._spotify_service = SpotifyPlaylist(spotify_url, spotify_client_id, spotify_client_secret)
+				self._spotify_service_key = service_key
+			new_spotify_tracks = self._spotify_service.fetch_tracks(quiet=silent)
+			if silent and not new_spotify_tracks:
+				new_spotify_tracks = list(self.spotify_tracks)  # Keep existing on refresh failure
 			new_spotify_tracks = [t for t in new_spotify_tracks if self.play_counts.get(self._track_key(t), 0) == min_count]
 
 		# Update tracks with lock
@@ -977,15 +986,18 @@ class RandomPlayer:
 			new_count = len(self.all_tracks)
 
 			# Remove tracks no longer in playlists
-			removed_tracks = [t for t in self._queue if t.url not in [a.url for a in self.all_tracks]]
+			new_url_set = {a.url for a in self.all_tracks}
+			removed_tracks = [t for t in self._queue if t.url not in new_url_set]
 			if removed_tracks:
-				self._queue = [t for t in self._queue if t.url in [a.url for a in self.all_tracks]]
+				self._queue = [t for t in self._queue if t.url in new_url_set]
 
 			# Find new tracks
-			new_tracks = [t for t in self.all_tracks if t.url not in [o.url for o in old_all_tracks]]
+			old_url_set = {o.url for o in old_all_tracks}
+			new_tracks = [t for t in self.all_tracks if t.url not in old_url_set]
 			if new_tracks:
 				# Add new tracks to the queue, avoiding duplicates
-				new_unique = [t for t in new_tracks if t.url not in [q.url for q in self._queue]]
+				queue_url_set = {q.url for q in self._queue}
+				new_unique = [t for t in new_tracks if t.url not in queue_url_set]
 				self._queue.extend(new_unique)
 			else:
 				new_unique = []
@@ -1007,76 +1019,6 @@ class RandomPlayer:
 
 		if new_unique or removed_tracks:
 			self.update_menu_file()
-
-	def _fetch_youtube_silent(self, url: str) -> list[Track]:
-		"""Fetch YouTube playlist silently."""
-		import yt_dlp
-
-		ydl_opts = {
-			"quiet": True,
-			"no_warnings": True,
-			"extract_flat": True,
-			"skip_download": True,
-		}
-		videos: list[Track] = []
-		with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-			result = ydl.extract_info(url, download=False)
-			if result and "entries" in result:
-				for entry in result["entries"]:
-					if entry:
-						vid = entry.get("id", "")
-						duration = entry.get("duration")
-						if duration is None and vid:
-							info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
-							duration = info.get("duration") if info else None
-						videos.append(
-							Track(
-								title=entry.get("title", "Unknown"),
-								artist=entry.get("uploader", "Unknown"),
-								platform="youtube",
-								url=f"https://www.youtube.com/watch?v={vid}",
-								duration=float(duration) if duration else None,
-							)
-						)
-		return videos
-
-	def _fetch_spotify_silent(self, url: str, client_id: str, client_secret: str) -> list[Track]:
-		"""Fetch Spotify playlist silently."""
-		try:
-			import re
-
-			import spotipy
-			from spotipy.oauth2 import SpotifyClientCredentials
-
-			match = re.search(r"playlist/([a-zA-Z0-9]+)", url)
-			if not match:
-				return self.spotify_tracks
-			playlist_id = match.group(1)
-
-			auth_manager = SpotifyClientCredentials(client_id=client_id, client_secret=client_secret)
-			sp = spotipy.Spotify(auth_manager=auth_manager)
-
-			tracks: list[Track] = []
-			results = sp.playlist_tracks(playlist_id)
-			while results:
-				for item in results["items"]:
-					track = item.get("track")
-					if track:
-						artists = ", ".join([a["name"] for a in track.get("artists", [])])
-						tracks.append(
-							Track(
-								title=track.get("name", "Unknown"),
-								artist=artists or "Unknown",
-								platform="spotify",
-								url=track.get("external_urls", {}).get("spotify", ""),
-								uri=f"spotify:track:{track.get('id', '')}",
-								duration=(track.get("duration_ms") / 1000.0) if track.get("duration_ms") else None,
-							)
-						)
-				results = sp.next(results) if results["next"] else None
-			return tracks
-		except Exception:
-			return self.spotify_tracks  # Keep existing on error
 
 	def _refresh_loop(self):
 		"""Background thread that refreshes playlists periodically."""
@@ -1103,8 +1045,23 @@ class RandomPlayer:
 		if self._refresh_thread:
 			self._refresh_thread.join(timeout=1)
 
+	def _fetch_youtube_duration(self, url: str) -> Optional[float]:
+		"""Fetch one video's duration (lazy; flat playlist entries often lack it)."""
+		try:
+			import yt_dlp
+
+			ydl_opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+			with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+				info = ydl.extract_info(url, download=False)
+			duration = info.get("duration") if info else None
+			return float(duration) if duration else None
+		except Exception:
+			return None
+
 	def play_track(self, track: Track):
 		"""Play a track based on its platform."""
+		if track.platform == "youtube" and not track.duration:
+			track.duration = self._fetch_youtube_duration(track.url)
 		# For YouTube, try to reuse the existing browser tab instead of closing it.
 		# For Spotify, we handle closing inline to prevent title change issues.
 		if track.platform == "youtube":
