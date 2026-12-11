@@ -1,7 +1,5 @@
 """Tkinter Next Up window for playlist player."""
 
-import os
-import random
 import threading
 from typing import Optional
 
@@ -41,6 +39,13 @@ class Menu:
 		try:
 			if not self.root:
 				return
+			# Skip rebuilds when the queue is unchanged (polled every 1s)
+			sig = (
+				tuple((t.url or t.title) for t in queue_snapshot),
+				bool(getattr(self.player, "_show_adder_nextup", False)),
+			)
+			if sig == getattr(self, "_last_queue_sig", None):
+				return
 			def _update():
 				top_lbl = getattr(self, "_top_lbl", None)
 				tree = getattr(self, "_tree", None)
@@ -48,10 +53,15 @@ class Menu:
 				# require top area and at least one of tree/listbox
 				if top_lbl is None or (tree is None and listbox is None):
 					return
+				self._last_queue_sig = sig
 				# Update top "Next up"
 				if not queue_snapshot:
 					top_lbl.config(text="Next up: (none)")
-					listbox.delete(0, "end")
+					if tree is not None:
+						for ch in tree.get_children():
+							tree.delete(ch)
+					elif listbox is not None:
+						listbox.delete(0, "end")
 					return
 
 				first = queue_snapshot[0]
@@ -79,28 +89,6 @@ class Menu:
 				else:
 					top_lbl.config(text=top_text)
 					top_lbl.config(text=f"Next: {title_short} — {artist_short}")
-
-				# Prepare list of tracks
-				rest = []
-				# Enumerate tracks and show 1-based ordinals (1,2,3,...).
-				# The top area still highlights the first item, but the
-				# table/list will include it as well.
-				for idx, t in enumerate(queue_snapshot, start=1):
-					t_title = t.title[:30] if t.title else ""
-					t_artist = t.artist[:20] if t.artist else ""
-
-					# Fixed-width index (right-aligned 3 chars) with dot and a space
-					prefix = f"{idx:>3}. "
-					# Build fixed-width table columns for index, title, artist, optional adder
-					if getattr(self.player, "_show_adder_nextup", False):
-						ab = getattr(t, "added_by_name", None) or getattr(t, "added_by_id", None)
-						ab_short = ""
-						if ab:
-							ab_short = (ab[:18]) if isinstance(ab, str) else str(ab)
-						line = f"{prefix}{t_title:<30} {t_artist:<20} {ab_short:<18}"
-					else:
-						line = f"{prefix}{t_title:<30} {t_artist:<20}"
-					rest.append(line)
 
 				# Update header to reflect current adder toggle
 				hdr = getattr(self, "_header_lbl", None)
@@ -138,9 +126,19 @@ class Menu:
 						except Exception:
 							tree.insert("", "end", values=(i, title_short, artist_short, ab_short))
 				else:
+					# Listbox fallback: fixed-width lines (only built here)
 					listbox.delete(0, "end")
-					for item in rest:
-						listbox.insert("end", item)
+					for idx, t in enumerate(queue_snapshot, start=1):
+						t_title = t.title[:30] if t.title else ""
+						t_artist = t.artist[:20] if t.artist else ""
+						prefix = f"{idx:>3}. "
+						if getattr(self.player, "_show_adder_nextup", False):
+							ab = getattr(t, "added_by_name", None) or getattr(t, "added_by_id", None)
+							ab_short = (ab[:18]) if isinstance(ab, str) else ""
+							line = f"{prefix}{t_title:<30} {t_artist:<20} {ab_short:<18}"
+						else:
+							line = f"{prefix}{t_title:<30} {t_artist:<20}"
+						listbox.insert("end", line)
 			self.root.after(0, _update)
 		except Exception:
 			pass
@@ -227,9 +225,8 @@ class Menu:
 
 			def _shuffle_queue():
 				try:
-					with self.player._playlist_lock:
-						random.shuffle(self.player._queue)
-					print("Queue shuffled (NextUp window)")
+					self.player.shuffle_queue_within_tiers()
+					print("Queue shuffled within tiers (NextUp window)")
 					self.player.update_menu_file()
 				except Exception as e:
 					_report("Shuffle queue failed", e)
@@ -290,36 +287,42 @@ class Menu:
 						self._qr_visible = False
 						return
 
-					import glob
-					from PIL import Image, ImageTk
-
-					base_dir = os.path.dirname(os.path.dirname(__file__))
-					qr_dir = os.path.join(base_dir, "qrcodes")
-					png_paths = sorted(glob.glob(os.path.join(qr_dir, "*.png")))
-					if not png_paths:
+					youtube_url = getattr(self.player, "_youtube_url", "")
+					spotify_url = getattr(self.player, "_spotify_url", "")
+					if not spotify_url and not youtube_url:
 						return
 
-					if not getattr(self, "_qr_frame", None):
-						self._qr_frame = tk.Frame(self.root)
-					else:
-						for ch in self._qr_frame.winfo_children():
-							ch.destroy()
+					# Build QR images in memory, cached by URL: rebuilt only
+					# when a playlist URL changes, never read from stale PNGs.
+					urls_key = (spotify_url, youtube_url)
+					if getattr(self, "_qr_urls_key", None) != urls_key:
+						import qrcode
+						from PIL import Image, ImageTk
 
-					self._qr_images_refs = []
-					for p in png_paths:
-						sub = tk.Frame(self._qr_frame)
-						sub.pack(side="left", padx=6, pady=4)
-						img = Image.open(p)
-						target_h = 400
-						w = int(img.width * (target_h / img.height)) if img.height else img.width
-						img = img.resize((w, target_h), Image.LANCZOS)
-						photo = ImageTk.PhotoImage(img)
-						lbl = tk.Label(sub, image=photo, bd=0)
-						lbl.pack(side="top")
-						name = os.path.splitext(os.path.basename(p))[0]
-						cap = tk.Label(sub, text=name, anchor="center")
-						cap.pack(side="top", pady=(4, 0))
-						self._qr_images_refs.append(photo)
+						if not getattr(self, "_qr_frame", None):
+							self._qr_frame = tk.Frame(self.root)
+						else:
+							for ch in self._qr_frame.winfo_children():
+								ch.destroy()
+
+						self._qr_images_refs = []
+						for name, url in (("spotify_playlist", spotify_url), ("youtube_playlist", youtube_url)):
+							if not url:
+								continue
+							qr = qrcode.QRCode(version=1, box_size=10, border=2)
+							qr.add_data(url)
+							qr.make(fit=True)
+							img = qr.make_image(fill_color="black", back_color="white")
+							target_h = 400
+							w = int(img.width * (target_h / img.height)) if img.height else img.width
+							img = img.resize((w, target_h), Image.LANCZOS)
+							photo = ImageTk.PhotoImage(img)
+							sub = tk.Frame(self._qr_frame)
+							sub.pack(side="left", padx=6, pady=4)
+							tk.Label(sub, image=photo, bd=0).pack(side="top")
+							tk.Label(sub, text=name, anchor="center").pack(side="top", pady=(4, 0))
+							self._qr_images_refs.append(photo)
+						self._qr_urls_key = urls_key
 
 					self._qr_frame.pack(fill="x", padx=8, pady=(4, 4), before=frame)
 					self._qr_visible = True
@@ -391,52 +394,51 @@ class Menu:
 					btn_frame_cal.pack(fill="x", pady=8, padx=8)
 
 					capturing = {"active": False}
-					steps = []
-					captures = {}
+					steps: list[str] = []
+					captures: dict[str, tuple[int, int]] = {}
 
 					def update_pos():
-						if not dlg.winfo_exists():
-							return
-						p = pyautogui.position()
-						pos_lbl.config(text=f"Current mouse: ({p[0]}, {p[1]})")
-						dlg.after(100 if capturing.get("active") else 300, update_pos)
+						try:
+							p = pyautogui.position()
+							pos_lbl.config(text=f"Current mouse: ({p.x}, {p.y})")
+						except Exception:
+							pass
+						if dlg.winfo_exists():
+							dlg.after(100, update_pos)
 
 					def start_capture():
-						seq = ["base1", "base2", "spotify_last", "youtube_last", "youtube_extra"]
-						steps.clear()
-						for s in seq:
-							steps.append(s)
+						steps[:] = ["base1", "base2", "spotify_last", "youtube_last", "youtube_extra"]
 						captures.clear()
 						capturing["active"] = True
-						status.config(text=f"Step 1/{len(steps)}: Hover on Karaoke Monster Extension and press Enter")
-						dlg.focus_force()
-						dlg.bind("<Return>", on_enter)
-						update_pos()
+						status.config(text=f"Step 1/{len(steps)}: hover the first point and press Enter")
 
-					def on_enter(event=None):
-						if not capturing.get("active"):
-							return
-						p = pyautogui.position()
-						idx = len(captures)
-						step_name = steps[idx]
-						captures[step_name] = (p[0], p[1])
-						if len(captures) >= len(steps):
-							capturing["active"] = False
-							dlg.unbind("<Return>")
-							if "base1" in captures and "base2" in captures:
-								self.player._vr_points["base"] = [captures["base1"], captures["base2"]]
-							if "spotify_last" in captures:
-								self.player._vr_points["spotify_last"] = captures["spotify_last"]
-							if "youtube_last" in captures:
-								self.player._vr_points["youtube_last"] = captures["youtube_last"]
-							if "youtube_extra" in captures:
-								self.player._vr_points["youtube_extra"] = captures["youtube_extra"]
-							self.player._save_vr_points()
-							print(f"VR calibration saved: {self.player._vr_points}")
-							status.config(text="Calibration complete. You can close this window.")
-							return
-						next_idx = len(captures)
-						status.config(text=f"Step {next_idx+1}/{len(steps)}: hover next point and press Enter")
+						def on_return(event=None):
+							if not capturing["active"]:
+								return "break"
+							p = pyautogui.position()
+							idx = len(captures)
+							step_name = steps[idx]
+							captures[step_name] = (p.x, p.y)
+							if len(captures) >= len(steps):
+								capturing["active"] = False
+								dlg.unbind("<Return>")
+								if "base1" in captures and "base2" in captures:
+									self.player._vr_points["base"] = [captures["base1"], captures["base2"]]
+								if "spotify_last" in captures:
+									self.player._vr_points["spotify_last"] = captures["spotify_last"]
+								if "youtube_last" in captures:
+									self.player._vr_points["youtube_last"] = captures["youtube_last"]
+								if "youtube_extra" in captures:
+									self.player._vr_points["youtube_extra"] = captures["youtube_extra"]
+								self.player._save_vr_points()
+								print(f"VR calibration saved: {self.player._vr_points}")
+								status.config(text="Calibration complete. You can close this window.")
+								return "break"
+							next_idx = len(captures)
+							status.config(text=f"Step {next_idx + 1}/{len(steps)}: hover next point and press Enter")
+							return "break"
+
+						dlg.bind("<Return>", on_return)
 
 					def cancel():
 						capturing["active"] = False
@@ -496,7 +498,6 @@ class Menu:
 			vsb.pack(side="right", fill="y")
 			self._tree = tree
 			frame.bind("<Configure>", lambda e: self._reflow_columns(tree, getattr(self.player, "_show_adder_nextup", False)))
-			self.root.bind("<Configure>", lambda e: self._reflow_columns(tree, getattr(self.player, "_show_adder_nextup", False)))
 
 			def _on_tree_button_press(event):
 				try:
@@ -547,16 +548,23 @@ class Menu:
 					_report("Tree drag release handler failed", e)
 
 			def _on_tree_double_click(event):
+				# Move the clicked track to the front: it becomes the next
+				# track to play (does not interrupt the current one).
 				try:
 					item = tree.identify_row(event.y)
 					if not item:
 						return
+					# Cancel any in-progress drag so the following
+					# button-release handler does not also move a track.
+					self._dragging = False
+					self._drag_iid = None
 					idx = int(item) - 1
 					with self.player._playlist_lock:
 						if idx < 0 or idx >= len(self.player._queue):
 							return
 						track = self.player._queue.pop(idx)
-					self.player.play_track(track)
+						self.player._queue.insert(0, track)
+					print(f"Moved '{track.title}' to next position")
 					self.player.update_menu_file()
 				except Exception as e:
 					_report("Tree double-click handler failed", e)
