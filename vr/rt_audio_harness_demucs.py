@@ -52,6 +52,8 @@ class DemucsVocalsInstSeparator(StemSeparator):
         segment_sec: Optional[float] = None,
         overlap: float = 0.25,
         loudness_match: bool = True,
+        hop_sec: Optional[float] = None,
+        samplerate: int = 48000,
     ) -> None:
         try:
             import torch
@@ -75,6 +77,16 @@ class DemucsVocalsInstSeparator(StemSeparator):
         if hasattr(self.model, "segment") and segment_sec is not None and segment_sec > 0:
             self.model.segment = float(segment_sec)
 
+        # Streaming state (only used when hop_sec < segment_sec): each
+        # call appends one hop; inference runs on the last full window
+        # and only the center hop is emitted (see separate()).
+        self._hop_samples = int(round(hop_sec * samplerate)) if hop_sec else None
+        self._window_samples = int(round(segment_sec * samplerate)) if (hop_sec and segment_sec) else None
+        self._in_buf = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_v = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_i = np.empty((0, 2), dtype=np.float32)
+        self._primed = False
+
         self.sources = list(getattr(self.model, "sources", []))
         if "vocals" not in self.sources:
             raise RuntimeError(f"Demucs model '{model_name}' does not expose a 'vocals' source.")
@@ -82,7 +94,59 @@ class DemucsVocalsInstSeparator(StemSeparator):
         self.vocal_index = self.sources.index("vocals")
         self.inst_indices = [idx for idx in range(len(self.sources)) if idx != self.vocal_index]
 
+    def reset_stream(self) -> None:
+        self._in_buf = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_v = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_i = np.empty((0, 2), dtype=np.float32)
+        self._primed = False
+
     def separate(self, block: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Separate one block. In streaming mode (hop_sec set and block
+        length == hop), blocks are buffered into segment-length windows
+        and only the center hop of each window enters the output stream,
+        so algorithmic latency is the lookahead ((window-hop)/2) instead
+        of a full window — while every emitted sample keeps full-window
+        context. Before the first window fills, emits silence (priming
+        delay); the first window prepends a passthrough filler for the
+        pre-center samples so the output timeline never duplicates or
+        skips. Output is delayed by a constant (silence-priming) offset."""
+        if block.ndim != 2:
+            raise RuntimeError(f"Expected 2D block [samples, channels], got shape {block.shape}")
+        if self._hop_samples and self._window_samples and len(block) == self._hop_samples:
+            if len(self._in_buf):
+                self._in_buf = np.concatenate([self._in_buf, block])
+            else:
+                self._in_buf = np.array(block, copy=True)
+            hop = self._hop_samples
+            while len(self._in_buf) >= self._window_samples:
+                window = self._in_buf[: self._window_samples]
+                vocals, instrumental = self._separate_window(window)
+                start = (self._window_samples - hop) // 2
+                center_v = vocals[start : start + hop]
+                center_i = instrumental[start : start + hop]
+                if not self._primed:
+                    # Filler: half-gain passthrough split across stems for the
+                    # pre-center samples, so the emitted timeline starts at
+                    # input sample 0 and mixed level stays ≈ input.
+                    filler = window[:start].astype(np.float32) * 0.5
+                    self._out_buf_v = np.concatenate([filler, center_v])
+                    self._out_buf_i = np.concatenate([filler.copy(), center_i])
+                    self._primed = True
+                else:
+                    self._out_buf_v = np.concatenate([self._out_buf_v, center_v])
+                    self._out_buf_i = np.concatenate([self._out_buf_i, center_i])
+                self._in_buf = self._in_buf[hop:]
+            if len(self._out_buf_v) >= hop:
+                out_v = np.array(self._out_buf_v[:hop], copy=True)
+                out_i = np.array(self._out_buf_i[:hop], copy=True)
+                self._out_buf_v = self._out_buf_v[hop:]
+                self._out_buf_i = self._out_buf_i[hop:]
+                return out_v, out_i
+            zeros = np.zeros((hop, block.shape[1]), dtype=np.float32)
+            return zeros, zeros.copy()
+        return self._separate_window(block)
+
+    def _separate_window(self, block: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         if block.ndim != 2:
             raise RuntimeError(f"Expected 2D block [samples, channels], got shape {block.shape}")
 
@@ -237,6 +301,14 @@ class LiveLoopbackHarness:
         self.bypass_enabled = bypass_enabled
         self.bypass_high_watermark = max(2, bypass_high_watermark)
         self.bypass_low_watermark = max(0, min(bypass_low_watermark, self.bypass_high_watermark - 1))
+        # 50ms crossfade between consecutive output blocks hides segment
+        # boundary discontinuities from short-window separation.
+        self._crossfade_samples = int(samplerate * 0.05)
+        self._prev_out_tail: Optional[np.ndarray] = None
+        if self._crossfade_samples > 0:
+            self._fade_ramp = np.linspace(0.0, 1.0, self._crossfade_samples, dtype=np.float32)[:, None]
+        else:
+            self._fade_ramp = None
 
     def _enqueue_latest(self, q: queue.Queue[np.ndarray], block: np.ndarray) -> None:
         if q.full():
@@ -271,6 +343,7 @@ class LiveLoopbackHarness:
             self.stats.max_queue_depth = depth
 
     def _processor_loop(self) -> None:
+        prev_processing_active = True
         while not self.stop_event.is_set() or not self.capture_queue.empty():
             try:
                 block = self.capture_queue.get(timeout=0.05)
@@ -288,6 +361,15 @@ class LiveLoopbackHarness:
 
             out_block = block
             slider_passthrough_active = self.mix_controller.get_vocal_mix() >= 0.999
+
+            # Stateful (streaming) separators must be reset when processing
+            # toggles off/on, or their input buffer desyncs from the stream.
+            processing_active = not (self.processor_bypass_active or slider_passthrough_active)
+            if processing_active != prev_processing_active:
+                reset_stream = getattr(self.separator, "reset_stream", None)
+                if callable(reset_stream):
+                    reset_stream()
+                prev_processing_active = processing_active
 
             if self.processor_bypass_active or slider_passthrough_active:
                 self.stats.bypass_blocks += 1
@@ -323,6 +405,16 @@ class LiveLoopbackHarness:
 
             if out_block.dtype != np.float32:
                 out_block = out_block.astype(np.float32)
+
+            fade = self._crossfade_samples
+            if fade > 0 and self._fade_ramp is not None and len(out_block) > fade:
+                if self._prev_out_tail is not None and self._prev_out_tail.shape == (fade, out_block.shape[1]):
+                    out_block = out_block.copy()
+                    ramp = self._fade_ramp
+                    out_block[:fade] = out_block[:fade] * ramp + self._prev_out_tail * (1.0 - ramp)
+                self._prev_out_tail = np.array(out_block[-fade:], copy=True)
+            else:
+                self._prev_out_tail = None
 
             self._enqueue_latest(self.playback_queue, out_block)
 
@@ -508,6 +600,7 @@ def create_separator(
     demucs_segment_sec: Optional[float],
     demucs_overlap: float,
     demucs_loudness_match: bool,
+    demucs_hop_sec: Optional[float] = None,
 ) -> Optional[StemSeparator]:
     if separator_name == "none":
         return None
@@ -518,6 +611,7 @@ def create_separator(
             segment_sec=demucs_segment_sec,
             overlap=demucs_overlap,
             loudness_match=demucs_loudness_match,
+            hop_sec=demucs_hop_sec,
         )
     raise ValueError(f"Unknown separator: {separator_name}")
 

@@ -254,27 +254,36 @@ class RandomPlayer:
 			f"({demucs_live.hostapi_name_for_device(output_index)})"
 		)
 
+		# Latency tuning without shortening the model window (benchmarked on
+		# RTX 3080: ~112ms per 1s Demucs call). The separator runs in
+		# streaming mode: 1s windows, 0.25s hops, center-emit — every sample
+		# keeps full 1s context while output delay is ~0.375s lookahead +
+		# inference instead of a full 1s block plus deep queueing. Queues
+		# are sized in hops (6 hops = 1.5s max capture depth).
+		segment_sec = 1.0
+		hop_sec = 0.25
 		separator = demucs_live.create_separator(
 			"demucs-vocals-inst",
 			demucs_model="htdemucs",
 			demucs_device="cuda",
-			demucs_segment_sec=demucs_live.parse_demucs_segment_arg("1"),
+			demucs_segment_sec=demucs_live.parse_demucs_segment_arg(str(segment_sec)),
 			demucs_overlap=0.0,
 			demucs_loudness_match=True,
+			demucs_hop_sec=hop_sec,
 		)
 
 		return demucs_live.LiveLoopbackHarness(
 			samplerate=48000,
 			channels=2,
-			blocksize=48000,
-			latency_buffers=8,
+			blocksize=int(48000 * hop_sec),
+			latency_buffers=6,
 			gain=1.0,
 			input_device=input_index,
 			output_device=output_index,
 			separator=separator,
 			mix_controller=self.get_demucs_mix_controller(),
-			bypass_high_watermark=6,
-			bypass_low_watermark=3,
+			bypass_high_watermark=4,
+			bypass_low_watermark=2,
 			bypass_enabled=True,
 		)
 
