@@ -42,7 +42,6 @@ class RandomPlayer(BrowserHybridPlayer):
 		self._autoplay_duration = None
 		self._autoplay_remaining = None
 		self._autoplay_paused = False
-		self._sync_clock_reset()
 
 	def _spotify_uri_for_track(self, track: Track) -> str:
 		"""Return a spotify:track URI when possible for desktop app launching."""
@@ -245,11 +244,6 @@ class RandomPlayer(BrowserHybridPlayer):
 				interval = self._handle_spotify_playback(pb)
 			self._spotify_poll_stop.wait(interval)
 
-	def _resync_spotify_clock(self, pos_s: float, playing: bool):
-		self._sync_anchor = time.monotonic()
-		self._sync_base = float(pos_s)
-		self._sync_running = bool(playing)
-
 	def _handle_spotify_playback(self, pb: dict) -> float:
 		"""Process one current_playback payload. Returns next poll interval."""
 		item = pb.get("item") or {}
@@ -268,7 +262,6 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._spotify_last_progress_ms = prog_ms
 			self._spotify_last_poll_mono = now
 			self._spotify_last_playing = playing
-			self._resync_spotify_clock(prog_ms / 1000.0, playing)
 			print(f"[spotify-poll] adopted item {uri} at {prog_ms / 1000:.1f}s")
 			return 5.0
 
@@ -280,8 +273,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			seeked = abs(prog_ms - expected) > 2000
 			pause_changed = playing != self._spotify_last_playing
 			if seeked or pause_changed:
-				self._resync_spotify_clock(prog_ms / 1000.0, playing)
-				print(f"[spotify-poll] resync to {prog_ms / 1000:.1f}s (playing={playing}, seeked={seeked})")
+				print(f"[spotify-poll] transport change at {prog_ms / 1000:.1f}s (playing={playing}, seeked={seeked})")
 		self._spotify_last_progress_ms = prog_ms
 		self._spotify_last_poll_mono = now
 		self._spotify_last_playing = playing
@@ -370,46 +362,6 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._mark_spotify_auth_failed(exc)
 			return False
 
-	def _spotify_next_track(self) -> bool:
-		"""Skip to next Spotify track via API."""
-		sp = self._get_spotify_api()
-		if sp is None:
-			return False
-
-		device_id = self._pick_spotify_device_id(sp)
-		try:
-			if device_id:
-				sp.next_track(device_id=device_id)
-			else:
-				sp.next_track()
-			return True
-		except SpotifyException as exc:
-			print(f"   [DEBUG] Spotify API next_track failed: {exc}")
-			return False
-		except Exception as exc:
-			self._mark_spotify_auth_failed(exc)
-			return False
-
-	def _spotify_previous_track(self) -> bool:
-		"""Go to previous Spotify track via API."""
-		sp = self._get_spotify_api()
-		if sp is None:
-			return False
-
-		device_id = self._pick_spotify_device_id(sp)
-		try:
-			if device_id:
-				sp.previous_track(device_id=device_id)
-			else:
-				sp.previous_track()
-			return True
-		except SpotifyException as exc:
-			print(f"   [DEBUG] Spotify API previous_track failed: {exc}")
-			return False
-		except Exception as exc:
-			self._mark_spotify_auth_failed(exc)
-			return False
-
 	def play_track(self, track: Track):
 		"""Play YouTube in browser and Spotify via API (desktop app target)."""
 		if track.platform == "youtube" and (self._spotify_playing or self.current_platform == "spotify"):
@@ -465,8 +417,6 @@ class RandomPlayer(BrowserHybridPlayer):
 		self.play_counts[key] = self.play_counts.get(key, 0) + 1
 		print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
 		self._save_play_counts()
-		# Spotify API playback starts ~immediately (0.8s focus wait in play_track)
-		self._sync_clock_start(0.8)
 		# No eager lyrics fetch (extension handles display; see player_core).
 
 	def stop_current(self, wait_after: bool = True):
@@ -498,15 +448,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			if not toggled:
 				print("   [DEBUG] Spotify API pause/play failed. No fallback is enabled.")
 				return False
-			self._sync_clock_toggle()
 			return True
 
 		return super().pause_playback()
 
-	def next_spotify_track(self) -> bool:
-		"""Skip to next Spotify track via API (poller adopts the new item)."""
-		return self._spotify_next_track()
-
-	def previous_spotify_track(self) -> bool:
-		"""Go to previous Spotify track via API."""
-		return self._spotify_previous_track()
