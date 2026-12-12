@@ -8,7 +8,7 @@ A small Python utility that queues content from YouTube and Spotify playlists an
 - 🎵 Fetches tracks from public Spotify playlists
 - 🎲 Small GUI showing the upcoming queue, supports shuffle, drag-reorder, and play/pause controls
 - 🌐 Opens YouTube videos and Spotify songs in your default browser and (optionally) focuses the Spotify desktop app to show lyrics
-- ✨ Built-in SYTKTV Lyrics browser extension: synced lyric overlay on YouTube (Musixmatch / LRCLIB / YouTube CC sources, CJK romanization) that also reports seek/pause/end back to the app so playback stays in sync when you use the YouTube UI directly
+- ✨ Built-in SYTKTV Lyrics browser extension: synced lyric overlay on YouTube (LRCLIB / YouTube CC sources, CJK romanization) that also reports seek/pause/end back to the app so playback stays in sync when you use the YouTube UI directly
 - 💾 Persists a play-count file so tracks with the lowest counts are prioritized (delete the file to reset)
 - Live voice removal using demucs
 
@@ -88,9 +88,9 @@ The `extension/` folder in this repo is a Chrome/Chromium extension that shows s
 
 If you dismissed or blocked the prompt, nothing breaks loudly — lyrics still show, but manual seeks/pauses in the YouTube UI won't resync the app, and YouTube tracks won't auto-advance (Spotify tracks are unaffected). To fix: click the tune/lock icon in the address bar on a YouTube tab → **Site settings** → **Local network access** → **Allow**, then reload the video.
 
-**Optional: AI title parsing.** Some YouTube titles are hard to parse heuristically (trailers, label channels, unusual formats). The extension can optionally ask an LLM to extract artist + title first, then use that as the primary lyrics search pair (heuristics remain the fallback, and search results are still validated as usual). The SYTKTV app itself serves the parse calls on its local bridge — no separate deployment: get a free API key at https://aistudio.google.com/apikey, put `GEMINI_API_KEY=...` in `.env` (optional `SYTKTV_PARSE_MODEL`, default `gemma-4-26b-a4b-it`), and restart the app. The extension popup's **AI parse endpoint** is prefilled with the local bridge (`http://127.0.0.1:8765/sytktv`). Only works while the app is running; otherwise it silently falls back to heuristics. Alternatively, paste the key into the popup's **Google API key** field to call Gemini directly from the extension (works without the app running; the key is then stored in your browser profile — treat it as a secret and use a dedicated key). Clear the endpoint field (or type `off`) to disable.
+**Optional: AI title parsing.** Some YouTube titles are hard to parse heuristically (trailers, label channels, unusual formats). Paste a free Google AI Studio API key (https://aistudio.google.com/apikey) into the popup's **Google API key** field and the extension calls Gemini directly (tries `gemini-3.5-flash-lite`, then `gemma-4-26b-a4b-it` on errors) to extract artist + title, which becomes the primary lyrics search pair; heuristics remain the fallback and results are still validated as usual. The key is stored only in your browser profile — treat it as a secret and use a dedicated key. (An optional custom proxy endpoint can be set in the popup instead; type `off` there to disable parsing entirely.)
 
-Privacy/cost notes: the video title, channel name, and description are sent to the local SYTKTV app and then to Google's Gemini API; nothing is sent anywhere else. Free-tier quotas are ample for personal use.
+Privacy/cost notes: the video title, channel name, and description are sent to Google's Gemini API; nothing is sent anywhere else. Free-tier quotas are ample for personal use.
 
 ### 6. Install VB-Cable and SoundVolumeView (Optional, for Demucs voice removal)
 
