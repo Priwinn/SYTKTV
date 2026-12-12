@@ -192,3 +192,7 @@ vr_calibration.json
 tools/*.exe
 tools/bgutil-pot-provider/
 data/preprocess_cache/
+data/preprocess_models/
+data/hf_cache/
+preprocess_offsets.json
+preprocess_offsets.json.tmp

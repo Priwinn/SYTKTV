@@ -17,6 +17,7 @@ exits via ``os._exit``; ``stop()`` also terminates it explicitly.
 
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -35,6 +37,344 @@ _VIDEO_ID_PATTERNS = [
 ]
 FAILED_RETRY_SEC = 300.0
 POT_PORT = 4416
+
+
+def _clean_track_title(title):
+    """Port of extension cleanTrackTitle (lyrics.js)."""
+    t = title or ""
+    t = re.sub(r"^\s*[\[【(（][^\]】)）]*(hd|4k|高清|官方|字幕)[^\]】)）]*[\]】)）]\s*", "", t, flags=re.I)
+    t = re.sub(r"\s*[\(\[（【][^()\[\]（）【】]*(official|oficial|music video|videoclip|mv|lyrics?|letra|audio|visualizer|feat|ft\.?|with|en vivo|官方|高清|字幕|歌词|歌詞|完整版|音樂|音乐|視頻|视频)[^()\[\]（）【】]*[\)\]）】]\s*$", "", t, flags=re.I)
+    t = re.sub(r"\s*-\s+(official|官方).*$", "", t, flags=re.I)
+    t = re.sub(r"\s*-\s+(feat|with|prod)\..*$", "", t, flags=re.I)
+    t = re.sub(r"\s*(official\s*(mv|music video)?|官方\s*(mv|音樂|音乐|視頻|视频)?|videoclip\s+oficial|oficial)\s*$", "", t, flags=re.I)
+    return t.strip() or title
+
+
+def _clean_artist(artist):
+    """Port of extension cleanArtist."""
+    a = artist or ""
+    a = re.sub(r"\s*-\s*topic\s*$", "", a, flags=re.I)
+    a = re.sub(r"\s+(official|vevo)\s*$", "", a, flags=re.I)
+    a = re.sub(r"\s*(official\s*)?(music|video)\s*$", "", a, flags=re.I)
+    a = re.sub(r"\s*官方\s*$", "", a)
+    return a.strip() or artist
+
+
+def _norm_title(s):
+    import unicodedata
+
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKC", s or "").lower()
+        if ch.isalpha() or ch.isdigit()
+    )
+
+
+def _parse_artist_title(title):
+    """Port of extension parseArtistTitle: split on the first strong
+    separator. Returns (artist, title) or None."""
+    t = (title or "").strip()
+    if not t:
+        return None
+    for sep in (r"\s+-\s+", r"\s+–\s+", r"\s+—\s+", r"\s+·\s+", r"\s*\|\s*", r"\s+:\s+"):
+        parts = re.split(sep, t, maxsplit=1)
+        if len(parts) >= 2:
+            left = parts[0].strip()
+            right = parts[1].strip()
+            if len(left) >= 2 and len(right) >= 2 and left != t and right != t:
+                return left, right
+    return None
+
+
+def _title_candidates(title):
+    cleaned = _clean_track_title(title or "")
+    out = [cleaned]
+    parsed = _parse_artist_title(cleaned)
+    if parsed and parsed[1] != cleaned:
+        out.append(parsed[1])
+    raw = (title or "").strip()
+    if raw and raw != cleaned:
+        out.append(raw)
+    return out
+
+
+def _artist_candidates(title, artist):
+    out = []
+    a = _clean_artist((artist or "").split(",")[0])
+    if a:
+        out.append(a)
+    parsed = _parse_artist_title(_clean_track_title(title or ""))
+    if parsed and parsed[0] and parsed[0] not in out:
+        out.append(parsed[0])
+    return out or [""]
+
+
+def _lrclib_pairs(title, artist, llm=None):
+    """Port of extension lrclibPairs (<=4 pairs, LLM first)."""
+    titles = _title_candidates(title or "")
+    artists = _artist_candidates(title or "", artist or "")
+    a0 = artists[0] if artists else ""
+    pairs, seen = [], set()
+
+    def add(t, a):
+        k = (t, a)
+        if t and k not in seen:
+            seen.add(k)
+            pairs.append((t, a))
+
+    if llm and llm.get("title"):
+        add(llm["title"], llm.get("artist") or a0)
+    parsed = _parse_artist_title(_clean_track_title(title or ""))
+    if parsed:
+        add(parsed[1], parsed[0])
+    add(titles[0], a0)
+    if len(titles) > 1:
+        add(titles[1], a0)
+    add(titles[0], "")
+    return pairs[:4]
+
+
+def _titles_mismatch(expected, actual):
+    q, m = _norm_title(expected), _norm_title(actual)
+    if not q or not m:
+        return False
+    if q in m or m in q:
+        return False
+    if min(len(q), len(m)) <= 3:
+        return True
+    qs, ms = set(q), set(m)
+    return len(qs & ms) / max(len(qs), len(ms)) < 0.5
+
+
+def _title_match_score(expected, actual):
+    q, m = _norm_title(expected), _norm_title(actual)
+    if not q or not m:
+        return 0.0
+    if q in m or m in q:
+        return 1.0
+    qs, ms = set(q), set(m)
+    return len(qs & ms) / max(len(qs), len(ms))
+
+
+def _lyrics_script(texts):
+    """Dominant script (ja/ko/zh) of lyric lines, or None (extension port)."""
+    sample = "".join((texts or [])[:30])
+    kana = hangul = han = 0
+    for ch in sample:
+        o = ord(ch)
+        if 0x3040 <= o <= 0x30FF or 0xFF66 <= o <= 0xFF9D:
+            kana += 1
+        elif 0xAC00 <= o <= 0xD7A3:
+            hangul += 1
+        elif 0x3400 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF:
+            han += 1
+    if kana >= 3 and kana >= hangul:
+        return "ja"
+    if hangul >= 3:
+        return "ko"
+    if han >= 3:
+        return "zh"
+    return None
+
+
+def _lang_mismatch(detected_base, texts):
+    if detected_base not in ("ko", "ja", "zh"):
+        return False
+    sc = _lyrics_script(texts)
+    return bool(sc) and sc != detected_base
+
+
+_SIMP_ONLY = set("爱国话语说谁听见时这们个为来过还进远运边达选页风云龙书长门问间关开东车马鱼鸟鸡鸭饭馆体点经观现发后里当")
+_TRAD_ONLY = set("愛國話語說誰聽見時這們個為來過還進遠運邊達選頁風雲龍書長門問間關開東車馬魚鳥雞鴨飯館體點經觀現發後裡當")
+
+
+def _detect_song_language(text):
+    """Port of extension detectSongLanguage (script-based, title text).
+    Codepoint-range checks instead of regex ranges (encoding-safe)."""
+    s = text or ""
+
+    def has(ranges):
+        return any(lo <= ord(ch) <= hi for ch in s for lo, hi in ranges)
+
+    if has([(0x3040, 0x30FF), (0xFF66, 0xFF9D)]):
+        return ["ja"]
+    if has([(0xAC00, 0xD7A3)]):
+        return ["ko"]
+    if has([(0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF)]):
+        simp = sum(1 for ch in s if ch in _SIMP_ONLY)
+        trad = sum(1 for ch in s if ch in _TRAD_ONLY)
+        return ["zh-Hant", "zh-TW", "zh-HK", "zh"] if trad > simp else ["zh-Hans", "zh-CN", "zh", "zh-SG"]
+    if has([(0x1EA0, 0x1EF9), (0x0102, 0x0103), (0x0110, 0x0111), (0x01A0, 0x01A1),
+            (0x01AF, 0x01B0), (0x00E2, 0x00E2), (0x00EA, 0x00EA), (0x00F4, 0x00F4)]):
+        return ["vi"]
+    if has([(0x0400, 0x04FF)]):
+        return ["ru", "uk", "bg", "sr"]
+    if has([(0x0370, 0x03FF)]):
+        return ["el"]
+    if has([(0x0E00, 0x0E7F)]):
+        return ["th"]
+    if has([(0x0590, 0x05FF)]):
+        return ["he"]
+    if has([(0x0600, 0x06FF), (0x0750, 0x077F), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)]):
+        return ["ar", "fa", "ur"]
+    if has([(0x0900, 0x097F)]):
+        return ["hi"]
+    if has([(0x0980, 0x09FF)]):
+        return ["bn"]
+    if has([(0x0B80, 0x0BFF)]):
+        return ["ta"]
+    if has([(0x0C00, 0x0C7F)]):
+        return ["te"]
+    if has([(0x0D00, 0x0D7F)]):
+        return ["ml"]
+    if has([(0x1780, 0x17FF)]):
+        return ["km"]
+    if has([(0x0E80, 0x0EFF)]):
+        return ["lo"]
+    if has([(0x1000, 0x109F)]):
+        return ["my"]
+    return []
+
+
+def _track_base(code):
+    return (code or "").lower().split("-")[0]
+
+
+def _track_family(code):
+    c = (code or "").lower()
+    if c in ("zh-hant", "zh-tw", "zh-hk", "zh-mo"):
+        return "trad"
+    if c in ("zh-hans", "zh-cn", "zh-sg"):
+        return "simp"
+    return ""
+
+
+def _pick_caption_track(tracks, song_prefs, mode):
+    """Port of extension pickCaptionTrack. tracks: [{languageCode, kind}]
+    kind is "asr" for auto captions, else manual. mode: manual|any|asr."""
+    if not tracks:
+        return None
+    prefs = list(song_prefs or [])
+    try:
+        import locale
+
+        loc = (locale.getlocale()[0] or "").split("_")[0].lower()
+        if loc and not any(_track_base(p) == loc for p in prefs):
+            prefs.append(loc)
+    except Exception:
+        pass
+    for l in ("en", "zh", "ja", "ko"):
+        if not any(_track_base(p) == l for p in prefs):
+            prefs.append(l)
+    if mode == "manual":
+        pool = [t for t in tracks if t.get("kind") != "asr"]
+    elif mode == "asr":
+        pool = [t for t in tracks if t.get("kind") == "asr"]
+    else:
+        pool = list(tracks)
+    if not pool:
+        return None
+    best, best_score = None, -1
+    for t in pool:
+        code = (t.get("languageCode") or "").lower()
+        score = 5 if t.get("kind") != "asr" else 0
+        for i, p in enumerate(prefs):
+            p = p.lower()
+            s = 0
+            if code == p:
+                s = 3
+            elif _track_base(code) == _track_base(p):
+                s = 2 if _track_family(code) and _track_family(code) == _track_family(p) else 1
+            if s:
+                score = max(score, (len(prefs) - i) * 10 + s + (5 if t.get("kind") != "asr" else 0))
+        if score > best_score:
+            best_score = score
+            best = t
+    return best or pool[0]
+
+
+_LLM_PARSE_PROMPT = "\n".join([
+    "You extract the song artist and title from a YouTube music video.",
+    "Reply with ONLY a JSON object, no other text:",
+    '{"artist": "...", "title": "...", "language": "..."}',
+    "Rules:",
+    "- artist: the performing artist/band (not the record label/channel if that differs)",
+    "- title: the song title only, without 'Official Video', 'MV', brackets, feat. credits, or album info",
+    "- preserve the original language/script of the title",
+    "- if both the original script and a romanization/transliteration of the artist or song title are present (e.g. hangul plus latin, kana/kanji plus romaji), keep ONLY the original script version and drop the romanized one",
+    '- language: ISO 639-1 code of the language actually sung in the song (e.g. "ko", "en", "ja", "zh", "es") — judge by the song itself, not the title script (an English title can be a Korean song)',
+    "- use your own knowledge of the song and artist (discography, well-known songs) to decide artist, title, and language when the metadata alone is ambiguous — do not rely only on the provided title/description text",
+    "- if you cannot tell, make your best guess from context",
+])
+
+
+def _sanitize_api_key(k):
+    v = str(k or "").strip()
+    while len(v) >= 2 and ((v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'"))):
+        v = v[1:-1].strip()
+    return v
+
+
+def _gemini_api_key():
+    return _sanitize_api_key(
+        os.getenv("SYTKTV_GEMINI_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")
+    )
+
+
+def _llm_parse(track, description=""):
+    """Port of extension fetchLlmParse (direct Gemini transport only):
+    {artist, title, language} or None. Key via header, never logged."""
+    key = _gemini_api_key()
+    if not key:
+        return None
+    duration = getattr(track, "duration", None)
+    prompt = (
+        _LLM_PARSE_PROMPT
+        + "\n\nVideo title: " + str(getattr(track, "title", "") or "")[:300]
+        + "\nChannel: " + str(getattr(track, "artist", "") or "")[:200]
+        + "\nDescription: " + str(description or "")[:1500]
+        + "\nDuration seconds: " + (str(duration) if duration else "unknown")
+    )
+    primary = _sanitize_api_key(os.getenv("SYTKTV_LLM_MODEL", ""))
+    chain = []
+    for m in (primary, "gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"):
+        if m and m not in chain:
+            chain.append(m)
+    for model in chain:
+        try:
+            body = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0, "maxOutputTokens": 1024},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                data=body,
+                headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            parts = (
+                data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            )
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            m = re.search(r"\{[\s\S]*\}", text)
+            if not m:
+                continue
+            parsed = json.loads(m.group(0))
+            title = str(parsed.get("title") or "").strip()
+            if not title:
+                continue
+            lang_raw = str(parsed.get("language") or "").strip().lower()
+            result = {
+                "artist": str(parsed.get("artist") or "").strip(),
+                "title": title,
+                "language": lang_raw if re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]+)?", lang_raw) else "",
+            }
+            print(f"[preprocess] LLM parse: {result}", flush=True)
+            return result
+        except Exception:
+            continue
+    return None
 
 
 def youtube_video_id(url):
@@ -146,6 +486,10 @@ class PreprocessManager:
         self._pot_job = None
         self._pot_log = None
         self._demucs_model = None
+        self._cohere_model = None
+        self._cohere_processor = None
+        self._llm_cache = {}
+        self._progress = None  # (video_id, stage_label, fraction 0..1)
         self._scan_ready()
 
     # ---------- cache bookkeeping ----------
@@ -189,6 +533,107 @@ class PreprocessManager:
 
     def is_processing(self, vid):
         return self._processing == vid
+
+    # ---------- progress (for GUI overlay bar) ----------
+    def progress_snapshot(self):
+        """(video_id, stage_label, fraction) for the active item, or None."""
+        with self._mu:
+            return self._progress
+
+    def _set_progress(self, vid, stage, frac):
+        with self._mu:
+            self._progress = (vid, stage, max(0.0, min(1.0, float(frac))))
+
+    def _clear_progress(self, vid):
+        with self._mu:
+            if self._progress and self._progress[0] == vid:
+                self._progress = None
+
+    def _load_lines(self, vid, filename):
+        try:
+            with open(os.path.join(self._entry_dir(vid), filename), encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def render_play_subs(self, vid, source="auto", display_lines=1, romanize="off", scale=1.0):
+        """Generate subs_play.ass for the requested source + display-lines
+        mode from stored structured lines; falls back to static subtitle
+        files (pick_subs) for entries without structured data."""
+        if not vid:
+            return None
+        entry = self._entry_dir(vid)
+        families = []
+        if source == "lrc":
+            families = [("lines_lrc.json", None)]
+        elif source == "cc":
+            families = [("lines_cc.json", "manual"), ("lines_cc.json", "auto")]
+        elif source == "asr":
+            families = [("lines_asr.json", None)]
+        else:  # auto: meta-selected source first, then extension order
+            sel_src = self._read_meta(vid).get("selected_source")
+            order = {
+                "cc": [("lines_cc.json", "manual")],
+                "lrclib": [("lines_lrc.json", None)],
+                "lrclib-low": [("lines_lrc.json", None)],
+                "cc-asr": [("lines_cc.json", "auto")],
+                "cohere": [("lines_asr.json", None)],
+            }
+            families = order.get(sel_src, [])
+            for fam in (("lines_cc.json", "manual"), ("lines_lrc.json", None),
+                        ("lines_cc.json", "auto"), ("lines_asr.json", None)):
+                if fam not in families:
+                    families.append(fam)
+        for filename, subkey in families:
+            data = self._load_lines(vid, filename)
+            if data is None:
+                continue
+            lines = data.get(subkey) if subkey else data
+            if lines:
+                out = os.path.join(entry, "subs_play.ass")
+                _write_ass(
+                    _lines_to_ass_events(lines, display_lines, romanize, scale),
+                    out, fontsize=max(10, int(round(52 * scale))),
+                )
+                return out
+        return self.pick_subs(vid, source)
+
+    def pick_subs(self, vid, source="auto"):
+        """Subtitle file for playback per lyrics-source selection.
+
+        Mirrors the extension preference order: auto = manual CC, then
+        LRCLIB, then auto-captions CC, then Cohere ASR, then the
+        no-lyrics notice. Explicit lrc/cc/asr restrict to that family
+        (cc = manual CC then auto-captions CC).
+        """
+        if not vid:
+            return None
+        p = self.entry_paths(vid)
+        base = p["subs"].replace("subs.ass", "")
+        lrc = base + "subs_lrc.ass"
+        legacy = p["subs"]
+        cc_man = base + "subs_cc.ass"
+        cc_auto = base + "subs_asrcc.ass"
+        asr = base + "subs_asr.ass"
+        notice = base + "subs_none.ass"
+        has = lambda f: bool(f) and os.path.exists(f) and os.path.getsize(f) > 0  # noqa: E731
+        if source == "lrc":
+            return lrc if has(lrc) else (legacy if has(legacy) else None)
+        if source == "cc":
+            return cc_man if has(cc_man) else (cc_auto if has(cc_auto) else None)
+        if source == "asr":
+            return asr if has(asr) else None
+        # Auto: the per-title selection stored at preprocess time
+        # (extension priority without racing); legacy order as fallback.
+        sel = self._read_meta(vid).get("selected_subs")
+        if sel:
+            sel_path = os.path.join(self._entry_dir(vid), sel)
+            if has(sel_path):
+                return sel_path
+        for cand in (cc_man, lrc, legacy, cc_auto, asr, notice):
+            if has(cand):
+                return cand
+        return None
 
     def _entry_size(self, vid):
         d = self._entry_dir(vid)
@@ -433,15 +878,64 @@ class PreprocessManager:
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
         try:
-            self._download(track, tmp)
+            self._set_progress(vid, "Downloading", 0.02)
+            self._download(track, tmp, vid)
+            self._set_progress(vid, "Downloading", 0.40)
+            # Extension-mirrored deterministic selection (no racing):
+            # LLM parse first (when keyed), then every source is fetched;
+            # the Auto choice per title is manual CC > accepted LRCLIB >
+            # ASR CC > Cohere ASR > low-confidence LRCLIB > none.
+            self._set_progress(vid, "Lyrics", 0.42)
+            llm = self._llm_parse_cached(track) if _gemini_api_key() else None
+            if llm and llm.get("language"):
+                song_prefs = [llm["language"]]
+            else:
+                song_prefs = _detect_song_language(
+                    f"{getattr(track, 'title', '') or ''} {getattr(track, 'artist', '') or ''}"
+                )
+            song_base = _track_base(song_prefs[0]) if song_prefs else ""
+            lrc_result = self._make_lrc_subs(track, tmp, llm, song_base)
+            self._set_progress(vid, "Separator", 0.45)
             self._make_stems(tmp)
-            self._make_subs(track, tmp)
+            self._set_progress(vid, "Separator", 0.70)
+            self._set_progress(vid, "Cohere ASR", 0.72)
+            has_asr, _asr_words = self._make_asr_subs(track, tmp)
+            self._set_progress(vid, "Cohere ASR", 0.97)
+            self._set_progress(vid, "Lyrics", 0.98)
+            has_cc, has_asrcc = self._make_cc_subs(track, tmp, song_prefs)
+            if has_cc:
+                selected_subs, selected_source = "subs_cc.ass", "cc"
+            elif lrc_result and not lrc_result.get("low"):
+                selected_subs, selected_source = "subs_lrc.ass", "lrclib"
+            elif has_asrcc:
+                selected_subs, selected_source = "subs_asrcc.ass", "cc-asr"
+            elif has_asr:
+                selected_subs, selected_source = "subs_asr.ass", "cohere"
+            elif lrc_result:
+                selected_subs, selected_source = "subs_lrc.ass", "lrclib-low"
+            else:
+                _write_ass(
+                    [(0.0, float(getattr(track, "duration", 0) or 30.0),
+                      "♪ No lyrics found for this video")],
+                    os.path.join(tmp, "subs_none.ass"),
+                )
+                selected_subs, selected_source = "subs_none.ass", "none"
             meta = {
                 "video_id": vid,
                 "title": getattr(track, "title", ""),
                 "artist": getattr(track, "artist", ""),
                 "height": self.height,
                 "duration": getattr(track, "duration", None),
+                "cc_manual": bool(has_cc),
+                "cc_asr": bool(has_asrcc),
+                "selected_subs": selected_subs,
+                "selected_source": selected_source,
+                "song_language": song_prefs[0] if song_prefs else "",
+                "llm": llm,
+                "lrclib_confidence": (
+                    "low" if lrc_result and lrc_result.get("low")
+                    else ("accepted" if lrc_result else None)
+                ),
                 "processed_at": time.time(),
                 "last_played_at": None,
             }
@@ -452,12 +946,20 @@ class PreprocessManager:
             os.replace(tmp, dest)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+            self._clear_progress(vid)
         with self._mu:
             self._ready.add(vid)
         print(f"[preprocess] ready {vid} in {time.time()-t0:.0f}s", flush=True)
 
-    def _download(self, track, tmp):
+    def _download(self, track, tmp, vid=None):
         import yt_dlp
+
+        def _hook(d):
+            if vid and d.get("status") == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                if total:
+                    frac = 0.05 + 0.35 * (d.get("downloaded_bytes", 0) / total)
+                    self._set_progress(vid, "Downloading", frac)
 
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         opts = {
@@ -478,12 +980,18 @@ class PreprocessManager:
                 {"deno": {"path": _find_deno()}} if _find_deno() else {"deno": {}}
             ),
             "remote_components": {"ejs:github"},
+            "progress_hooks": [_hook],
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(track.url, download=True)
         if getattr(track, "duration", None) is None and info and info.get("duration"):
             try:
                 track.duration = float(info["duration"])
+            except Exception:
+                pass
+        if info and info.get("description"):
+            try:
+                track._yt_description = str(info["description"])[:1500]
             except Exception:
                 pass
         video = os.path.join(tmp, "video.mp4")
@@ -499,6 +1007,24 @@ class PreprocessManager:
              "-ar", "44100", "-ac", "2", wav],
             check=True,
         )
+        # Primary: karaoke RoFormer (lead vs instrumental+backing).
+        # Fallback: Demucs 4-stem sum (existing behavior).
+        try:
+            from backend.services.karaoke_sep import separate_file
+
+            separate_file(
+                wav,
+                os.path.join(tmp, "vocals.wav"),
+                os.path.join(tmp, "instrumental.wav"),
+            )
+            print("[preprocess] karaoke separation ok", flush=True)
+            try:
+                os.remove(wav)
+            except Exception:
+                pass
+            return
+        except Exception as e:
+            print(f"[preprocess] karaoke separator failed ({e}); falling back to Demucs", flush=True)
         import torch
         import soundfile as sf
         from demucs.pretrained import get_model
@@ -527,50 +1053,301 @@ class PreprocessManager:
         except Exception:
             pass
 
-    def _make_subs(self, track, tmp):
-        """Best-effort LRCLIB synced lyrics -> ASS subtitles. Non-fatal."""
-        try:
-            synced = self._fetch_synced_lyrics(track)
-            if not synced:
-                return
-            events = _lrc_to_events(synced, float(getattr(track, "duration", 0) or 0))
-            if not events:
-                return
-            _write_ass(events, os.path.join(tmp, "subs.ass"))
-        except Exception as e:
-            print(f"[preprocess] subs unavailable for {track.title}: {e}", flush=True)
+    def _make_lrc_subs(self, track, tmp, llm, song_base):
+        """LRCLIB (extension fetchLrclib port) -> subs_lrc.ass.
 
-    def _fetch_synced_lyrics(self, track):
+        Returns the result dict {kind, low} or None. Synced results map
+        to timed ASS events; plain-only results become proportional cues.
+        """
+        try:
+            result = self._fetch_lrclib(track, llm, song_base)
+            if not result:
+                return None
+            duration = float(getattr(track, "duration", 0) or 0)
+            if result["kind"] == "synced":
+                lines = [
+                    {"start": s, "end": e, "text": t, "words": None}
+                    for s, e, t in _lrc_to_events(result["text"], duration)
+                ]
+            else:
+                texts = [l.strip() for l in result["text"].splitlines() if l.strip()]
+                if not texts:
+                    return None
+                step = (duration / len(texts)) if duration else 4.0
+                lines = [
+                    {"start": i * step,
+                     "end": (i + 1) * step if i + 1 < len(texts) else max(duration, (i + 1) * step),
+                     "text": t, "words": None}
+                    for i, t in enumerate(texts)
+                ]
+            if not lines:
+                return None
+            with open(os.path.join(tmp, "lines_lrc.json"), "w", encoding="utf-8") as f:
+                json.dump(lines, f, ensure_ascii=False)
+            _write_ass(_lines_to_ass_events(lines, 1), os.path.join(tmp, "subs_lrc.ass"))
+            return result
+        except Exception as e:
+            print(f"[preprocess] LRCLIB subs unavailable for {track.title}: {e}", flush=True)
+            return None
+
+    def _llm_parse_cached(self, track):
+        vid = youtube_video_id(getattr(track, "url", "") or "") or (getattr(track, "title", "") or "")
+        if vid in self._llm_cache:
+            return self._llm_cache[vid]
+        result = _llm_parse(track, getattr(track, "_yt_description", "") or "")
+        if len(self._llm_cache) >= 50:
+            self._llm_cache.pop(next(iter(self._llm_cache)))
+        self._llm_cache[vid] = result
+        return result
+
+    def _fetch_lrclib(self, track, llm, song_base):
+        """Extension fetchLrclib port: candidate pairs (<=4, 350ms spaced,
+        429 retry once), duration-first acceptance with title/language
+        mismatch guards, best-fallback ranking with lowConfidence flag.
+        Returns {kind: synced|plain, text, low} or None."""
+        duration = round(float(track.duration)) if getattr(track, "duration", None) else None
+        pairs = _lrclib_pairs(track.title or "", track.artist or "", llm)
+        best = None  # (key, result_dict)
+        for pi, (t_name, a_name) in enumerate(pairs):
+            if pi > 0:
+                time.sleep(0.35)
+            params = {"track_name": t_name, "artist_name": a_name}
+            if duration:
+                params["duration"] = str(duration)
+            results = self._lrclib_search(params)
+            if not results:
+                continue
+            ranked = []
+            for rec in results:
+                res = self._lrclib_record_result(rec)
+                if not res:
+                    continue
+                if res["kind"] == "synced":
+                    texts = [t for _s, _e, t in _lrc_to_events(res["text"], 0)]
+                else:
+                    texts = [l.strip() for l in res["text"].splitlines() if l.strip()]
+                diff = None
+                if duration and rec.get("duration"):
+                    try:
+                        diff = abs(float(rec["duration"]) - duration)
+                    except Exception:
+                        diff = None
+                miss = _titles_mismatch(track.title or "", rec.get("trackName") or "") or _lang_mismatch(song_base, texts)
+                ranked.append({
+                    "res": res, "diff": diff, "miss": miss,
+                    "score": _title_match_score(track.title or "", rec.get("trackName") or ""),
+                })
+            accepts = [
+                x for x in ranked
+                if x["res"]["kind"] == "synced" and not x["miss"] and (x["diff"] is None or x["diff"] <= 10)
+            ]
+            accepts.sort(key=lambda x: (-x["score"], x["diff"] if x["diff"] is not None else 1e18))
+            if accepts:
+                out = dict(accepts[0]["res"])
+                out["low"] = False
+                return out
+            for x in ranked:
+                key = (0 if x["res"]["kind"] == "synced" else 1, 1 if x["miss"] else 0,
+                       -x["score"], x["diff"] if x["diff"] is not None else 9999)
+                if best is None or key < best[0]:
+                    out = dict(x["res"])
+                    out["low"] = bool(x["miss"])
+                    best = (key, out)
+        return best[1] if best else None
+
+    def _lrclib_record_result(self, rec):
+        synced = (rec.get("syncedLyrics") or "").strip()
+        if synced and _lrc_to_events(synced, 0):
+            return {"kind": "synced", "text": synced}
+        plain = (rec.get("plainLyrics") or "").strip()
+        if plain:
+            return {"kind": "plain", "text": plain}
+        return None
+
+    def _lrclib_search(self, params):
+        url = "https://lrclib.net/api/search?" + urllib.parse.urlencode(params)
         headers = {"User-Agent": "SYTKTV/1.0 (preprocess)", "Accept": "application/json"}
-        dur = getattr(track, "duration", None)
-        urls = []
-        base = "https://lrclib.net/api/"
-        if dur:
-            q = urllib.parse.urlencode({
-                "track_name": track.title or "",
-                "artist_name": track.artist or "",
-                "duration": int(float(dur)),
-            })
-            urls.append(base + "get?" + q)
-        q = urllib.parse.urlencode({
-            "track_name": track.title or "",
-            "artist_name": track.artist or "",
-        })
-        urls.append(base + "search?" + q)
-        for url in urls:
+        for attempt in range(2):
             try:
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=20) as r:
                     data = json.loads(r.read().decode("utf-8"))
-                records = data if isinstance(data, list) else [data]
-                for rec in records:
-                    synced = (rec.get("syncedLyrics") or "").strip()
-                    if synced:
-                        return synced
+                return data if isinstance(data, list) else []
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt == 0:
+                    ra = e.headers.get("Retry-After") if e.headers else None
+                    try:
+                        ra_ms = float(ra) * 1000 if ra else 1000.0
+                    except Exception:
+                        ra_ms = 1000.0
+                    time.sleep(min(6000, max(1000, ra_ms * 1.3)) / 1000.0)
+                    continue
+                return []
             except Exception:
-                continue
-        return ""
+                return []
+        return []
 
+    def _make_cc_subs(self, track, tmp, song_prefs):
+        """YouTube CC via yt-dlp timedtext, mirroring extension
+        fetchYouTubeCC gating: manual pick must match the song-language
+        prefs (base match) or it is rejected; auto-caption pick uses the
+        same scoring over ASR tracks. Returns (has_manual, has_auto)."""
+        has_manual = has_auto = False
+        cc_collected = {}
+        try:
+            import yt_dlp
+
+            deno = _find_deno()
+            base = {
+                "quiet": True,
+                "no_warnings": True,
+                "js_runtimes": {"deno": {"path": deno}} if deno else {"deno": {}},
+                "remote_components": {"ejs:github"},
+            }
+            with yt_dlp.YoutubeDL({**base, "skip_download": True}) as ydl:
+                info = ydl.extract_info(track.url, download=False)
+            tracks = [
+                {"languageCode": lang, "kind": "manual"}
+                for lang in (info.get("subtitles") or {}).keys()
+            ] + [
+                {"languageCode": lang, "kind": "asr"}
+                for lang in (info.get("automatic_captions") or {}).keys()
+            ]
+            manual_pick = _pick_caption_track(tracks, song_prefs, "manual")
+            if manual_pick and song_prefs:
+                bases = [_track_base(p) for p in song_prefs]
+                if _track_base(manual_pick.get("languageCode")) not in bases:
+                    manual_pick = None  # wrong-language manual must not preempt
+            asr_pick = _pick_caption_track(tracks, song_prefs, "asr")
+            for kind, pick, flag, outname in (
+                ("manual", manual_pick, "writesubtitles", "subs_cc.ass"),
+                ("auto", asr_pick, "writeautomaticsub", "subs_asrcc.ass"),
+            ):
+                if not pick:
+                    continue
+                lang = pick.get("languageCode")
+                opts = {
+                    **base,
+                    "skip_download": True,
+                    flag: True,
+                    "subtitleslangs": [lang],
+                    "subtitlesformat": "json3",
+                    "outtmpl": os.path.join(tmp, f"cc_{kind}.%(ext)s"),
+                }
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download([track.url])
+                # yt-dlp inserts the track language id before the extension;
+                # auto-caption tracks may only offer vtt instead of json3.
+                cands = sorted(
+                    glob.glob(os.path.join(tmp, f"cc_{kind}*.json3"))
+                    + glob.glob(os.path.join(tmp, f"cc_{kind}*.vtt")),
+                    key=lambda p: os.path.getsize(p), reverse=True,
+                )
+                if not cands:
+                    continue
+                src = cands[0]
+                if src.endswith(".json3"):
+                    with open(src, encoding="utf-8") as f:
+                        data = json.load(f)
+                    cc_lines = _cc_to_lines(data)
+                else:
+                    with open(src, encoding="utf-8") as f:
+                        cc_lines = _vtt_to_lines(f.read())
+                if cc_lines:
+                    _write_ass(_lines_to_ass_events(cc_lines, 1), os.path.join(tmp, outname))
+                    cc_collected[kind] = cc_lines
+                    if kind == "manual":
+                        has_manual = True
+                    else:
+                        has_auto = True
+                try:
+                    os.remove(src)
+                except Exception:
+                    pass
+            if cc_collected:
+                with open(os.path.join(tmp, "lines_cc.json"), "w", encoding="utf-8") as f:
+                    json.dump(cc_collected, f, ensure_ascii=False)
+        except Exception as e:
+            print(f"[preprocess] CC subs unavailable for {track.title}: {e}", flush=True)
+        return has_manual, has_auto
+
+    def _make_asr_subs(self, track, tmp):
+        """Cohere Transcribe 2 (2B) whole-file ASR -> transcript.json +
+        karaoke ASS (subs_asr.ass). Non-fatal: (False, []) on failure."""
+        try:
+            words = self._transcribe_words(track, tmp)
+            if not words:
+                return False, []
+            with open(os.path.join(tmp, "transcript.json"), "w", encoding="utf-8") as f:
+                json.dump({"words": words}, f, ensure_ascii=False)
+            lines = _words_to_lines(words)
+            if not lines:
+                return False, words
+            with open(os.path.join(tmp, "lines_asr.json"), "w", encoding="utf-8") as f:
+                json.dump(lines, f, ensure_ascii=False)
+            _write_ass(_lines_to_ass_events(lines, 1), os.path.join(tmp, "subs_asr.ass"))
+            return True, words
+        except Exception as e:
+            print(f"[preprocess] ASR subs unavailable for {track.title}: {e}", flush=True)
+            return False, []
+
+    def _transcribe_words(self, track, tmp):
+        """Whole-file Cohere Transcribe 2 with word timestamps (mixed audio)."""
+        ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+        wav = os.path.join(tmp, "asr.wav")
+        subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", os.path.join(tmp, "video.mp4"),
+             "-vn", "-ar", "44100", "-ac", "2", wav],
+            check=True,
+        )
+        try:
+            import torch
+            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+            os.environ.setdefault(
+                "HF_HOME", os.path.join(_REPO_ROOT, "data", "hf_cache")
+            )
+            mid = os.getenv("SYTKTV_COHERE_MODEL", "CohereLabs/cohere-transcribe-2.0")
+            if self._cohere_model is None:
+                print(f"[preprocess] loading Cohere model {mid} (first run downloads weights)", flush=True)
+                self._cohere_processor = AutoProcessor.from_pretrained(mid)
+                self._cohere_model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                    mid, torch_dtype=torch.bfloat16
+                ).eval()
+            model = self._cohere_model
+            proc = self._cohere_processor
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            model = model.to(device)
+            inputs = proc.apply_transcription_request(wav, language=None).to(
+                model.device, dtype=model.dtype
+            )
+            with torch.inference_mode():
+                out = model.generate(**inputs, return_alignment_logits=True)
+            seqs = out.sequences if hasattr(out, "sequences") else out
+            texts = proc.decode(
+                seqs, skip_special_tokens=True,
+                audio_chunk_index=inputs["audio_chunk_index"],
+            )
+            aligned = proc.align_word_timestamps(
+                texts, out.alignment_logits, inputs["attention_mask"],
+                language=None, audio_chunk_index=inputs["audio_chunk_index"],
+            )
+            item = aligned[0] if isinstance(aligned, list) else aligned
+            words = [
+                {
+                    "text": c["text"],
+                    "start": round(float(c["timestamp"][0]), 3),
+                    "end": round(float(c["timestamp"][1]), 3),
+                }
+                for c in item.get("chunks", [])
+                if c.get("text", "").strip()
+            ]
+            return words
+        finally:
+            try:
+                os.remove(wav)
+            except Exception:
+                pass
 
 _LRC_RE = re.compile(r"\[(\d+):(\d{1,2})(?:\.(\d{1,3}))?\](.*)")
 
@@ -607,7 +1384,444 @@ def _ass_time(sec):
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def _write_ass(events, path):
+def _escape_ass_text(text):
+    return (
+        text.replace("\\", "/")
+        .replace("{", "(")
+        .replace("}", ")")
+        .replace("\n", " ")
+    )
+
+
+def _words_to_lines(words):
+    """Group ASR words into structured lines {start,end,text,words}."""
+    grouped = []
+    cur = []
+    for w in words:
+        if cur:
+            gap = w["start"] - cur[-1]["end"]
+            dur = w["end"] - cur[0]["start"]
+            chars = sum(len(x["text"]) + 1 for x in cur)
+            if gap > 0.7 or dur > 6.5 or chars > 48:
+                grouped.append(cur)
+                cur = []
+        cur.append(w)
+    if cur:
+        grouped.append(cur)
+    out = []
+    for li, line in enumerate(grouped):
+        start = float(line[0]["start"])
+        end = float(line[-1]["end"])
+        if li + 1 < len(grouped):
+            nxt = float(grouped[li + 1][0]["start"])
+            end = min(end + 0.5, nxt) if nxt > end else end + 0.3
+        else:
+            end = end + 0.5
+        out.append({
+            "start": start,
+            "end": max(end, start + 0.5),
+            "text": " ".join(w["text"] for w in line),
+            "words": [
+                {"text": w["text"], "start": float(w["start"]), "end": float(w["end"])}
+                for w in line
+            ],
+        })
+    return out
+
+
+_ASS_BASE_MARGIN_V = 80
+_ASS_LINE_H = 66
+_ASS_PLAY_X = 640
+_ASS_PLAY_Y = 720
+
+
+def _karaoke_current_text(line):
+    """Full-size karaoke text for the current-line segment."""
+    words = line.get("words") or []
+    start = float(line["start"])
+    end = float(line["end"])
+    if words:
+        first_start = float(words[0]["start"])
+        parts = []
+        if first_start - start > 0.01:
+            parts.append("{\\kf%d} " % max(1, int(round((first_start - start) * 100))))
+        prev_end = first_start
+        for w in words:
+            dur_cs = max(1, int(round((float(w["end"]) - prev_end) * 100)))
+            parts.append("{\\kf%d}%s" % (dur_cs, _escape_ass_text(w["text"])))
+            prev_end = float(w["end"])
+        return " ".join(parts)
+    return "{\\kf%d}%s" % (
+        max(1, int(round((end - start) * 100))), _escape_ass_text(line["text"]))
+
+
+_pil_fonts = {}
+
+
+def _text_width(s, size=52):
+    """Approximate rendered width (PlayRes px) of a string at font size."""
+    if size not in _pil_fonts:
+        font = None
+        try:
+            from PIL import ImageFont
+
+            for cand in ("arial.ttf", r"C:\Windows\Fonts\arial.ttf"):
+                try:
+                    font = ImageFont.truetype(cand, size)
+                    break
+                except Exception:
+                    continue
+        except Exception:
+            font = None
+        _pil_fonts[size] = font
+    font = _pil_fonts[size]
+    if font is not None:
+        try:
+            return float(font.getlength(s))
+        except Exception:
+            pass
+    import unicodedata
+
+    scale = size / 52.0
+    w = 0.0
+    for ch in s:
+        if ch == " ":
+            w += 14.0
+        elif unicodedata.east_asian_width(ch) in ("W", "F"):
+            w += 52.0
+        else:
+            w += 27.0
+    return w * scale
+
+
+_THIN_SPACE = "\u2009"
+
+
+_HAIR_SPACE = "\u200a"
+
+
+def _expand_text_for_ruby(text, groups):
+    """Widen original-script groups with hair spaces so each group is
+    (within a small tolerance) as wide as its fixed-size romanization.
+    Per-gap counts are divided across gaps so total expansion tracks
+    the deficit instead of overshooting. Returns (expanded_text,
+    [(start, len, reading)] with spans in expanded text)."""
+    hair_w = _text_width(_HAIR_SPACE) or 5.0
+    parts, spans = [], []
+    pos = 0
+    out_len = 0
+    for _base, reading, cs, clen in groups:
+        if not reading:
+            continue
+        head = text[pos:cs]
+        parts.append(head)
+        out_len += len(head)
+        seg = text[cs:cs + clen]
+        extra = (_text_width(reading, 26) - _text_width(seg)) * 0.92
+        if extra <= 0 or clen == 0:
+            spans.append((out_len, clen, reading))
+            parts.append(seg)
+            out_len += clen
+        elif clen > 1:
+            n = int(round(extra / ((clen - 1) * hair_w)))
+            exp = (_HAIR_SPACE * n).join(list(seg)) if n > 0 else seg
+            spans.append((out_len, len(exp), reading))
+            parts.append(exp)
+            out_len += len(exp)
+        else:
+            n = int(round(extra / hair_w))
+            before = n // 2
+            exp = _HAIR_SPACE * before + seg + _HAIR_SPACE * (n - before)
+            spans.append((out_len, len(exp), reading))
+            parts.append(exp)
+            out_len += len(exp)
+        pos = cs + clen
+    parts.append(text[pos:])
+    return "".join(parts), spans
+
+
+def _expand_line_for_ruby(line):
+    """Apply ruby-driven spacing expansion to a structured line.
+    Returns (display_line, [(start, len, reading, t_start, t_end)]) with
+    spans in display text and each span's sung-time window (word times
+    for word-timed lines; char-proportional for plain lines)."""
+    from backend.services.romanization import romanize_groups
+
+    words = line.get("words") or []
+    if words:
+        new_words, spans, offset = [], [], 0
+        for w in words:
+            exp_text, wspans = _expand_text_for_ruby(w["text"], romanize_groups(w["text"]))
+            for s, l, r in wspans:
+                spans.append((offset + s, l, r, float(w["start"]), float(w["end"])))
+            new_words.append({"text": exp_text, "start": w["start"], "end": w["end"]})
+            offset += len(exp_text) + 1
+        return {
+            "start": line["start"], "end": line["end"],
+            "text": " ".join(w["text"] for w in new_words), "words": new_words,
+        }, spans
+    groups = romanize_groups(line["text"])
+    exp_text, espans = _expand_text_for_ruby(line["text"], groups)
+    spans = []
+    orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r]
+    total_chars = max(1, len(line["text"]))
+    ls, le = float(line["start"]), float(line["end"])
+    for (s, l, r), (ocs, oclen) in zip(espans, orig_groups):
+        ts = ls + (ocs / total_chars) * (le - ls)
+        te = ls + ((ocs + oclen) / total_chars) * (le - ls)
+        spans.append((s, l, r, ts, te))
+    return {
+        "start": line["start"], "end": line["end"], "text": exp_text, "words": None,
+    }, spans
+
+
+def _romanize_text(text):
+    """Replace each romanization group span with its reading (original
+    kept where no reading) — the romanization-only display text."""
+    from backend.services.romanization import romanize_groups
+
+    groups = romanize_groups(text)
+    if not groups:
+        return text
+    out, pos = [], 0
+    for base, reading, start, length in groups:
+        out.append(text[pos:start])
+        out.append(reading if reading else base)
+        pos = start + length
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _romanized_line(line):
+    words = line.get("words") or []
+    if words:
+        new_words = [
+            {"text": _romanize_text(w["text"]), "start": w["start"], "end": w["end"]}
+            for w in words
+        ]
+        return {
+            "start": line["start"], "end": line["end"],
+            "text": " ".join(w["text"] for w in new_words), "words": new_words,
+        }
+    return {
+        "start": line["start"], "end": line["end"],
+        "text": _romanize_text(line["text"]), "words": None,
+    }
+
+
+def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
+    """Structured lines -> ASS events honoring extension display modes.
+
+    Lines are ordered by time (prev top, current middle, next bottom).
+    Slots are static while a line reigns; when the current line leaves
+    (at the next line's start) the whole stack animates up one slot
+    over 350ms: next -> current (growing to full size), current ->
+    prev (mode 3, shrinking/fading). Non-main segments are smaller
+    and semi-transparent. Events: (start, end, text, karaoke, margin_v).
+    """
+    events = []
+    n = len(lines)
+    fs_main = max(10, int(round(52 * scale)))
+    ruby_fs = max(10, int(round(26 * scale)))
+    ruby_dy = int(round(56 * scale))
+    line_h = int(round(_ASS_LINE_H * scale))
+    mv_next = _ASS_BASE_MARGIN_V
+    mv_cur = _ASS_BASE_MARGIN_V + (line_h if mode >= 2 else 0)
+    mv_prev = _ASS_BASE_MARGIN_V + 2 * line_h
+    y_bottom = _ASS_PLAY_Y - mv_next
+    y_mid = _ASS_PLAY_Y - mv_cur
+    y_top = _ASS_PLAY_Y - mv_prev
+    shift_ms = 350
+    if romanize == "only":
+        lines = [_romanized_line(l) for l in lines]
+    ruby_per_line = None
+    if romanize == "above":
+        # Fixed-size ruby (26pt); the original script widens (thin spaces)
+        # to fit the reading instead of shrinking the reading to fit.
+        ruby_per_line = []
+        expanded = []
+        for l in lines:
+            nl, spans = _expand_line_for_ruby(l)
+            expanded.append(nl)
+            ruby_per_line.append(spans)
+        lines = expanded
+
+    # Per-line fitted font size: shrink long lines so they render on one
+    # visual line (ruby positions are computed from unwrapped widths).
+    line_fs = []
+    for _l in lines:
+        _tw = _text_width(_l["text"], fs_main)
+        if _tw > 1200:
+            line_fs.append(max(14, int(fs_main * 1200 / _tw)))
+        else:
+            line_fs.append(fs_main)
+
+    def _ruby_events(i, seg_start, seg_end, y_from, y_to, moving, kind):
+        if not ruby_per_line or not ruby_per_line[i]:
+            return []
+        text = lines[i]["text"]
+        lfs = line_fs[i]
+        dy = lfs + 10
+        total_w = _text_width(text, lfs)
+        out = []
+        for cs, clen, reading, ts, te in ruby_per_line[i]:
+            gw = _text_width(text[cs:cs + clen], lfs)
+            pw = _text_width(text[:cs], lfs)
+            cx = int(round(_ASS_PLAY_X - total_w / 2 + pw + gw / 2))
+            if moving:
+                tag = "\\move(%d,%d,%d,%d,0,%d)" % (cx, y_from - dy, cx, y_to - dy, shift_ms)
+            else:
+                tag = "\\pos(%d,%d)" % (cx, y_from - dy)
+            esc = _escape_ass_text(reading)
+            if kind == "current":
+                # Karaoke sweep synced to the span's sung window.
+                lead = max(0, int(round((ts - seg_start) * 100)))
+                dur = max(1, int(round((te - ts) * 100)))
+                body_txt = ("{\\kf%d} " % lead if lead > 1 else "") + "{\\kf%d}%s" % (dur, esc)
+                txt = "{%s\\fs%d\\alpha&H26&}%s" % (tag, ruby_fs, body_txt)
+            elif kind == "retained":
+                txt = "{%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (tag, ruby_fs, esc)
+            else:  # preview
+                txt = "{%s\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (tag, ruby_fs, esc)
+            out.append((seg_start, seg_end, txt, True, 0))
+        return out
+
+    for i, line in enumerate(lines):
+        start = float(line["start"])
+        end = float(line["end"])
+        body = _escape_ass_text(line["text"])
+        # Preview segment: static in the bottom (next) slot during the
+        # previous line (mode >= 2). Absolute \pos, no margins — wrapped
+        # lines anchor-grow cleanly from the slot baseline.
+        if mode >= 2 and i > 0:
+            ps = float(lines[i - 1]["start"])
+            if ps < start - 0.05:
+                text = "{\\pos(%d,%d)\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (
+                    _ASS_PLAY_X, y_bottom, line_fs[i], body)
+                events.append((ps, start, text, True, 0))
+                events.extend(_ruby_events(i, ps, start, y_bottom, y_bottom, False, "preview"))
+        # Current segment: held through the gap until the next line
+        # starts (capped +4s for word-timed lines, mirroring the
+        # extension's display-window blanking); scrolls up from the
+        # bottom slot over the first 350ms (mode >= 2, not first line).
+        seg_end = float(lines[i + 1]["start"]) if i + 1 < n else end
+        if line.get("words"):
+            seg_end = min(seg_end, end + 4.0)
+        seg_end = max(seg_end, end, start + 0.5)
+        cur_text = _karaoke_current_text(line)
+        if mode >= 2 and i > 0:
+            move = "\\move(%d,%d,%d,%d,0,%d)" % (
+                _ASS_PLAY_X, y_bottom, _ASS_PLAY_X, y_mid, shift_ms)
+            cur_text = "{%s\\fs%d}%s" % (move, line_fs[i], cur_text)
+        else:
+            cur_text = "{\\pos(%d,%d)\\fs%d}%s" % (_ASS_PLAY_X, y_mid, line_fs[i], cur_text)
+        events.append((start, seg_end, cur_text, True, 0))
+        if mode >= 2 and i > 0:
+            events.extend(_ruby_events(i, start, seg_end, y_bottom, y_mid, True, "current"))
+        else:
+            events.extend(_ruby_events(i, start, seg_end, y_mid, y_mid, False, "current"))
+        # Retained segment: from the next line's start, scrolls from the
+        # current slot to the top slot over 350ms, then sits faded until
+        # the following line starts (mode >= 3).
+        if mode >= 3 and i + 1 < n:
+            rs = float(lines[i + 1]["start"])
+            re_ = float(lines[i + 2]["start"]) if i + 2 < n else float(lines[i + 1]["end"])
+            if re_ > rs + 0.05:
+                move = "\\move(%d,%d,%d,%d,0,%d)" % (
+                    _ASS_PLAY_X, y_mid, _ASS_PLAY_X, y_top, shift_ms)
+                text = "{%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (move, line_fs[i], body)
+                events.append((rs, re_, text, True, 0))
+                events.extend(_ruby_events(i, rs, re_, y_mid, y_top, True, "retained"))
+    events.sort(key=lambda e: e[0])
+    return events
+
+
+def _words_to_karaoke_events(words):
+    """Legacy helper: ASR words -> mode-1 karaoke ASS events."""
+    return _lines_to_ass_events(_words_to_lines(words), 1)
+
+
+_CC_LANG_PREFERENCE = ["en", "es", "zh-Hans", "zh-Hant", "zh", "ko", "ja", "pt", "de", "fr", "it", "nl", "ar", "ru"]
+
+def _cc_to_lines(data):
+    """YouTube json3 captions -> structured lines (one per caption event,
+    per-segment word timings with absolute times)."""
+    lines = []
+    for ev in data.get("events", []) or []:
+        segs = ev.get("segs") or []
+        words = []
+        ev_start = float(ev.get("tStartMs", 0)) / 1000.0
+        for seg in segs:
+            text = (seg.get("utf8") or "").strip()
+            if not text:
+                continue
+            ws = ev_start + float(seg.get("tStartMs", 0) or 0) / 1000.0
+            dur_ms = float(seg.get("dDurationMs", 0) or 0)
+            words.append({
+                "text": text, "start": ws,
+                "end": ws + dur_ms / 1000.0 if dur_ms else ws + 0.3,
+            })
+        if not words:
+            continue
+        ev_dur = ev.get("dDurationMs")
+        if ev_dur:
+            end = ev_start + float(ev_dur) / 1000.0
+        else:
+            end = max(w["end"] for w in words)
+        lines.append({
+            "start": words[0]["start"],
+            "end": max(end, words[-1]["end"]),
+            "text": " ".join(w["text"] for w in words),
+            "words": words,
+        })
+    return lines
+
+
+def _cc_to_karaoke_events(data):
+    """Legacy helper: json3 -> mode-1 karaoke ASS events."""
+    return _lines_to_ass_events(_cc_to_lines(data), 1)
+
+
+_VTT_TIMING_RE = re.compile(
+    r"(\d+):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d+):(\d{2}):(\d{2})\.(\d{3})"
+)
+
+
+def _vtt_to_lines(text):
+    return [
+        {"start": s, "end": e, "text": t, "words": None}
+        for s, e, t in _vtt_to_events(text)
+    ]
+
+
+def _vtt_to_events(text):
+    """WebVTT cues -> plain ASS events (cue-level timing, no karaoke)."""
+    events = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = _VTT_TIMING_RE.match(lines[i].strip())
+        if not m:
+            i += 1
+            continue
+
+        def _t(g):
+            return int(g[0]) * 3600 + int(g[1]) * 60 + int(g[2]) + int(g[3]) / 1000.0
+
+        start = _t(m.groups()[:4])
+        end = _t(m.groups()[4:])
+        i += 1
+        buf = []
+        while i < len(lines) and lines[i].strip():
+            buf.append(lines[i].strip())
+            i += 1
+        clean = re.sub(r"<[^>]+>", "", " ".join(buf)).strip()
+        if clean:
+            events.append((start, max(end, start + 0.5), clean))
+    return events
+
+
+def _write_ass(events, path, fontsize=52):
     header = (
         "[Script Info]\nTitle: SYTKTV\nScriptType: v4.00+\n"
         "PlayResX: 1280\nPlayResY: 720\n\n"
@@ -616,16 +1830,19 @@ def _write_ass(events, path):
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
-        "Style: Default,Arial,52,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,"
+        f"Style: Default,Arial,{int(fontsize)},&H00FFA95A,&H00FFFFFF,&H00000000,&H64000000,"
         "-1,0,0,0,100,100,0,0,1,3,1,2,20,20,80,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, "
         "MarginR, MarginV, Effect, Text\n"
     )
     lines = [header]
-    for start, end, text in events:
-        clean = text.replace("{", "(").replace("}", ")").replace("\n", " ")
+    for ev in events:
+        start, end, text = ev[0], ev[1], ev[2]
+        karaoke = len(ev) > 3 and ev[3]
+        margin_v = int(ev[4]) if len(ev) > 4 else 0
+        clean = text if karaoke else _escape_ass_text(text)
         lines.append(
-            f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{clean}\n"
+            f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,{margin_v},,{clean}\n"
         )
     with open(path, "w", encoding="utf-8") as f:
         f.writelines(lines)

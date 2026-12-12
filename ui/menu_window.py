@@ -1,6 +1,7 @@
 """Tkinter Next Up window for playlist player."""
 
 import threading
+import types
 from typing import Optional
 
 import pyautogui
@@ -89,6 +90,7 @@ class Menu:
 				tuple(_row_cat(t) for t in queue_snapshot),
 				bool(getattr(self.player, "_show_adder_nextup", False)),
 			)
+			self._last_snapshot = list(queue_snapshot)
 			if sig == getattr(self, "_last_queue_sig", None):
 				return
 			def _update():
@@ -259,10 +261,10 @@ class Menu:
 		try:
 			self.root = tk.Tk()
 			self.root.title("Next Up")
-			self.root.geometry("1080x960")
+			self.root.geometry("1240x680")
 
 			# Top area: always-visible "Next" label
-			top_font = tkfont.Font(size=48, weight="bold")
+			top_font = tkfont.Font(size=36, weight="bold")
 			bg = self.root.cget("bg")
 
 			top_txt = tk.Text(self.root, name="nextup_top", height=2, wrap="word", font=top_font, bd=0, relief="flat")
@@ -272,18 +274,20 @@ class Menu:
 			self._top_lbl = top_txt
 
 			# Controls
-			btn_font = tkfont.Font(size=18, weight="bold")
+			btn_font = tkfont.Font(size=14, weight="bold")
 			btn_frame = tk.Frame(self.root)
 			btn_frame.pack(fill="x", padx=8, pady=(4, 4))
 			btn_frame2 = tk.Frame(self.root)
 			btn_frame2.pack(fill="x", padx=8, pady=(0, 8))
 			btn_frame3 = tk.Frame(self.root)
 			btn_frame3.pack(fill="x", padx=8, pady=(0, 8))
+			btn_frame4 = tk.Frame(self.root)
+			btn_frame4.pack(fill="x", padx=8, pady=(0, 8))
 
 			frame = tk.Frame(self.root)
 			frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
-			list_font = tkfont.Font(family="Consolas", size=24)
+			list_font = tkfont.Font(family="Consolas", size=20)
 
 			def _shuffle_queue():
 				try:
@@ -442,7 +446,7 @@ class Menu:
 				except Exception as e:
 					_report("VR output select failed", e)
 
-			vr_out_combo = ttk.Combobox(btn_frame3, textvariable=vr_out_var, values=["System default"] + [_n for _i, _n in _vr_devices], state="readonly", width=34)
+			vr_out_combo = ttk.Combobox(btn_frame3, textvariable=vr_out_var, values=["System default"] + [_n for _i, _n in _vr_devices], state="readonly", width=26)
 			vr_out_combo.bind("<<ComboboxSelected>>", _on_vr_out_selected)
 
 			b_shuffle.pack(side="left", padx=8, pady=4)
@@ -530,7 +534,150 @@ class Menu:
 			_cache_entry.pack(in_=btn_frame3, side="left", padx=2, pady=4)
 
 			for _leg_text, _leg_bg in (("Spotify", "#c9e7c9"), ("Preprocessed", "#c3d9f5"), ("Not processed", "#f5c6c6")):
-				tk.Label(btn_frame3, text=_leg_text, bg=_leg_bg, font=small_font).pack(in_=btn_frame3, side="left", padx=3, pady=4)
+				tk.Label(btn_frame4, text=_leg_text, bg=_leg_bg, font=small_font).pack(in_=btn_frame4, side="left", padx=3, pady=4)
+
+			# Lyrics source + subtitle offset (mirror of extension controls;
+			# applies to preprocessed mpv playback).
+			try:
+				_lyr_init = str(self.player.get_lyrics_source()).capitalize()
+			except Exception:
+				_lyr_init = "Auto"
+			if _lyr_init not in ("Auto", "LRC", "CC", "ASR"):
+				_lyr_init = "Auto"
+			_lyr_var = tk.StringVar(value=_lyr_init)
+
+			def _on_lyr_selected(event=None):
+				try:
+					self.player.set_lyrics_source(str(_lyr_var.get()).lower())
+					print(f"Lyrics source: {_lyr_var.get()}")
+				except Exception as e:
+					_report("Lyrics source failed", e)
+
+			tk.Label(btn_frame3, text="Lyrics", font=small_font).pack(in_=btn_frame3, side="left", padx=(10, 2), pady=4)
+			_lyr_combo = ttk.Combobox(btn_frame3, textvariable=_lyr_var, values=["Auto", "LRC", "CC", "ASR"], state="readonly", width=6, font=small_font)
+			_lyr_combo.bind("<<ComboboxSelected>>", _on_lyr_selected)
+			_lyr_combo.pack(in_=btn_frame3, side="left", padx=2, pady=4)
+
+			# Displayed-lines selector (extension mode: 1/2/3 lines).
+			try:
+				_lines_init = str(int(self.player.get_display_lines()))
+			except Exception:
+				_lines_init = "1"
+			if _lines_init not in ("1", "2", "3"):
+				_lines_init = "1"
+			_lines_var = tk.StringVar(value=_lines_init)
+
+			def _on_lines_selected(event=None):
+				try:
+					self.player.set_display_lines(int(_lines_var.get()))
+					print(f"Display lines: {_lines_var.get()}")
+				except Exception as e:
+					_report("Display lines failed", e)
+
+			tk.Label(btn_frame3, text="Lines", font=small_font).pack(in_=btn_frame3, side="left", padx=(10, 2), pady=4)
+			_lines_combo = ttk.Combobox(btn_frame3, textvariable=_lines_var, values=["1", "2", "3"], state="readonly", width=4, font=small_font)
+			_lines_combo.bind("<<ComboboxSelected>>", _on_lines_selected)
+			_lines_combo.pack(in_=btn_frame3, side="left", padx=2, pady=4)
+
+			# Romanization: Off / Above (ruby over original) / Only (readings replace original script).
+			try:
+				_rom_init = str(self.player.get_romanization_mode()).capitalize()
+			except Exception:
+				_rom_init = "Above"
+			if _rom_init not in ("Off", "Above", "Only"):
+				_rom_init = "Above"
+			_rom_var = tk.StringVar(value=_rom_init)
+
+			def _on_rom_selected(event=None):
+				try:
+					self.player.set_romanization_mode(str(_rom_var.get()).lower())
+					print(f"Romanization: {_rom_var.get()}")
+				except Exception as e:
+					_report("Romanization mode failed", e)
+
+			tk.Label(btn_frame3, text="Romaji", font=small_font).pack(in_=btn_frame3, side="left", padx=(10, 2), pady=4)
+			_rom_combo = ttk.Combobox(btn_frame3, textvariable=_rom_var, values=["Off", "Above", "Only"], state="readonly", width=7, font=small_font)
+			_rom_combo.bind("<<ComboboxSelected>>", _on_rom_selected)
+			_rom_combo.pack(in_=btn_frame3, side="left", padx=2, pady=4)
+
+			self._offset_lbl = tk.Label(btn_frame2, text="+0.0s", font=small_font, width=7, anchor="w")
+			tk.Label(btn_frame2, text="Offset", font=small_font).pack(in_=btn_frame2, side="left", padx=(10, 2), pady=4)
+			_off_minus = tk.Button(btn_frame2, text="-", font=small_font, width=2)
+			_off_plus = tk.Button(btn_frame2, text="+", font=small_font, width=2)
+			_off_hold = {"id": None}
+
+			def _offset_step(delta):
+				try:
+					v = self.player.adjust_offset(delta)
+					self._offset_lbl.config(text=f"{v:+.1f}s")
+				except Exception as e:
+					_report("Offset failed", e)
+
+			def _offset_repeat(delta):
+				_offset_step(delta)
+				_off_hold["id"] = _off_minus.after(150, _offset_repeat, delta)
+
+			def _offset_press(delta):
+				_offset_step(delta)
+				_off_hold["id"] = _off_minus.after(400, _offset_repeat, delta)
+
+			def _offset_release(event=None):
+				if _off_hold["id"]:
+					try:
+						_off_minus.after_cancel(_off_hold["id"])
+					except Exception:
+						pass
+					_off_hold["id"] = None
+
+			_off_minus.bind("<ButtonPress-1>", lambda e: _offset_press(-0.5))
+			_off_plus.bind("<ButtonPress-1>", lambda e: _offset_press(0.5))
+			for _b in (_off_minus, _off_plus):
+				_b.bind("<ButtonRelease-1>", _offset_release)
+			_off_minus.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+			_off_plus.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+			self._offset_lbl.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+
+			# Subtitle font-size scale (extension size setting mirror).
+			try:
+				_font_init = float(self.player.get_subtitle_scale())
+			except Exception:
+				_font_init = 1.0
+			self._font_lbl = tk.Label(btn_frame2, text=f"{int(round(_font_init * 100))}%", font=small_font, width=5, anchor="w")
+			tk.Label(btn_frame2, text="Font", font=small_font).pack(in_=btn_frame2, side="left", padx=(10, 2), pady=4)
+			_fs_minus = tk.Button(btn_frame2, text="-", font=small_font, width=2)
+			_fs_plus = tk.Button(btn_frame2, text="+", font=small_font, width=2)
+			_fs_hold = {"id": None}
+
+			def _font_step(delta):
+				try:
+					v = self.player.adjust_subtitle_scale(delta)
+					self._font_lbl.config(text=f"{int(round(v * 100))}%")
+				except Exception as e:
+					_report("Font size failed", e)
+
+			def _font_repeat(delta):
+				_font_step(delta)
+				_fs_hold["id"] = _fs_minus.after(150, _font_repeat, delta)
+
+			def _font_press(delta):
+				_font_step(delta)
+				_fs_hold["id"] = _fs_minus.after(400, _font_repeat, delta)
+
+			def _font_release(event=None):
+				if _fs_hold["id"]:
+					try:
+						_fs_minus.after_cancel(_fs_hold["id"])
+					except Exception:
+						pass
+					_fs_hold["id"] = None
+
+			_fs_minus.bind("<ButtonPress-1>", lambda e: _font_press(-0.1))
+			_fs_plus.bind("<ButtonPress-1>", lambda e: _font_press(0.1))
+			for _b in (_fs_minus, _fs_plus):
+				_b.bind("<ButtonRelease-1>", _font_release)
+			_fs_minus.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+			_fs_plus.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+			self._font_lbl.pack(in_=btn_frame2, side="left", padx=2, pady=4)
 
 			b_adder.pack(side="right", padx=8, pady=4)
 			b_qr.pack(side="right", padx=8, pady=4)
@@ -541,7 +688,7 @@ class Menu:
 			row_h = list_font.metrics("linespace")
 			style.configure("Treeview", font=list_font, rowheight=row_h)
 
-			tree = ttk.Treeview(frame, columns=("idx", "title", "artist", "adder"), show="headings", height=32)
+			tree = ttk.Treeview(frame, columns=("idx", "title", "artist", "adder"), show="headings", height=14)
 			tree.heading("idx", text="#")
 			tree.heading("title", text="Title")
 			tree.heading("artist", text="Artist")
@@ -635,6 +782,69 @@ class Menu:
 			tree.bind("<ButtonRelease-1>", _on_tree_button_release)
 			tree.bind("<Double-1>", _on_tree_double_click)
 
+			# Blue progress strip pinned to the top edge of the row whose
+			# track is currently preprocessing (download/Demucs/Cohere).
+			_prog_canvas = tk.Canvas(frame, height=12, highlightthickness=0, bd=0, bg=frame.cget("bg"))
+			self._prog_canvas = _prog_canvas
+			self._prog_y = 0
+
+			def _fwd_prog(event, handler):
+				handler(types.SimpleNamespace(y=event.y + getattr(self, "_prog_y", 0)))
+
+			_prog_canvas.bind("<ButtonPress-1>", lambda e: _fwd_prog(e, _on_tree_button_press))
+			_prog_canvas.bind("<B1-Motion>", lambda e: _fwd_prog(e, _on_tree_motion))
+			_prog_canvas.bind("<ButtonRelease-1>", lambda e: _fwd_prog(e, _on_tree_button_release))
+			_prog_canvas.place_forget()
+
+			def _draw_progress_overlay():
+				try:
+					prog = self.player.preprocess_progress()
+					if not prog:
+						_prog_canvas.place_forget()
+						return
+					vid, stage, frac = prog
+					snap = getattr(self, "_last_snapshot", []) or []
+					iid = None
+					for _i, _t in enumerate(snap, start=1):
+						if youtube_video_id(getattr(_t, "url", "") or "") == vid:
+							iid = str(_i)
+							break
+					if iid is None:
+						_prog_canvas.place_forget()
+						return
+					bb = tree.bbox(iid)
+					if not bb:
+						_prog_canvas.place_forget()
+						return
+					_x, _y, _w, _h = bb
+					self._prog_y = _y
+					_width = max(1, tree.winfo_width())
+					_prog_canvas.place(x=0, y=_y, width=_width, height=12)
+					_prog_canvas.delete("all")
+					_prog_canvas.create_rectangle(0, 0, _width, 12, fill="#f0b4b4", outline="")
+					_bw = max(0, min(_width, int(_width * frac)))
+					if _bw > 0:
+						_prog_canvas.create_rectangle(0, 0, _bw, 12, fill="#2f7fe0", outline="")
+					_prog_canvas.create_text(
+						_width - 4, 6, anchor="e",
+						font=("TkDefaultFont", 8, "bold"), fill="#10243e",
+						text=f"{stage} {int(frac * 100)}%",
+					)
+				except Exception:
+					pass
+
+			def _sync_offset_label():
+				try:
+					lbl = getattr(self, "_offset_lbl", None)
+					if lbl is None:
+						return
+					v = float(self.player.current_offset())
+					txt = f"{v:+.1f}s"
+					if lbl.cget("text") != txt:
+						lbl.config(text=txt)
+				except Exception:
+					pass
+
 			def refresh_loop():
 				try:
 					if not self._running.is_set():
@@ -644,6 +854,9 @@ class Menu:
 						q = list(self.player._queue)
 					self._sync_vr_mix_slider()
 					self.schedule_update(q)
+					_sync_offset_label()
+					_draw_progress_overlay()
+					self.root.after(60, _draw_progress_overlay)
 					self.root.after(1000, refresh_loop)
 				except Exception as e:
 					_report("Refresh loop failed", e)

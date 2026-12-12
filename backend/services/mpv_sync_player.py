@@ -188,7 +188,7 @@ class SyncPlayer:
             raise RuntimeError("mpv not found (install mpv to use preprocessed playback)")
         pipe = rf"\\.\pipe\sytktv-mpv-{os.getpid()}-{threading.get_ident()}"
         args = [
-            exe, "--no-audio", "--pause", "--keep-open=yes",
+            exe, "--no-audio", "--pause", "--keep-open=yes", "--fullscreen=yes",
             f"--input-ipc-server={pipe}",
             f"--title={self.title}",
         ]
@@ -289,6 +289,28 @@ class SyncPlayer:
     @property
     def playing(self):
         return self._desired_playing
+
+    def set_sub_delay(self, sec):
+        """Subtitle offset in seconds (extension offset mirror)."""
+        try:
+            self.mpv.set("sub-delay", float(sec))
+        except Exception:
+            pass
+
+    def set_subtitle(self, path):
+        """Replace external subtitle tracks with `path` (None = no subs)."""
+        try:
+            tracks = self.mpv.get("track-list") or []
+            for tr in tracks:
+                if tr.get("type") == "sub" and tr.get("external"):
+                    try:
+                        self.mpv.command("sub-remove", tr.get("id"))
+                    except Exception:
+                        pass
+            if path:
+                self.mpv.command("sub-add", path, "select")
+        except Exception as e:
+            print(f"[mpv-player] set_subtitle failed: {e}", flush=True)
 
     def stop(self):
         self._stop.set()

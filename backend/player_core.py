@@ -123,6 +123,27 @@ class RandomPlayer:
 			self._preprocess.start()
 		except Exception as e:
 			print(f"[preprocess] unavailable: {e}")
+		# Lyrics source (auto/lrc/asr) + per-video subtitle offsets for
+		# preprocessed (mpv) playback, mirroring the extension controls.
+		self._lyrics_source = "auto"
+		self._display_lines = 2  # current + next preview (extension mode 2)
+		self._romanization_mode = "above"  # off|above|only (extension always annotates)
+		self._subtitle_scale = 1.0
+		self._preprocess_offsets = {}
+		try:
+			_op = os.path.join(self._project_root(), "preprocess_offsets.json")
+			if os.path.exists(_op):
+				with open(_op, encoding="utf-8") as _f:
+					_data = json.load(_f)
+				if isinstance(_data, dict):
+					if "__subtitle_scale__" in _data:
+						try:
+							self._subtitle_scale = float(_data.pop("__subtitle_scale__"))
+						except Exception:
+							pass
+					self._preprocess_offsets = {str(k): float(v) for k, v in _data.items()}
+		except Exception:
+			pass
 		import atexit as _atexit
 
 		_atexit.register(self.shutdown)
@@ -205,6 +226,132 @@ class RandomPlayer:
 				protected.add(self._mpv_last_vid)
 			self._preprocess.set_cache_mb(mb, protected=protected)
 
+	def preprocess_progress(self):
+		"""(video_id, stage, fraction) of the active preprocess item, or None."""
+		if getattr(self, "_preprocess", None) is None:
+			return None
+		try:
+			return self._preprocess.progress_snapshot()
+		except Exception:
+			return None
+
+	def get_lyrics_source(self):
+		return getattr(self, "_lyrics_source", "auto")
+
+	def _resolve_play_subs(self, vid):
+		if getattr(self, "_preprocess", None) is None or not vid:
+			return None
+		try:
+			return self._preprocess.render_play_subs(
+				vid, getattr(self, "_lyrics_source", "auto"),
+				int(getattr(self, "_display_lines", 1) or 1),
+				getattr(self, "_romanization_mode", "above"),
+				float(getattr(self, "_subtitle_scale", 1.0) or 1.0),
+			)
+		except Exception:
+			try:
+				return self._preprocess.pick_subs(
+					vid, getattr(self, "_lyrics_source", "auto")
+				)
+			except Exception:
+				return None
+
+	def get_display_lines(self):
+		return int(getattr(self, "_display_lines", 1) or 1)
+
+	def get_romanization_mode(self):
+		return getattr(self, "_romanization_mode", "above")
+
+	def set_romanization_mode(self, mode):
+		mode = (mode or "above").lower()
+		if mode not in ("off", "above", "only"):
+			mode = "above"
+		self._romanization_mode = mode
+		if getattr(self, "_mpv_player", None) is not None and getattr(self, "_mpv_last_vid", None):
+			try:
+				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
+			except Exception:
+				pass
+
+	def set_display_lines(self, n):
+		try:
+			n = max(1, min(3, int(n)))
+		except Exception:
+			return
+		self._display_lines = n
+		if getattr(self, "_mpv_player", None) is not None and getattr(self, "_mpv_last_vid", None):
+			try:
+				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
+			except Exception:
+				pass
+
+	def set_lyrics_source(self, src):
+		src = (src or "auto").lower()
+		if src not in ("auto", "lrc", "cc", "asr"):
+			src = "auto"
+		self._lyrics_source = src
+		if (
+			getattr(self, "_mpv_player", None) is not None
+			and getattr(self, "_mpv_last_vid", None)
+			and getattr(self, "_preprocess", None) is not None
+		):
+			try:
+				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
+			except Exception:
+				pass
+
+	def get_offset(self, vid=None):
+		vid = vid or getattr(self, "_mpv_last_vid", None)
+		if not vid:
+			return 0.0
+		try:
+			return float(self._preprocess_offsets.get(vid, 0.0))
+		except Exception:
+			return 0.0
+
+	def current_offset(self):
+		return self.get_offset()
+
+	def adjust_offset(self, delta):
+		vid = getattr(self, "_mpv_last_vid", None)
+		if not vid:
+			return 0.0
+		v = round(max(-60.0, min(60.0, self.get_offset(vid) + float(delta))), 2)
+		self._preprocess_offsets[vid] = v
+		self._save_offsets()
+		if getattr(self, "_mpv_player", None) is not None:
+			try:
+				self._mpv_player.set_sub_delay(v)
+			except Exception:
+				pass
+		return v
+
+	def _save_offsets(self):
+		try:
+			path = os.path.join(self._project_root(), "preprocess_offsets.json")
+			tmp = path + ".tmp"
+			data = dict(self._preprocess_offsets)
+			data["__subtitle_scale__"] = round(float(getattr(self, "_subtitle_scale", 1.0)), 2)
+			with open(tmp, "w", encoding="utf-8") as f:
+				json.dump(data, f, ensure_ascii=False, indent=1)
+			os.replace(tmp, path)
+		except Exception:
+			pass
+
+	def get_subtitle_scale(self):
+		return float(getattr(self, "_subtitle_scale", 1.0) or 1.0)
+
+	def adjust_subtitle_scale(self, delta):
+		v = round(max(0.5, min(2.5, self.get_subtitle_scale() + float(delta))), 2)
+		self._subtitle_scale = v
+		self._save_offsets()
+		if getattr(self, "_mpv_player", None) is not None and getattr(self, "_mpv_last_vid", None):
+			try:
+				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
+			except Exception:
+				pass
+		return v
+
 	def _stem_output_device(self):
 		"""Sounddevice output index for stems (VR-resolved speakers), or None."""
 		try:
@@ -261,9 +408,7 @@ class RandomPlayer:
 				if gen == self._mpv_generation and self._mpv_player is not None:
 					self._on_track_end()
 
-			subs = paths.get("subs")
-			if not subs or not os.path.exists(subs):
-				subs = None
+			subs = self._resolve_play_subs(vid)
 			player = SyncPlayer(
 				controller=self.get_demucs_mix_controller(),
 				video_path=paths["video"],
@@ -282,6 +427,10 @@ class RandomPlayer:
 			self._youtube_playing = True
 			if track.duration:
 				self._start_autoplay_timer(track.duration + 30)
+			try:
+				player.set_sub_delay(self.get_offset(vid))
+			except Exception:
+				pass
 			player.play()
 			print(f"   → Preprocessed playback (mpv+stems): {track.url}")
 			return True
