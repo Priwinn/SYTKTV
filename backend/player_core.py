@@ -18,7 +18,6 @@ import pygetwindow as gw
 
 from backend.services import app_audio
 from backend.services.lrclib import LRCLibLyrics
-from backend.services.musixmatch import MusixmatchLyrics
 from backend.services.spotify_playlist import SpotifyPlaylist
 from backend.services.youtube_playlist import YouTubePlaylist
 from models import Track
@@ -89,8 +88,7 @@ class RandomPlayer:
 		self._lyrics_pending: set[str] = set()
 		self._lyrics_generation = 0
 		_lyrics_source = os.getenv("SYTKTV_LYRICS_SOURCE", "auto").strip().lower()
-		self._lyrics_source = _lyrics_source if _lyrics_source in ("auto", "musixmatch", "lrclib", "off") else "auto"
-		self._musixmatch = MusixmatchLyrics()
+		self._lyrics_source = _lyrics_source if _lyrics_source in ("auto", "lrclib", "off") else "auto"
 		self._lrclib = LRCLibLyrics()
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
@@ -939,9 +937,9 @@ class RandomPlayer:
 			print(f"[bridge] resynced to {pos:.1f}s — watchdog in {remaining:.1f}s (ended-driven)")
 
 	def set_lyrics_source(self, source: str):
-		"""Select lyrics provider: auto|musixmatch|lrclib|off. Clears cache."""
+		"""Select lyrics provider: auto|lrclib|off. Clears cache."""
 		source = (source or "auto").strip().lower()
-		if source not in ("auto", "musixmatch", "lrclib", "off"):
+		if source not in ("auto", "lrclib", "off"):
 			source = "auto"
 		with self._lyrics_lock:
 			self._lyrics_source = source
@@ -953,13 +951,6 @@ class RandomPlayer:
 		source = getattr(self, "_lyrics_source", "auto")
 		if source == "off":
 			return None
-		if source == "musixmatch":
-			return self._musixmatch.fetch(track)
-		if source == "lrclib":
-			return self._lrclib.fetch(track)
-		result = self._musixmatch.fetch(track)
-		if result:
-			return result
 		return self._lrclib.fetch(track)
 
 	def _ensure_lyrics_async(self, track: Track):
@@ -1463,7 +1454,8 @@ class RandomPlayer:
 		# Start lyric sync clock (YouTube media starts during the load wait
 		# before the autoplay timer; Spotify browser after ~3s)
 		self._sync_clock_start(5.0 if track.platform == "youtube" else 3.0)
-		self._ensure_lyrics_async(track)
+		# No eager lyrics fetch: the extension handles lyrics display;
+		# get_current_lyric still fetches lazily if ever called.
 
 	def play_random(self) -> Optional[Track]:
 		"""Play the next track from the queue (randomly filled)."""

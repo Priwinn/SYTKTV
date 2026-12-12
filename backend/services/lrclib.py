@@ -44,65 +44,49 @@ def norm_title(s: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFKC", s or "").lower() if ch.isalnum())
 
 
-def bracket_contents(title: str) -> list[str]:
-    segs = []
-    for m in re.finditer(r"[\[【(（]([^\]】)）]+)[\]】)）]", title or ""):
-        s = m.group(1).strip()
-        if s:
-            segs.append(s)
-    return segs
-
-
-_METADATA_SEGMENT_RES = [r"\boriginal\b", r"\bver\.?\b", r"\bteaser\b", r"\btrailer\b", r"\bpreview\b", r"\boficial\b", r"\bvideoclip\b"]
-
-
-def _is_metadata_segment(s: str) -> bool:
-    """Bracket segments that are metadata ([official], [original ver.],
-    [HD]) are not titles — extracting them as a core-title candidate
-    produces garbage broad searches whose results can false-match."""
-    low = (s or "").lower()
-    if any(re.search(pat, low, flags=re.I) for pat in _METADATA_SEGMENT_RES):
-        return True
-    return any(re.search(pat, low, flags=re.I) for pat in _AGGRESSIVE_RES)
+# Query candidates: LLM-parsed pair first when available (see
+# candidate_pairs/lrclib_pairs); heuristic fallback is just the cleaned
+# title (+ raw) with the channel artist. No rule-based word filtering —
+# messy titles are the LLM's job.
+def parse_artist_title(title: str) -> Optional[tuple[str, str]]:
+    """Fast parse: split "Artist - Title" (and variants) on the first
+    strong separator. Returns (artist, title) or None. Used only to
+    generate an extra candidate pair — downstream validation decides."""
+    t = (title or "").strip()
+    if not t:
+        return None
+    for sep in (r"\s+-\s+", r"\s+–\s+", r"\s+—\s+", r"\s+·\s+", r"\s*\|\s*", r"\s+:\s+"):
+        parts = re.split(sep, t)
+        if len(parts) >= 2:
+            left = parts[0].strip()
+            right = " - ".join(parts[1:]).strip()
+            if len(left) >= 2 and len(right) >= 2 and left != t and right != t:
+                return left, right
+    return None
 
 
 def title_candidates(title: str) -> list[str]:
-    """Cleaned title, bracket-core (title-like segments only), head segment
-    before the first bracket, no-brackets variant, then raw (deduped)."""
     cleaned = clean_track_title(title or "")
-    out: list[str] = []
-
-    def push(s: str):
-        s = (s or "").strip()
-        if s and s not in out:
-            out.append(s)
-
-    push(cleaned)
-    core = " ".join(seg for seg in bracket_contents(cleaned) if len(seg) >= 2 and not _is_metadata_segment(seg))
-    push(core)
-    push(re.split(r"[\[【(（]", cleaned)[0])
-    push(re.sub(r"\s+", " ", re.sub(r"[\[【(（][^\]】)）]*[\]】)）]", " ", cleaned)).strip())
-    push((title or "").strip())
-    return out[:4]
+    out = [cleaned] if cleaned else []
+    parsed = parse_artist_title(cleaned)
+    if parsed and parsed[1] not in out:
+        out.append(parsed[1])
+    raw = (title or "").strip()
+    if raw and raw not in out:
+        out.append(raw)
+    return out
 
 
 def artist_candidates(title: str, artist: str) -> list[str]:
-    """Cleaned artist, then the title prefix (often the real artist when the
-    channel is a label, e.g. '光良 Michael Wong【童话】...' on ROCK RECORDS)."""
     out: list[str] = []
+    a = clean_artist((artist or "").split(",")[0])
+    if a:
+        out.append(a)
+    parsed = parse_artist_title(clean_track_title(title or ""))
+    if parsed and parsed[0] not in out:
+        out.append(parsed[0])
+    return out or [""]
 
-    def push(s: str):
-        s = (s or "").strip()
-        if s and s not in out:
-            out.append(s)
-
-    push(clean_artist((artist or "").split(",")[0]))
-    t = clean_track_title(title or "")
-    prefix = re.split(r"[\[【(（]", t)[0]
-    prefix = re.split(r"\s+-\s+", prefix)[0].strip()
-    if prefix and prefix != t:
-        push(prefix)
-    return out
 
 
 def candidate_pairs(title: str, artist: str, include_empty_artist: bool = False) -> list[tuple[str, str]]:
@@ -124,53 +108,9 @@ def candidate_pairs(title: str, artist: str, include_empty_artist: bool = False)
     return pairs
 
 
-_AGGRESSIVE_RES = [
-    r"\bofficial\s+(music\s+)?video\b", r"\bofficial\s+audio\b", r"\bofficial\b",
-    r"\bmusic\s+video\b", r"\blyric\s+video\b", r"\bvisualizer\b", r"\blyrics?\b",
-    r"\baudio\b", r"\bvideo\b", r"\blive\b", r"\bhd\b", r"\b4k\b", r"\b8k\b",
-    r"\bperformance\b", r"\bacoustic\b", r"\bremix\b", r"\bremaster(ed)?\b",
-    r"\bextended\b", r"\bexplicit\b", r"\bclean\b", r"\bradio\s+edit\b",
-    r"\balbum\s+version\b", r"\bsingle\b", r"\bmv\b",
-    r"\boficial\b", r"\bvideoclip\b", r"\ben\s+vivo\b", r"\bletra\b",
-]
-
-
-def aggressive_clean_title(title: str) -> str:
-    """KM-style aggressive cleanup: strip metadata keywords anywhere in the
-    title, then punctuation -> spaces."""
-    t = title or ""
-    for pat in _AGGRESSIVE_RES:
-        t = re.sub(pat, " ", t, flags=re.I)
-    t = re.sub(r"[()[\]{}<>\"'`~!@#$%^&*+=|\\/:;,._\-（）【】［］｛｝「」『』、。・：；？！]+", " ", t)
-    return re.sub(r"\s+", " ", t).strip()
-
-
-_NON_ENGLISH_RE = re.compile(
-    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f\u0600-\u06ff\u0400-\u04ff\u0900-\u097f\u0980-\u09ff\u0a00-\u0a7f]"
-)
-
-
-def has_non_english(s: str) -> bool:
-    return bool(_NON_ENGLISH_RE.search(s or ""))
-
-
-def native_only_title(title: str) -> str:
-    """KM-style native-language variant: when the title contains non-Latin
-    script, drop Latin letters (keep bracket contents — they often hold the
-    song title — dropping only the bracket characters)."""
-    if not has_non_english(title):
-        return ""
-    t = re.sub(r"[a-zA-Z]", "", title or "")
-    t = re.sub(r"[\[【(（]", " ", t)
-    t = re.sub(r"[\]】)）]", " ", t)
-    return re.sub(r"\s+", " ", t).strip()
-
-
 def lrclib_pairs(title: str, artist: str) -> list[tuple[str, str]]:
-    """LRCLIB pair shortlist (<=7), search-only (KM-style; /get exact-match
-    almost never hits YouTube titles): cleaned pair, bracket-core variants,
-    no-artist fallbacks, native-only and aggressive-clean variants. Kept
-    short + spaced out because LRCLIB rate-limits bursts (429)."""
+    """LRCLIB pair shortlist (<=3), search-only: cleaned title with/without
+    artist, then raw title. Spaced out because LRCLIB rate-limits bursts."""
     titles = title_candidates(title)
     artists = artist_candidates(title, artist)
     a0 = artists[0] if artists else ""
@@ -180,20 +120,86 @@ def lrclib_pairs(title: str, artist: str) -> list[tuple[str, str]]:
         if t and (t, a) not in pairs:
             pairs.append((t, a))
 
+    parsed = parse_artist_title(clean_track_title(title))
+    if parsed:
+        add(parsed[1], parsed[0])
     add(titles[0], a0)
     if len(titles) > 1:
         add(titles[1], a0)
-        add(titles[1], "")
     add(titles[0], "")
-    native = native_only_title(title)
-    if native:
-        add(native, a0)
-    aggressive = aggressive_clean_title(title)
-    if aggressive and aggressive != titles[0]:
-        add(aggressive, a0)
-    if native:
-        add(native, "")
-    return pairs[:7]
+    return pairs[:4]
+
+
+def detect_song_language(text: str) -> list[str]:
+    """Script-based song-language candidates from a title (mirrors JS)."""
+    s = text or ""
+    if re.search(r"[\u3040-\u30ff\uff66-\uff9d]", s):
+        return ["ja"]
+    if re.search(r"[\uac00-\ud7a3]", s):
+        return ["ko"]
+    if re.search(r"[\u3400-\u9fff\uf900-\ufaff]", s):
+        # Simplified/traditional refinement happens JS-side; bare zh here.
+        return ["zh"]
+    if re.search(r"[\u1ea0-\u1ef9\u0102\u0103\u0110\u0111\u01a0\u01a1\u01af\u01b0\u00e2\u00ea\u00f4]", s):
+        return ["vi"]
+    if re.search(r"[\u0400-\u04ff]", s):
+        return ["ru", "uk", "bg", "sr"]
+    if re.search(r"[\u0370-\u03ff]", s):
+        return ["el"]
+    if re.search(r"[\u0e00-\u0e7f]", s):
+        return ["th"]
+    if re.search(r"[\u0590-\u05ff]", s):
+        return ["he"]
+    if re.search(r"[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]", s):
+        return ["ar", "fa", "ur"]
+    if re.search(r"[\u0900-\u097f]", s):
+        return ["hi"]
+    return []
+
+
+def lyrics_script(lines) -> str | None:
+    """Dominant script of lyric text: "ja" | "ko" | "zh" | None."""
+    kana = hangul = han = 0
+    sample = "".join((ln[1] or "") for ln in (lines or [])[:30])
+    for ch in sample:
+        c = ord(ch)
+        if 0x3040 <= c <= 0x30FF or 0xFF66 <= c <= 0xFF9D:
+            kana += 1
+        elif 0xAC00 <= c <= 0xD7A3:
+            hangul += 1
+        elif 0x3400 <= c <= 0x9FFF or 0xF900 <= c <= 0xFAFF:
+            han += 1
+    # Require >=3 chars of evidence: tiny samples (a lone kanji line)
+    # shouldn't flip the verdict.
+    if kana >= 3 and kana >= hangul:
+        return "ja"
+    if hangul >= 3:
+        return "ko"
+    if han >= 3:
+        return "zh"
+    return None
+
+
+def lang_mismatch(detected_base: str, lines) -> bool:
+    if detected_base not in ("ko", "ja", "zh"):
+        return False
+    sc = lyrics_script(lines)
+    return sc is not None and sc != detected_base
+
+
+def title_match_score(expected: str, actual: str) -> float:
+    """Graded similarity of a candidate track name to the ORIGINAL video
+    title (1 = containment either way, else char-set overlap ratio).
+    Used to tiebreak between acceptable candidates after the LLM pair
+    has done the querying."""
+    q = norm_title(expected)
+    m = norm_title(actual)
+    if not q or not m:
+        return 0.0
+    if q in m or m in q:
+        return 1.0
+    qs, ms = set(q), set(m)
+    return len(qs & ms) / max(len(qs), len(ms))
 
 
 def titles_mismatch(expected: str, actual: str) -> bool:
@@ -276,6 +282,8 @@ class LRCLibLyrics:
         # is kept as a fallback while remaining pairs are tried. On 429,
         # honor Retry-After (+30% jitter, capped) and retry the pair once.
         best = None  # (key, result)
+        _det = detect_song_language((track.title or "") + " " + (track.artist or ""))
+        song_base = _det[0].split("-")[0] if _det else ""
         for pi, (title, artist) in enumerate(lrclib_pairs(track.title or "", track.artist or "")):
             if pi > 0:
                 time.sleep(0.35)
@@ -289,7 +297,7 @@ class LRCLibLyrics:
                     break
                 except _RateLimited as rl:
                     if attempt == 0:
-                        time.sleep(min(15.0, max(1.0, rl.retry_after * 1.3)))
+                        time.sleep(min(6.0, max(1.0, rl.retry_after * 1.3)))
                         continue
                     results = None
                 except Exception:
@@ -303,16 +311,22 @@ class LRCLibLyrics:
                 if not res:
                     continue
                 diff = abs((r.get("duration") or 0) - duration) if (duration and r.get("duration")) else None
-                ranked.append((res, diff, titles_mismatch(title, r.get("trackName") or "")))
+                # Wrong-language versions (e.g. Japanese release of a Korean
+                # song) count as mismatches even when title/duration fit.
+                # Validate against the ORIGINAL title, not the query variant.
+                miss = titles_mismatch(track.title or "", r.get("trackName") or "") or lang_mismatch(song_base, res["lines"])
+                score = title_match_score(track.title or "", r.get("trackName") or "")
+                ranked.append((res, diff, miss, score))
             accepts = [x for x in ranked if x[0]["synced"] and not x[2] and (x[1] is None or x[1] <= 10)]
             if accepts:
-                accepts.sort(key=lambda x: x[1] if x[1] is not None else 10**9)
+                # Tiebreak on original-title similarity first, then duration.
+                accepts.sort(key=lambda x: (-x[3], x[1] if x[1] is not None else 10**9))
                 return accepts[0][0]
-            for res, diff, miss in ranked:
-                # Fallback rank: synced > title match > closest duration
-                # (duration alone lets wrong short clips beat the correct
-                # full song on trailers/edits).
-                key = (0 if res["synced"] else 1, 1 if miss else 0, diff if diff is not None else 9999)
+            for res, diff, miss, score in ranked:
+                # Fallback rank: synced > title match > original-title
+                # score > closest duration (duration alone lets wrong
+                # short clips beat the correct full song on trailers).
+                key = (0 if res["synced"] else 1, 1 if miss else 0, -score, diff if diff is not None else 9999)
                 if best is None or key < best[0]:
                     best = (key, res)
         if not best:

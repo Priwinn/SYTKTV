@@ -467,7 +467,7 @@ class RandomPlayer(BrowserHybridPlayer):
 		self._save_play_counts()
 		# Spotify API playback starts ~immediately (0.8s focus wait in play_track)
 		self._sync_clock_start(0.8)
-		self._ensure_lyrics_async(track)
+		# No eager lyrics fetch (extension handles display; see player_core).
 
 	def stop_current(self, wait_after: bool = True):
 		"""Stop current track: close browser tab for YouTube, pause app for Spotify."""
