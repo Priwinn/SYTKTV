@@ -753,6 +753,7 @@
     "- preserve the original language/script of the title",
     "- if both the original script and a romanization/transliteration of the artist or song title are present (e.g. hangul plus latin, kana/kanji plus romaji), keep ONLY the original script version and drop the romanized one",
     "- language: ISO 639-1 code of the language actually sung in the song (e.g. \"ko\", \"en\", \"ja\", \"zh\", \"es\") — judge by the song itself, not the title script (an English title can be a Korean song)",
+    "- use your own knowledge of the song and artist (discography, well-known songs) to decide artist, title, and language when the metadata alone is ambiguous — do not rely only on the provided title/description text",
     "- if you cannot tell, make your best guess from context",
   ].join("\n");
 
@@ -893,20 +894,35 @@
       return fetchLrclib(meta);
     }
     if (pref === "auto") {
-      // Manual CC first: captions belong to this exact video (perfect
-      // sync), language detected from the title. ASR captions are last
-      // resort (below LRCLIB) — see bottom of this function.
-      const cc = await fetchYouTubeCC(meta, "manual");
-      if (cc) return cc;
+      // Race manual CC against LRCLIB: whichever produces an acceptable
+      // result first wins (CC: any hit; LRCLIB: hit that isn't the
+      // low-confidence fallback). The loser finishes in the background.
+      // This caps the common-case latency at the faster source instead of
+      // sum-of-failures. A low-confidence LRCLIB result is still held as
+      // fallback behind ASR captions below.
+      const ccP = fetchYouTubeCC(meta, "manual");
+      const lrcP = fetchLrclib(meta);
+      let lrcFallback = null;
+      const winner = await new Promise((resolve) => {
+        let settled = 0;
+        const done = (v, isLrc) => {
+          if (v && (!isLrc || !v.lowConfidence)) return resolve(v);
+          if (isLrc && v) lrcFallback = v;
+          if (++settled === 2) resolve(null);
+        };
+        ccP.then((v) => done(v, false)).catch(() => done(null, false));
+        lrcP.then((v) => done(v, true)).catch(() => done(null, true));
+      });
+      if (winner) return winner;
+      if (lrcFallback) {
+        // Title-mismatched LRCLIB fallback is likely the wrong song — the
+        // video's own ASR captions (right words) beat it.
+        const ccAny = await fetchYouTubeCC(meta, "any");
+        return ccAny || lrcFallback;
+      }
+      return fetchYouTubeCC(meta, "any");
     }
-    const lrc = await fetchLrclib(meta);
-    if (lrc && !lrc.lowConfidence) return lrc;
-    // Only auto falls through to here (other prefs returned above). A
-    // title-mismatched LRCLIB fallback is likely the wrong song — the
-    // video's own ASR captions (right words) beat it; otherwise ASR is
-    // the last resort when nothing else matched.
-    const ccAny = await fetchYouTubeCC(meta, "any");
-    return ccAny || lrc;
+    return fetchLrclib(meta); // unreachable for known prefs; safe default
   }
 
   // Pick the window of lines to show (KM-style display modes):
