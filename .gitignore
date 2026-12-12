@@ -190,3 +190,5 @@ qrcodes/*.png
 vr_calibration.json
 .spotify_user_token_cache
 tools/*.exe
+tools/bgutil-pot-provider/
+data/preprocess_cache/

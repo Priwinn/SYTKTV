@@ -102,6 +102,10 @@ def main():
         threading.Event().wait()
     except KeyboardInterrupt:
         player.stop_current(wait_after=False)
+        try:
+            player.shutdown()  # stops mpv player + preprocess worker/POT server
+        except Exception:
+            pass
         player.stop_auto_refresh()
         try:
             player.stop_menu_window()

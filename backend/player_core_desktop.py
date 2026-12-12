@@ -380,6 +380,12 @@ class RandomPlayer(BrowserHybridPlayer):
 		print(f"   Title: {track.title}")
 		print(f"   Artist: {track.artist}")
 
+		# Stop mpv synced playback if it was the active YouTube path.
+		try:
+			self._stop_mpv_player()
+		except Exception:
+			pass
+
 		# Ensure browser YouTube tab is closed before switching to Spotify desktop playback.
 		if self._youtube_playing and self._current_track_title:
 			self._close_browser_tab(self._current_track_title)

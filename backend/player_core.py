@@ -17,6 +17,7 @@ import pyautogui
 import pygetwindow as gw
 
 from backend.services import app_audio
+from backend.services.preprocess import youtube_video_id
 from backend.services.spotify_playlist import SpotifyPlaylist
 from backend.services.youtube_playlist import YouTubePlaylist
 from models import Track
@@ -106,6 +107,25 @@ class RandomPlayer:
 			self._position_bridge_server, _bridge_thread = start_position_bridge(self)
 		except Exception as e:
 			print(f"[bridge] failed to start: {e}")
+		# YouTube preprocess cache + mpv synced playback (optional path;
+		# any failure falls back to browser playback)
+		self._mpv_player = None
+		self._mpv_generation = 0
+		self._mpv_last_vid = None
+		self._preprocess = None
+		try:
+			from backend.services.preprocess import PreprocessManager
+
+			self._preprocess = PreprocessManager(
+				queue_provider=self._queue_snapshot,
+				on_status_change=lambda _vid: self.update_menu_file(),
+			)
+			self._preprocess.start()
+		except Exception as e:
+			print(f"[preprocess] unavailable: {e}")
+		import atexit as _atexit
+
+		_atexit.register(self.shutdown)
 
 	def _project_root(self) -> str:
 		return os.path.dirname(os.path.dirname(__file__))
@@ -155,6 +175,121 @@ class RandomPlayer:
 
 		self._demucs_mix_controller = StemMixController(vocal_mix=0.2, mode="add-vocals")
 		return self._demucs_mix_controller
+
+	def _queue_snapshot(self):
+		with self._playlist_lock:
+			return list(self._queue)
+
+	def preprocess_ready_ids(self):
+		if self._preprocess is None:
+			return set()
+		try:
+			return self._preprocess.ready_ids()
+		except Exception:
+			return set()
+
+	def get_preprocess_height(self):
+		return self._preprocess.height if self._preprocess else 720
+
+	def get_preprocess_cache_mb(self):
+		return self._preprocess.cache_mb if self._preprocess else 2048
+
+	def set_preprocess_height(self, height):
+		if self._preprocess:
+			self._preprocess.set_height(height)
+
+	def set_preprocess_cache_mb(self, mb):
+		if self._preprocess:
+			protected = set()
+			if getattr(self, "_mpv_last_vid", None):
+				protected.add(self._mpv_last_vid)
+			self._preprocess.set_cache_mb(mb, protected=protected)
+
+	def _stem_output_device(self):
+		"""Sounddevice output index for stems (VR-resolved speakers), or None."""
+		try:
+			idx = int(self.resolve_vr_output_index())
+			import sounddevice as sd
+
+			devs = sd.query_devices()
+			if 0 <= idx < len(devs) and devs[idx].get("max_output_channels", 0) > 0:
+				return idx
+		except Exception:
+			pass
+		return None
+
+	def _stop_mpv_player(self):
+		self._mpv_generation = getattr(self, "_mpv_generation", 0) + 1
+		p = getattr(self, "_mpv_player", None)
+		self._mpv_player = None
+		if p is not None:
+			try:
+				p.stop()
+			except Exception:
+				pass
+
+	def shutdown(self):
+		"""Stop mpv playback and the preprocess worker/POT server (app exit)."""
+		try:
+			self._stop_mpv_player()
+		except Exception:
+			pass
+		if getattr(self, "_preprocess", None) is not None:
+			try:
+				self._preprocess.stop()
+			except Exception:
+				pass
+
+	def _try_play_preprocessed(self, track, vid) -> bool:
+		"""Attempt mpv+stems playback for a preprocessed YouTube track.
+
+		Returns True on success (caller skips the browser path). Any
+		failure cleans up and returns False so playback falls back to
+		the browser.
+		"""
+		try:
+			from backend.services.mpv_sync_player import SyncPlayer, find_mpv
+
+			if not find_mpv():
+				print("[preprocess] mpv not found; using browser playback")
+				return False
+			paths = self._preprocess.entry_paths(vid)
+			self._stop_mpv_player()
+			gen = self._mpv_generation
+
+			def _eof(gen=gen):
+				if gen == self._mpv_generation and self._mpv_player is not None:
+					self._on_track_end()
+
+			subs = paths.get("subs")
+			if not subs or not os.path.exists(subs):
+				subs = None
+			player = SyncPlayer(
+				controller=self.get_demucs_mix_controller(),
+				video_path=paths["video"],
+				vocals_path=paths["vocals"],
+				inst_path=paths["instrumental"],
+				subtitle_path=subs,
+				output_device=self._stem_output_device(),
+				on_eof=_eof,
+				title=f"SYTKTV — {track.title}",
+			)
+			player.start()
+			self._mpv_player = player
+			self._mpv_last_vid = vid
+			self._current_track_title = track.title
+			self.current_platform = "youtube"
+			self._youtube_playing = True
+			if track.duration:
+				self._start_autoplay_timer(track.duration + 30)
+			player.play()
+			print(f"   → Preprocessed playback (mpv+stems): {track.url}")
+			return True
+		except Exception as e:
+			print(f"[preprocess] mpv playback failed ({e}); falling back to browser")
+			self._stop_mpv_player()
+			self._mpv_last_vid = None
+			return False
 
 	def prewarm_demucs_model(self):
 		"""Load the Demucs separator (+ one warmup inference) in a background
@@ -801,6 +936,8 @@ class RandomPlayer:
 		applies to the currently playing YouTube track; reports for any
 		other video are ignored. Returns True if handled.
 		"""
+		if getattr(self, "_mpv_player", None) is not None:
+			return False  # mpv synced playback owns transport advancement
 		if not video_id:
 			return False
 		with self._bridge_lock:
@@ -850,6 +987,23 @@ class RandomPlayer:
 		self._autoplay_duration = None
 		self._autoplay_remaining = None
 		self._autoplay_paused = False
+		# Stop mpv synced playback if active; record the play for cache
+		# eviction (entries are deleted after being played once over cap).
+		self._stop_mpv_player()
+		if getattr(self, "_mpv_last_vid", None):
+			_vid = self._mpv_last_vid
+			self._mpv_last_vid = None
+			if getattr(self, "_preprocess", None) is not None:
+				try:
+					self._preprocess.mark_played(_vid)
+					_protected = set()
+					if self._queue:
+						_nv = youtube_video_id(self._queue[0].url or "")
+						if _nv:
+							_protected.add(_nv)
+					self._preprocess.enforce_limit(protected=_protected)
+				except Exception:
+					pass
 		if not self._current_track_title:
 			return
 
@@ -874,6 +1028,27 @@ class RandomPlayer:
 		Returns True if the keypress was attempted, False otherwise.
 		"""
 		pyautogui.FAILSAFE = False
+
+		# mpv synced playback: toggle transport + watchdog bookkeeping
+		if getattr(self, "_mpv_player", None) is not None:
+			if self._autoplay_timer and not self._autoplay_paused:
+				if self._autoplay_start_time and self._autoplay_duration:
+					remaining = self._autoplay_duration - (time.time() - self._autoplay_start_time)
+				else:
+					remaining = None
+				self._autoplay_timer.cancel()
+				self._autoplay_timer = None
+				self._autoplay_remaining = None if remaining is None else max(0.1, float(remaining))
+				self._autoplay_paused = True
+			elif self._autoplay_paused and (self._autoplay_remaining is not None):
+				self._start_autoplay_timer(self._autoplay_remaining)
+				self._autoplay_remaining = None
+				self._autoplay_paused = False
+			if self._mpv_player.playing:
+				self._mpv_player.pause()
+			else:
+				self._mpv_player.play()
+			return True
 
 		# Try to focus the browser tab for the current track title
 		if self._current_track_title:
@@ -909,6 +1084,9 @@ class RandomPlayer:
 		Returns True if a refresh keypress was attempted, False otherwise.
 		"""
 		pyautogui.FAILSAFE = False
+		if getattr(self, "_mpv_player", None) is not None:
+			print("[preprocess] Reset Tab is a no-op during mpv playback")
+			return True
 		title = self._current_track_title
 		if not title:
 			return False
@@ -1158,9 +1336,18 @@ class RandomPlayer:
 		"""Play a track based on its platform."""
 		if track.platform == "youtube" and not track.duration:
 			track.duration = self._fetch_youtube_duration(track.url)
+		# Preprocessed YouTube tracks play via the mpv synced player;
+		# any failure falls back to the browser path below.
+		_preprocessed = False
+		if track.platform == "youtube":
+			_vid = youtube_video_id(track.url or "")
+			if _vid and getattr(self, "_preprocess", None) is not None and self._preprocess.is_ready(_vid):
+				_preprocessed = self._try_play_preprocessed(track, _vid)
+		if not _preprocessed:
+			self._stop_mpv_player()
 		# For YouTube, try to reuse the existing browser tab instead of closing it.
 		# For Spotify, we handle closing inline to prevent title change issues.
-		if track.platform == "youtube":
+		if track.platform == "youtube" and not _preprocessed:
 			reused = False
 			if self._current_track_title:
 				reused = self._navigate_in_same_tab(self._current_track_title, track.url)
@@ -1170,7 +1357,7 @@ class RandomPlayer:
 		print(f"   Title: {track.title}")
 		print(f"   Artist: {track.artist}")
 
-		if track.platform == "youtube":
+		if track.platform == "youtube" and not _preprocessed:
 			# Store track title for later tab identification
 			self._current_track_title = track.title
 			self.current_platform = "youtube"

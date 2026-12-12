@@ -5,6 +5,11 @@ from typing import Optional
 
 import pyautogui
 
+try:
+	from backend.services.preprocess import youtube_video_id
+except Exception:  # pragma: no cover - preprocess import is stdlib-only
+	youtube_video_id = lambda url: None  # noqa: E731
+
 
 def _make_qr_image(url: str, target_px: int = 360):
     """Render a QR code as a PIL image at ~target_px, integer-scaled.
@@ -67,9 +72,21 @@ class Menu:
 		try:
 			if not self.root:
 				return
-			# Skip rebuilds when the queue is unchanged (polled every 1s)
+			# Skip rebuilds when the queue is unchanged (polled every 1s).
+			# Preprocess-ready flags are part of the signature so row
+			# colors update when a download finishes.
+			try:
+				_ready = self.player.preprocess_ready_ids()
+			except Exception:
+				_ready = set()
+			def _row_cat(t):
+				if getattr(t, "platform", None) == "spotify":
+					return "sp"
+				_vid = youtube_video_id(getattr(t, "url", "") or "")
+				return "pre" if _vid and _vid in _ready else "raw"
 			sig = (
 				tuple((t.url or t.title) for t in queue_snapshot),
+				tuple(_row_cat(t) for t in queue_snapshot),
 				bool(getattr(self.player, "_show_adder_nextup", False)),
 			)
 			if sig == getattr(self, "_last_queue_sig", None):
@@ -150,9 +167,9 @@ class Menu:
 							ab_short = (ab[:18]) if isinstance(ab, str) else str(ab)
 
 						try:
-							tree.insert("", "end", iid=str(i), values=(i, title_short, artist_short, ab_short))
+							tree.insert("", "end", iid=str(i), values=(i, title_short, artist_short, ab_short), tags=(f"cat_{_row_cat(t)}",))
 						except Exception:
-							tree.insert("", "end", values=(i, title_short, artist_short, ab_short))
+							tree.insert("", "end", values=(i, title_short, artist_short, ab_short), tags=(f"cat_{_row_cat(t)}",))
 				else:
 					# Listbox fallback: fixed-width lines (only built here)
 					listbox.delete(0, "end")
@@ -260,6 +277,8 @@ class Menu:
 			btn_frame.pack(fill="x", padx=8, pady=(4, 4))
 			btn_frame2 = tk.Frame(self.root)
 			btn_frame2.pack(fill="x", padx=8, pady=(0, 8))
+			btn_frame3 = tk.Frame(self.root)
+			btn_frame3.pack(fill="x", padx=8, pady=(0, 8))
 
 			frame = tk.Frame(self.root)
 			frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -360,6 +379,10 @@ class Menu:
 			def _quit_app():
 				try:
 					self.player.stop_current(wait_after=False)
+					try:
+						self.player.shutdown()  # mpv player + preprocess/POT server
+					except Exception:
+						pass
 					self.player.stop_auto_refresh()
 					self.player.stop_menu_window()
 					import os as _os
@@ -419,7 +442,7 @@ class Menu:
 				except Exception as e:
 					_report("VR output select failed", e)
 
-			vr_out_combo = ttk.Combobox(btn_frame2, textvariable=vr_out_var, values=["System default"] + [_n for _i, _n in _vr_devices], state="readonly", width=34)
+			vr_out_combo = ttk.Combobox(btn_frame3, textvariable=vr_out_var, values=["System default"] + [_n for _i, _n in _vr_devices], state="readonly", width=34)
 			vr_out_combo.bind("<<ComboboxSelected>>", _on_vr_out_selected)
 
 			b_shuffle.pack(side="left", padx=8, pady=4)
@@ -462,7 +485,53 @@ class Menu:
 				_report("Embedded voice mix slider failed", e)
 				self._vr_mix_scale = None
 
-			vr_out_combo.pack(in_=btn_frame2, side="left", padx=8, pady=4)
+			vr_out_combo.pack(in_=btn_frame3, side="left", padx=8, pady=4)
+
+			# Preprocess quality selector + cache-size limit + row legend.
+			small_font = tkfont.Font(size=11, weight="bold")
+			try:
+				_pre_height = int(self.player.get_preprocess_height())
+			except Exception:
+				_pre_height = 720
+			_pre_q_var = tk.StringVar(value=f"{_pre_height}p")
+
+			def _on_pre_quality(event=None):
+				try:
+					h = int(str(_pre_q_var.get()).lower().replace("p", ""))
+					self.player.set_preprocess_height(h)
+					print(f"Preprocess quality: {h}p")
+				except Exception as e:
+					_report("Preprocess quality failed", e)
+
+			tk.Label(btn_frame3, text="Quality", font=small_font).pack(in_=btn_frame3, side="left", padx=(10, 2), pady=4)
+			_pre_q_combo = ttk.Combobox(btn_frame3, textvariable=_pre_q_var, values=["360p", "480p", "720p", "1080p"], state="readonly", width=7, font=small_font)
+			_pre_q_combo.bind("<<ComboboxSelected>>", _on_pre_quality)
+			_pre_q_combo.pack(in_=btn_frame3, side="left", padx=2, pady=4)
+
+			try:
+				_cache_mb_init = int(self.player.get_preprocess_cache_mb())
+			except Exception:
+				_cache_mb_init = 2048
+			_cache_var = tk.StringVar(value=str(_cache_mb_init))
+
+			def _apply_cache_mb(event=None):
+				try:
+					mb = int(float(_cache_var.get()))
+					self.player.set_preprocess_cache_mb(mb)
+					_cache_var.set(str(int(self.player.get_preprocess_cache_mb())))
+					print(f"Preprocess cache limit: {_cache_var.get()}MB")
+				except Exception as e:
+					_report("Preprocess cache limit failed", e)
+
+			tk.Label(btn_frame3, text="Cache MB", font=small_font).pack(in_=btn_frame3, side="left", padx=(10, 2), pady=4)
+			_cache_entry = tk.Entry(btn_frame3, textvariable=_cache_var, width=7, font=small_font)
+			_cache_entry.bind("<FocusOut>", _apply_cache_mb)
+			_cache_entry.bind("<Return>", _apply_cache_mb)
+			_cache_entry.pack(in_=btn_frame3, side="left", padx=2, pady=4)
+
+			for _leg_text, _leg_bg in (("Spotify", "#c9e7c9"), ("Preprocessed", "#c3d9f5"), ("Not processed", "#f5c6c6")):
+				tk.Label(btn_frame3, text=_leg_text, bg=_leg_bg, font=small_font).pack(in_=btn_frame3, side="left", padx=3, pady=4)
+
 			b_adder.pack(side="right", padx=8, pady=4)
 			b_qr.pack(side="right", padx=8, pady=4)
 			b_quit.pack(side="right", padx=8, pady=4)
@@ -477,6 +546,11 @@ class Menu:
 			tree.heading("title", text="Title")
 			tree.heading("artist", text="Artist")
 			tree.heading("adder", text="Adder")
+			# Row colors: Spotify green, preprocessed YouTube blue,
+			# unprocessed YouTube red.
+			tree.tag_configure("cat_sp", background="#c9e7c9")
+			tree.tag_configure("cat_pre", background="#c3d9f5")
+			tree.tag_configure("cat_raw", background="#f5c6c6")
 			self._reflow_columns(tree, getattr(self.player, "_show_adder_nextup", False))
 
 			vsb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
