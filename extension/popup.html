@@ -39,8 +39,7 @@
   <label class="row">
     <span>Lyrics source</span>
     <select id="source">
-      <option value="auto">Auto (YouTube CC → Musixmatch → LRCLIB)</option>
-      <option value="musixmatch">Musixmatch only</option>
+      <option value="auto">Auto (YouTube CC → LRCLIB)</option>
       <option value="lrclib">LRCLIB only</option>
       <option value="cc">YouTube CC only</option>
       <option value="off">Off</option>
@@ -49,15 +48,15 @@
 
   <div class="section">
     <div class="row"><span>AI parse endpoint (optional)</span></div>
-    <input type="text" id="parseEndpoint" placeholder="http://127.0.0.1:8765/sytktv" style="width:100%" />
+    <input type="text" id="parseEndpoint" placeholder="Custom parse endpoint URL (optional)" style="width:100%" />
     <div class="row"><span>Google API key — direct mode (optional)</span></div>
     <input type="password" id="geminiKey" placeholder="AIza... (stored only in this browser profile)" style="width:100%" />
-    <div class="hint">Title parser: direct key calls Google from the extension (no app needed); otherwise the endpoint (local SYTKTV app, needs GEMINI_API_KEY in .env) is used. Type "off" as endpoint to disable.</div>
+    <div class="hint">Title parser: paste a Google API key above for direct mode. Endpoint is an optional custom proxy. Type "off" to disable.</div>
   </div>
 
   <div class="section">
     <div class="row"><span>Global offset</span><span id="offsetVal" class="val">0 ms</span></div>
-    <input type="range" id="offset" min="-10000" max="10000" step="250" />
+    <input type="range" id="offset" min="-120000" max="120000" step="250" />
     <div class="hint">Positive = lyrics appear later. Applies to all videos.</div>
     <button id="resetOffset">Reset offset</button>
   </div>

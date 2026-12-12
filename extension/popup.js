@@ -2,7 +2,7 @@
 // applied live by the content script via storage.onChanged.
 (function () {
   "use strict";
-  const DEFAULTS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: "http://127.0.0.1:8765/sytktv", geminiApiKey: "" };
+  const DEFAULTS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: "", geminiApiKey: "" };
   let settings = { ...DEFAULTS };
   let videoOffsets = {};
   let videoId = null;
@@ -32,7 +32,8 @@
   }
 
   function clampOffset(ms) {
-    return Math.max(-10000, Math.min(10000, Math.round(ms)));
+    // No limits: offsets can grow/shrink without bound via hold-repeat.
+    return Math.round(ms);
   }
 
   function saveSettings() {
@@ -84,7 +85,7 @@
     els.autoscroll.checked = settings.autoScroll !== false;
     els.highlight.checked = settings.highlight !== false;
     els.source.value = settings.source || "auto";
-    els.parseEndpoint.value = settings.parseEndpoint || "http://127.0.0.1:8765/sytktv";
+    els.parseEndpoint.value = settings.parseEndpoint || "";
     els.geminiKey.value = settings.geminiApiKey || "";
     els.offset.value = String(settings.globalOffsetMs || 0);
     els.offsetVal.textContent = fmtMs(settings.globalOffsetMs || 0);
@@ -117,8 +118,25 @@
     saveVideoOffsets();
     refreshVideoLabel();
   }
-  els.videoMinus.addEventListener("click", () => adjustVideo(-500));
-  els.videoPlus.addEventListener("click", () => adjustVideo(500));
+  // Hold-to-repeat for the per-video offset buttons (click still works
+  // for keyboard activation via detail===0).
+  function bindHold(btn, fn) {
+    let timer = null;
+    let lastPointerAt = 0;
+    btn.addEventListener("pointerdown", () => {
+      lastPointerAt = Date.now();
+      fn();
+      clearInterval(timer);
+      timer = setInterval(fn, 150);
+    });
+    const stop = () => { clearInterval(timer); timer = null; lastPointerAt = Date.now(); };
+    btn.addEventListener("pointerup", stop);
+    btn.addEventListener("pointercancel", stop);
+    btn.addEventListener("pointerleave", stop);
+    btn.addEventListener("click", (e) => { if (e.detail === 0) fn(); else if (Date.now() - lastPointerAt >= 600) fn(); });
+  }
+  bindHold(els.videoMinus, () => adjustVideo(-500));
+  bindHold(els.videoPlus, () => adjustVideo(500));
   els.videoReset.addEventListener("click", () => {
     if (!videoId) return;
     delete videoOffsets[videoId];

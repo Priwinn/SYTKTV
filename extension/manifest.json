@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SYTKTV Lyrics",
   "version": "0.1.0",
-  "description": "Synced Musixmatch/LRCLIB lyrics overlay for YouTube (part of SYTKTV).",
+  "description": "Synced LRCLIB/YouTube-CC lyrics overlay for YouTube (part of SYTKTV).",
   "permissions": ["storage", "activeTab"],
   "action": {
     "default_popup": "popup.html",
@@ -12,7 +12,6 @@
     "*://*.youtube.com/*",
     "*://youtu.be/*",
     "https://lrclib.net/*",
-    "https://apic-desktop.musixmatch.com/*",
     "https://generativelanguage.googleapis.com/*",
     "http://127.0.0.1/*"
   ],

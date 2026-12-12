@@ -1,5 +1,6 @@
-// SYTKTV Lyrics providers: Musixmatch (guest-token flow, as in Spicetify
-// Lyrics Plus forks) with LRCLIB fallback. Mirrors backend/services/*.py.
+// SYTKTV Lyrics providers: LRCLIB (search + lyricsfile/enhanced word sync)
+// and YouTube CC, with optional LLM title parsing. Mirrors
+// backend/services/lrclib.py.
 (function (global) {
   "use strict";
 
@@ -31,63 +32,47 @@
     return (s || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   }
 
-  // Candidate generation for messy YouTube metadata. Music-video titles are
-  // often "Artist【Song】Official MV" with the channel being a label, so the
-  // cleaned title / channel-name artist pair misses on both providers.
-  // Bracket contents (the real song title), the title with brackets removed,
-  // and the title prefix (often the real artist) are tried as fallbacks.
-  function bracketContents(title) {
-    const segs = [];
-    const re = /[\[【(（]([^\]】)）]+)[\]】)）]/g;
-    let m;
-    while ((m = re.exec(title || ""))) {
-      const s = m[1].trim();
-      if (s) segs.push(s);
+  // Query candidates: LLM-parsed pair first when available (see
+  // candidatePairs/lrclibPairs); heuristic fallback is just the cleaned
+  // title (+ raw) with the channel artist. No rule-based word filtering —
+  // messy titles are the LLM's job.
+  // Fast parse: split "Artist - Title" (and variants) on the first strong
+  // separator. Returns {artist, title} or null. Used only to generate an
+  // extra candidate pair — downstream validation decides.
+  function parseArtistTitle(title) {
+    const t = (title || "").trim();
+    if (!t) return null;
+    const seps = [/\s+-\s+/, /\s+–\s+/, /\s+—\s+/, /\s+·\s+/, /\s*\|\s*/, /\s+:\s+/];
+    for (const sep of seps) {
+      const parts = t.split(sep);
+      if (parts.length >= 2) {
+        const left = parts[0].trim();
+        const right = parts.slice(1).join(" - ").trim();
+        if (left.length >= 2 && right.length >= 2 && left !== t && right !== t) {
+          return { artist: left, title: right };
+        }
+      }
     }
-    return segs;
-  }
-
-  // Bracket segments that are metadata ([official], [original ver.], [HD])
-  // are not titles — extracting them as a "core title" candidate produces
-  // garbage broad searches whose results can false-match.
-  const METADATA_SEGMENT_RES = [/\boriginal\b/, /\bver\.?\b/, /\bteaser\b/, /\btrailer\b/, /\bpreview\b/, /\boficial\b/, /\bvideoclip\b/];
-  function isMetadataSegment(s) {
-    const low = (s || "").toLowerCase();
-    if (METADATA_SEGMENT_RES.some((re) => re.test(low))) return true;
-    return AGGRESSIVE_RES.some((re) => { re.lastIndex = 0; return re.test(low); });
+    return null;
   }
 
   function titleCandidates(title) {
     const cleaned = cleanTrackTitle(title || "");
-    const out = [];
-    const push = (s) => {
-      s = (s || "").trim();
-      if (s && !out.includes(s)) out.push(s);
-    };
-    push(cleaned);
-    // Bracket-core: only segments that look like titles (not metadata),
-    // at least 2 chars.
-    const core = bracketContents(cleaned).filter((s) => s.length >= 2 && !isMetadataSegment(s)).join(" ");
-    push(core);
-    // Head segment before the first bracket: often the real title in
-    // "スパークル [original ver.] -..." style titles.
-    push(cleaned.split(/[\[【(（]/)[0]);
-    push(cleaned.replace(/[\[【(（][^\]】)）]*[\]】)）]/g, " ").replace(/\s+/g, " "));
-    push((title || "").trim());
-    return out.slice(0, 4);
+    const out = [cleaned];
+    const parsed = parseArtistTitle(cleaned);
+    if (parsed && parsed.title !== cleaned) out.push(parsed.title);
+    const raw = (title || "").trim();
+    if (raw && raw !== cleaned) out.push(raw);
+    return out;
   }
 
   function artistCandidates(meta) {
     const out = [];
-    const push = (s) => {
-      s = (s || "").trim();
-      if (s && !out.includes(s)) out.push(s);
-    };
-    push(cleanArtist((meta.artist || "").split(",")[0]));
-    const t = cleanTrackTitle(meta.title || "");
-    const prefix = t.split(/[\[【(（]/)[0].split(/\s+-\s+/)[0].trim();
-    if (prefix && prefix !== t) push(prefix);
-    return out;
+    const a = cleanArtist((meta.artist || "").split(",")[0]);
+    if (a) out.push(a);
+    const parsed = parseArtistTitle(cleanTrackTitle(meta.title || ""));
+    if (parsed && parsed.artist && !out.includes(parsed.artist)) out.push(parsed.artist);
+    return out.length ? out : [""];
   }
 
   // Ordered (title, artist) pairs to try, best-first by diagonal priority.
@@ -118,43 +103,9 @@
     return pairs;
   }
 
-  // KM-style aggressive cleanup: strip metadata keywords anywhere in the
-  // title, then punctuation -> spaces.
-  const AGGRESSIVE_RES = [
-    /\bofficial\s+(music\s+)?video\b/gi, /\bofficial\s+audio\b/gi, /\bofficial\b/gi,
-    /\bmusic\s+video\b/gi, /\blyric\s+video\b/gi, /\bvisualizer\b/gi, /\blyrics?\b/gi,
-    /\baudio\b/gi, /\bvideo\b/gi, /\blive\b/gi, /\bhd\b/gi, /\b4k\b/gi, /\b8k\b/gi,
-    /\bperformance\b/gi, /\bacoustic\b/gi, /\bremix\b/gi, /\bremaster(ed)?\b/gi,
-    /\bextended\b/gi, /\bexplicit\b/gi, /\bclean\b/gi, /\bradio\s+edit\b/gi,
-    /\balbum\s+version\b/gi, /\bsingle\b/gi, /\bmv\b/gi,
-    /\boficial\b/gi, /\bvideoclip\b/gi, /\ben\s+vivo\b/gi, /\bletra\b/gi,
-  ];
-  function aggressiveCleanTitle(title) {
-    let t = title || "";
-    for (const re of AGGRESSIVE_RES) t = t.replace(re, " ");
-    t = t.replace(/[()[\]{}<>"'`~!@#$%^&*+=|\\/:;,._\-（）【】［］｛｝「」『』、。・：；？！]+/g, " ");
-    return t.replace(/\s+/g, " ").trim();
-  }
-
-  // KM-style native-language variant: when the title contains non-Latin
-  // script, drop Latin letters and bracketed segments (e.g.
-  // "光良 Michael Wong【童话】" -> "童话").
-  function hasNonEnglish(s) {
-    return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f\u0600-\u06ff\u0400-\u04ff\u0900-\u097f\u0980-\u09ff\u0a00-\u0a7f]/.test(s || "");
-  }
-  function nativeOnlyTitle(title) {
-    if (!hasNonEnglish(title)) return "";
-    let t = (title || "").replace(/[a-zA-Z]/g, "");
-    // Keep bracket contents (they often hold the song title), drop the
-    // bracket characters themselves.
-    t = t.replace(/[\[【(（]/g, " ").replace(/[\]】)）]/g, " ");
-    return t.replace(/\s+/g, " ").trim();
-  }
-
-  // LRCLIB pair shortlist (<=7), search-only (KM-style; /get exact-match
-  // almost never hits YouTube titles): cleaned pair, bracket-core variants,
-  // no-artist fallbacks, native-only and aggressive-clean variants. Kept
-  // short + spaced out because LRCLIB rate-limits bursts (429).
+  // LRCLIB pair shortlist (<=4), search-only: LLM pair (when present),
+  // then cleaned title with/without artist, then raw title. Spaced out
+  // because LRCLIB rate-limits bursts (429).
   function lrclibPairs(meta) {
     const titles = titleCandidates(meta.title || "");
     const artists = artistCandidates(meta);
@@ -169,16 +120,53 @@
       }
     };
     if (meta.llmParsed && meta.llmParsed.title) add(meta.llmParsed.title, meta.llmParsed.artist || a0);
+    const parsed = parseArtistTitle(cleanTrackTitle(meta.title || ""));
+    if (parsed) add(parsed.title, parsed.artist);
     add(titles[0], a0);
     if (titles[1]) add(titles[1], a0);
-    if (titles[1]) add(titles[1], "");
     add(titles[0], "");
-    const native = nativeOnlyTitle(meta.title || "");
-    if (native) add(native, a0);
-    const aggressive = aggressiveCleanTitle(meta.title || "");
-    if (aggressive && aggressive !== titles[0]) add(aggressive, a0);
-    if (native) add(native, "");
-    return pairs.slice(0, 7);
+    return pairs.slice(0, 4);
+  }
+
+  // Dominant script of lyric text (for language-consistency checks):
+  // "ja" | "ko" | "zh" | null (latin/other — undeterminable).
+  function lyricsScript(lines) {
+    let kana = 0, hangul = 0, han = 0;
+    const sample = (lines || []).slice(0, 30).map((l) => l[1] || "").join("");
+    for (const ch of sample) {
+      const c = ch.codePointAt(0);
+      if ((c >= 0x3040 && c <= 0x30ff) || (c >= 0xff66 && c <= 0xff9d)) kana++;
+      else if (c >= 0xac00 && c <= 0xd7a3) hangul++;
+      else if ((c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff)) han++;
+    }
+    // Require >=3 chars of evidence: tiny samples (a lone kanji line)
+    // shouldn't flip the verdict.
+    if (kana >= 3 && kana >= hangul) return "ja";
+    if (hangul >= 3) return "ko";
+    if (han >= 3) return "zh";
+    return null;
+  }
+
+  function langMismatch(detectedBase, lines) {
+    if (!["ko", "ja", "zh"].includes(detectedBase)) return false;
+    const sc = lyricsScript(lines);
+    return !!sc && sc !== detectedBase;
+  }
+
+  // Graded similarity of a candidate track name to the ORIGINAL video
+  // title (1 = containment either way, else char-set overlap ratio).
+  // Used to tiebreak between acceptable candidates after the LLM pair
+  // has done the querying.
+  function titleMatchScore(expected, actual) {
+    const q = normTitle(expected);
+    const m = normTitle(actual);
+    if (!q || !m) return 0;
+    if (q.includes(m) || m.includes(q)) return 1;
+    const qSet = new Set(q);
+    const mSet = new Set(m);
+    let inter = 0;
+    for (const c of qSet) if (mSet.has(c)) inter++;
+    return inter / Math.max(qSet.size, mSet.size);
   }
 
   function titlesMismatch(expected, actual) {
@@ -318,24 +306,6 @@
     return lines;
   }
 
-  // chrome.storage.local with in-memory fallback (also used under Node tests)
-  const memoryStore = {};
-  function storageGet(key) {
-    return new Promise((resolve) => {
-      if (global.chrome && global.chrome.storage && global.chrome.storage.local) {
-        global.chrome.storage.local.get([key], (res) => resolve(res ? res[key] : undefined));
-      } else {
-        resolve(memoryStore[key]);
-      }
-    });
-  }
-  function storageSet(key, value) {
-    memoryStore[key] = value;
-    if (global.chrome && global.chrome.storage && global.chrome.storage.local) {
-      global.chrome.storage.local.set({ [key]: value });
-    }
-  }
-
   async function fetchJson(url, identifyClient) {
     const headers = { Accept: "application/json" };
     // LRCLIB rate-limits per client identity: ~45/min for generic/browser
@@ -355,130 +325,6 @@
       throw err;
     }
     return resp.json();
-  }
-
-  // ---- Musixmatch ----
-  const MXM_TOKEN_URL = "https://apic-desktop.musixmatch.com/ws/1.1/token.get?app_id=web-desktop-app-v1.0";
-  const MXM_MACRO_URL =
-    "https://apic-desktop.musixmatch.com/ws/1.1/macro.subtitles.get?format=json" +
-    "&namespace=lyrics_richsynched&subtitle_format=mxm&app_id=web-desktop-app-v1.0&";
-  let mxmToken = null;
-  let mxmLastMint = 0;
-  let mxmFailures = 0;
-  let mxmDisabledUntil = 0;
-
-  async function mintToken(force) {
-    if (mxmToken && !force) return mxmToken;
-    if (!mxmToken) {
-      const saved = await storageGet("mxmToken");
-      if (saved && saved.token) {
-        mxmToken = saved.token;
-        mxmLastMint = saved.at || 0;
-        if (!force) return mxmToken;
-      }
-    }
-    try {
-      const data = await fetchJson(MXM_TOKEN_URL);
-      const token = data && data.message && data.message.body && data.message.body.user_token;
-      if (token) {
-        mxmToken = token;
-        mxmLastMint = Date.now();
-        storageSet("mxmToken", { token, at: mxmLastMint });
-        return token;
-      }
-    } catch (e) { /* fall through */ }
-    return mxmToken;
-  }
-
-  async function macroCall(title, artist, duration, token) {
-    const params = new URLSearchParams({
-      q_artist: artist,
-      q_artists: artist,
-      q_track: title,
-      usertoken: token,
-      part: "track_lyrics_translation_status",
-    });
-    if (duration) {
-      params.set("q_duration", String(Math.round(duration)));
-      params.set("f_subtitle_length", String(Math.floor(duration)));
-    }
-    try {
-      return await fetchJson(MXM_MACRO_URL + params.toString());
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function parseMacro(data, expectedTitle) {
-    const calls = (((data || {}).message || {}).body || {}).macro_calls || {};
-    const matcher = (calls["matcher.track.get"] || {}).message || {};
-    const code = matcher.header && matcher.header.status_code;
-    if (code === 401) return { status: "unauthorized" };
-    if (code !== 200) return { status: "miss" };
-    const track = (matcher.body || {}).track || {};
-    // Reject fuzzy mismatches. NOTE: tokenizing on [a-z0-9] yields an empty
-    // set for pure-CJK titles, silently disabling this guard — compare
-    // Unicode-normalized strings instead (see titlesMismatch).
-    if (titlesMismatch(expectedTitle, track.track_name || "")) {
-      return { status: "miss" };
-    }
-    const lyricsSys = ((calls["track.lyrics.get"] || {}).message || {}).body || {};
-    if (track.restricted || (lyricsSys.lyrics || {}).restricted) return { status: "restricted" };
-    if (track.instrumental) {
-      return { status: "ok", result: { synced: true, lines: [[0, "♪ Instrumental ♪"]], source: "musixmatch" } };
-    }
-    if (track.has_subtitles) {
-      const subList = (((calls["track.subtitles.get"] || {}).message || {}).body || {}).subtitle_list || [];
-      if (subList.length) {
-        const bodyText = (subList[0].subtitle || {}).subtitle_body || "";
-        let lines = [];
-        try {
-          const raw = JSON.parse(bodyText);
-          lines = raw.map((ln) => [parseFloat(ln.time.total), ln.text || "♪"]);
-        } catch (e) {
-          lines = parseLyricsLines(bodyText);
-        }
-        if (lines.length) return { status: "ok", result: { synced: true, lines, source: "musixmatch" } };
-      }
-    }
-    if (track.has_lyrics || track.has_lyrics_crowd) {
-      const bodyText = ((lyricsSys.lyrics || {}).lyrics_body || "").trim();
-      if (bodyText) {
-        const lines = bodyText.split("\n").filter((l) => l.trim()).map((l) => [null, l.trim()]);
-        return { status: "ok", result: { synced: false, lines, source: "musixmatch" } };
-      }
-    }
-    return { status: "miss" };
-  }
-
-  async function fetchMusixmatch(meta) {
-    if (Date.now() < mxmDisabledUntil) return null;
-    let token = await mintToken(false);
-    if (!token) { recordMxmFailure(); return null; }
-    const attempts = candidatePairs(meta, false).slice(0, 6);
-    for (const [title, artist] of attempts) {
-      let parsed = parseMacro(await macroCall(title, artist, meta.duration, token), title);
-      if (parsed.status === "unauthorized") {
-        token = await mintToken(true);
-        if (!token) break;
-        parsed = parseMacro(await macroCall(title, artist, meta.duration, token), title);
-      }
-      if (parsed.status === "ok") {
-        mxmFailures = 0;
-        return parsed.result;
-      }
-      if (parsed.status === "restricted") break;
-    }
-    recordMxmFailure();
-    return null;
-  }
-
-  function recordMxmFailure() {
-    mxmFailures += 1;
-    if (mxmFailures >= 3) {
-      mxmDisabledUntil = Date.now() + 5 * 60 * 1000;
-      mxmFailures = 0;
-    }
   }
 
   // ---- LRCLIB ----
@@ -511,12 +357,15 @@
     // (synced -> closest duration -> title match) is kept as a fallback
     // while remaining pairs are tried.
     const pairs = lrclibPairs(meta);
+    const songBase = trackBase(
+      (meta.llmParsed && meta.llmParsed.language) || detectSongLanguage((meta.title || "") + " " + (meta.artist || ""))[0] || ""
+    );
     let best = null;
-    // Fallback rank: synced > title match > closest duration (duration
-    // alone lets wrong short clips beat the correct full song on
-    // trailers/edits whose length differs from the album cut).
-    const keyOf = (x) => [x.res.synced ? 0 : 1, x.miss ? 1 : 0, x.diff == null ? 9999 : x.diff];
-    const keyLess = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+    // Fallback rank: synced > title/lang match > original-title score >
+    // closest duration (duration alone lets wrong short clips beat the
+    // correct full song on trailers/edits whose length differs).
+    const keyOf = (x) => [x.res.synced ? 0 : 1, x.miss ? 1 : 0, -(x.score || 0), x.diff == null ? 9999 : x.diff];
+    const keyLess = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3];
     for (let pi = 0; pi < pairs.length; pi++) {
       const [title, artist] = pairs[pi];
       if (pi > 0) await new Promise((r) => setTimeout(r, 350));
@@ -531,7 +380,7 @@
           // Honor Retry-After (+30% jitter, capped) and retry this pair
           // once instead of hammering into a temporary ban.
           if (e.status === 429 && attempt === 0) {
-            const wait = Math.min(15000, Math.max(1000, (e.retryAfterMs || 1000) * 1.3));
+            const wait = Math.min(6000, Math.max(1000, (e.retryAfterMs || 1000) * 1.3));
             await new Promise((r) => setTimeout(r, wait));
             continue;
           }
@@ -546,12 +395,18 @@
         ranked.push({
           res,
           diff: duration && r.duration ? Math.abs(r.duration - duration) : null,
-          miss: titlesMismatch(title, r.trackName || ""),
+          // Wrong-language versions (e.g. Japanese release of a Korean
+          // song) count as mismatches even when title/duration fit.
+          // Validate against the ORIGINAL title (not the query variant):
+          // the correct record's title should match what the user opened.
+          miss: titlesMismatch(meta.title || "", r.trackName || "") || langMismatch(songBase, res.lines),
+          score: titleMatchScore(meta.title || "", r.trackName || ""),
         });
       }
       const accept = ranked
         .filter((x) => x.res.synced && !x.miss && (x.diff == null || x.diff <= 10))
-        .sort((a, b) => (a.diff == null ? 1e9 : a.diff) - (b.diff == null ? 1e9 : b.diff))[0];
+        // Tiebreak on original-title similarity first, then duration.
+        .sort((a, b) => (b.score - a.score) || ((a.diff == null ? 1e9 : a.diff) - (b.diff == null ? 1e9 : b.diff)))[0];
       if (accept) return accept.res;
       for (const x of ranked) {
         const key = keyOf(x);
@@ -680,14 +535,74 @@
     return best || pool[0];
   }
 
+  // The player only mints a PO token after it fetches captions itself.
+  // If CC is off, briefly toggle it on (which triggers that fetch), then
+  // restore the prior state once our own fetch is done. Returns true if
+  // this call turned captions on.
+  function subtitlesButton() {
+    try {
+      return document.querySelector(".ytp-subtitles-button");
+    } catch (e) {
+      return null;
+    }
+  }
+  function triggerCaptionLoad() {
+    const btn = subtitlesButton();
+    if (!btn) {
+      console.warn("[sytktv-cc] subtitles button not found, cannot auto-toggle CC");
+      return false;
+    }
+    if (btn.getAttribute("aria-pressed") === "true") {
+      console.info("[sytktv-cc] CC already on (aria-pressed=true)");
+      return false;
+    }
+    btn.click();
+    return true;
+  }
+  function restoreCaptionState(triggered) {
+    if (!triggered) return;
+    const btn = subtitlesButton();
+    if (btn && btn.getAttribute("aria-pressed") === "true") btn.click();
+  }
+
+  // PO tokens are harvested live via PerformanceObserver: the resource
+  // timing buffer holds only ~150 entries by default and YouTube evicts
+  // the timedtext entry long before we poll it.
+  let harvestedPotValue = null;
+  let potObserverStarted = false;
+  function startPotObserver() {
+    if (potObserverStarted) return;
+    potObserverStarted = true;
+    try {
+      if (typeof performance !== "undefined" && performance.setResourceTimingBufferSize) {
+        performance.setResourceTimingBufferSize(1000);
+      }
+      if (typeof PerformanceObserver !== "undefined") {
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) {
+            if (e.name && e.name.includes("/api/timedtext")) {
+              const m = e.name.match(/[?&]pot=([^&]+)/);
+              if (m) harvestedPotValue = decodeURIComponent(m[1]);
+            }
+          }
+        }).observe({ entryTypes: ["resource"] });
+      }
+    } catch (e) { /* fall back to entry scans */ }
+  }
+
   function harvestPot() {
+    startPotObserver();
+    if (harvestedPotValue) return harvestedPotValue;
     try {
       const entries = global.performance && performance.getEntriesByType ? performance.getEntriesByType("resource") : [];
       for (let i = entries.length - 1; i >= 0; i--) {
         const name = entries[i].name || "";
         if (name.includes("/api/timedtext") && name.includes("&pot=")) {
           const m = name.match(/[?&]pot=([^&]+)/);
-          if (m) return decodeURIComponent(m[1]);
+          if (m) {
+            harvestedPotValue = decodeURIComponent(m[1]);
+            return harvestedPotValue;
+          }
         }
       }
     } catch (e) { /* fall through */ }
@@ -730,6 +645,9 @@
 
   // Per-video caption-track cache (manual + ASR attempts share one fetch).
   let ccTracksCache = null;
+  // Successful CC results cached per video+mode so heal-refetches and
+  // retries don't refetch timedtext.
+  const ccResultCache = new Map();
   async function loadCaptionTracks(videoId) {
     if (ccTracksCache && ccTracksCache.videoId === videoId) return ccTracksCache.tracks;
     let tracks = [];
@@ -743,55 +661,98 @@
     return tracks;
   }
 
-  async function fetchYouTubeCC(meta, mode) {
+  async function fetchYouTubeCC(meta, mode, forceLang) {
     if (!meta || !meta.videoId) return null;
+    const resultCacheKey = meta.videoId + "|" + (mode || "any") + "|" + (forceLang || "");
+    if (ccResultCache.has(resultCacheKey)) return ccResultCache.get(resultCacheKey);
     const tracks = await loadCaptionTracks(meta.videoId);
-    const songPrefs = detectSongLanguage((meta.title || "") + " " + (meta.artist || ""));
-    const track = pickCaptionTrack(tracks, songPrefs, mode || "any");
+    const songPrefs =
+      meta.llmParsed && meta.llmParsed.language
+        ? [meta.llmParsed.language]
+        : detectSongLanguage((meta.title || "") + " " + (meta.artist || ""));
+    // Explicit user track choice (hover-bar dropdown) bypasses prefs+gate.
+    let track = null;
+    if (forceLang) {
+      const matches = tracks.filter((t) => t.languageCode === forceLang);
+      track = matches.find((t) => t.kind !== "asr") || matches[0] || null;
+    } else {
+      track = pickCaptionTrack(tracks, songPrefs, mode || "any");
+    }
     if (!track || !track.baseUrl) return null;
     // Manual mode is first-priority, so it must match the detected song
     // language (when detected) — a wrong-language manual track must not
-    // preempt Musixmatch/LRCLIB or the song-language ASR track.
+    // preempt LRCLIB or the song-language ASR track.
     if ((mode || "any") === "manual" && songPrefs.length) {
       const bases = songPrefs.map(trackBase);
       if (!bases.includes(trackBase(track.languageCode))) return null;
     }
     const sep = track.baseUrl.includes("?") ? "&" : "?";
+    console.info("[sytktv-cc] track picked:", track.languageCode, "kind:", track.kind || "manual", "mode:", mode || "any");
+    // No PO token yet (player hasn't fetched captions — typically CC off):
+    // toggle CC on to make the player fetch (minting a token), then
+    // restore the off state after our fetch settles.
+    const triggeredCc = !harvestPot() ? triggerCaptionLoad() : false;
+    if (triggeredCc) console.info("[sytktv-cc] toggled CC on to trigger caption load");
     // Retry budget: manual mode runs first in Auto, so keep its worst-case
-    // wait short (~2.7s of delays) before falling through to providers;
-    // any/ASR mode is already last resort and can wait longer for a token.
-    const delays = (mode || "any") === "manual" ? [900, 1800] : [1500, 1500, 1500];
+    // wait short before falling through to providers — but when we just
+    // toggled CC on, give the player more time to actually fetch captions
+    // (and mint the token) before restoring the off state.
+    const delays =
+      (mode || "any") === "manual"
+        ? triggeredCc
+          ? [1200, 2000, 3000]
+          : [900, 1800]
+        : [1500, 1500, 1500];
     for (let attempt = 0; attempt <= delays.length; attempt++) {
       const pot = harvestPot();
+      console.info("[sytktv-cc] attempt", attempt, "pot:", pot ? "present" : "none");
       let url = track.baseUrl + sep + "fmt=json3";
       if (pot) url += "&potc=1&pot=" + encodeURIComponent(pot) + "&xorb=2&xobt=3&xovt=3&cbr=Chrome&c=WEB&cplayer=UNIPLAYER";
       try {
         const resp = await fetch(url);
         if (resp.ok) {
           const lines = parseJson3(await resp.json());
-          if (lines.length) return { synced: true, lines, source: "youtube-cc" };
+          if (lines.length) {
+            console.info("[sytktv-cc] fetched", lines.length, "lines");
+            restoreCaptionState(triggeredCc);
+            const result = { synced: true, lines, source: "youtube-cc" };
+            if (ccResultCache.size >= 20) ccResultCache.delete(ccResultCache.keys().next().value);
+            ccResultCache.set(resultCacheKey, result);
+            return result;
+          }
         }
       } catch (e) { /* retry while waiting for a PO-token entry */ }
+      // We toggled CC on ourselves but no token appeared by attempt 1:
+      // the player isn't fetching captions this way — bail early rather
+      // than burning the full retry budget.
+      if (triggeredCc && attempt >= 1 && !harvestPot()) {
+        console.warn("[sytktv-cc] auto-toggle produced no PO token, giving up early");
+        break;
+      }
       if (attempt < delays.length) await new Promise((r) => setTimeout(r, delays[attempt]));
     }
+    console.warn("[sytktv-cc] timedtext fetch failed after", delays.length + 1, "attempts (pot:", harvestPot() ? "present" : "none", ")");
+    restoreCaptionState(triggeredCc);
     return null;
   }
 
   // Optional AI title parse (Google AI Studio/Gemini). Two transports:
   // direct (user's API key stored in extension settings -> Google API,
-  // works without the SYTKTV app running) or via a proxy endpoint
-  // (default: the SYTKTV app's local bridge, key stays in .env).
+  // works without the SYTKTV app running) or via a custom proxy endpoint
+  // (fallback when no direct key is set).
   // Returns {artist, title} or null; any failure silently falls back to
   // the heuristic candidates. The result is used as an extra candidate
   // pair, never trusted blindly — downstream validation applies.
   const LLM_PARSE_PROMPT = [
     "You extract the song artist and title from a YouTube music video.",
     "Reply with ONLY a JSON object, no other text:",
-    '{"artist": "...", "title": "..."}',
+    '{"artist": "...", "title": "...", "language": "..."}',
     "Rules:",
     "- artist: the performing artist/band (not the record label/channel if that differs)",
     "- title: the song title only, without 'Official Video', 'MV', brackets, feat. credits, or album info",
     "- preserve the original language/script of the title",
+    "- if both the original script and a romanization/transliteration of the artist or song title are present (e.g. hangul plus latin, kana/kanji plus romaji), keep ONLY the original script version and drop the romanized one",
+    "- language: ISO 639-1 code of the language actually sung in the song (e.g. \"ko\", \"en\", \"ja\", \"zh\", \"es\") — judge by the song itself, not the title script (an English title can be a Korean song)",
     "- if you cannot tell, make your best guess from context",
   ].join("\n");
 
@@ -803,7 +764,23 @@
     return v;
   }
 
+  // Successful parses are cached per video+title: loadForCurrentVideo can
+  // refetch (navigate-finish + stale-title heal), and re-asking the LLM
+  // would waste quota and can flip artist/title forms between calls.
+  const llmParseCache = new Map();
+  function llmCacheKey(meta) {
+    // Keyed by videoId only: YouTube swaps the DOM title between original
+    // and localized/romanized forms during navigation, which otherwise
+    // causes a second LLM call for the same video.
+    return meta.videoId || (meta.title || "");
+  }
+
   async function fetchLlmParse(meta, opts) {
+    const cacheKey = llmCacheKey(meta);
+    if (llmParseCache.has(cacheKey)) {
+      console.info("[sytktv-llm] using cached parse for", meta.title || "");
+      return llmParseCache.get(cacheKey);
+    }
     const apiKey = sanitizeApiKey(opts && opts.geminiApiKey);
     const endpoint = ((opts && opts.parseEndpoint) || "").trim();
     const duration = meta.duration || null;
@@ -855,24 +832,37 @@
         console.warn("[sytktv-llm] parse reply missing title:", parsed);
         return null;
       }
-      const result = { artist: String((parsed && parsed.artist) || "").trim(), title };
+      const langRaw = String((parsed && parsed.language) || "").trim().toLowerCase();
+      const result = {
+        artist: String((parsed && parsed.artist) || "").trim(),
+        title,
+        language: /^[a-z]{2,3}(-[a-z0-9]+)?$/.test(langRaw) ? langRaw : "",
+      };
       console.info("[sytktv-llm] parsed:", result);
+      if (llmParseCache.size >= 50) llmParseCache.delete(llmParseCache.keys().next().value);
+      llmParseCache.set(cacheKey, result);
       return result;
     }
 
     if (apiKey) {
-      const model = String((opts && opts.parseModel) || "").trim() || "gemma-4-26b-a4b-it";
-      const direct = await attempt(
-        "https://generativelanguage.googleapis.com/v1beta/models/" +
-          encodeURIComponent(model) +
-          ":generateContent?key=" + encodeURIComponent(apiKey),
-        {
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0, maxOutputTokens: 1024 },
-        },
-        true
-      );
-      if (direct) return direct;
+      // Model chain: configured primary, then the known-good fallbacks
+      // (free-tier capacity 503s are common on individual models).
+      const primary = String((opts && opts.parseModel) || "").trim() || "gemini-3.5-flash-lite";
+      const chain = [...new Set([primary, "gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"])];
+      for (const model of chain) {
+        const direct = await attempt(
+          "https://generativelanguage.googleapis.com/v1beta/models/" +
+            encodeURIComponent(model) +
+            ":generateContent?key=" + encodeURIComponent(apiKey),
+          {
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0, maxOutputTokens: 1024 },
+          },
+          true
+        );
+        if (direct) return direct;
+        console.info("[sytktv-llm] model failed, trying next:", model);
+      }
       console.info("[sytktv-llm] direct parse failed, falling back to endpoint");
     }
     if (endpoint && endpoint !== "off") {
@@ -889,27 +879,26 @@
   }
 
   async function fetchLyrics(meta, sourcePref, opts) {
-    const pref = ["auto", "musixmatch", "lrclib", "cc", "off"].includes(sourcePref) ? sourcePref : "auto";
+    const pref = ["auto", "lrclib", "cc", "lrc", "off"].includes(sourcePref) ? sourcePref : "auto";
     if (pref === "off") return null;
-    if (pref === "cc") return fetchYouTubeCC(meta, "any");
+    if (pref === "cc") return fetchYouTubeCC(meta, "any", opts && opts.ccLanguage);
     if (opts && (opts.parseEndpoint || opts.geminiApiKey) && !meta.llmParsed) {
       try {
         meta.llmParsed = await fetchLlmParse(meta, opts);
       } catch (e) { /* proxy unreachable — heuristics still apply */ }
     }
     if (pref === "lrclib") return fetchLrclib(meta);
+    if (pref === "lrc") {
+      // Explicit "LRC synced" dropdown choice: LRCLIB only, no CC.
+      return fetchLrclib(meta);
+    }
     if (pref === "auto") {
       // Manual CC first: captions belong to this exact video (perfect
       // sync), language detected from the title. ASR captions are last
-      // resort (below Musixmatch/LRCLIB) — see bottom of this function.
+      // resort (below LRCLIB) — see bottom of this function.
       const cc = await fetchYouTubeCC(meta, "manual");
       if (cc) return cc;
     }
-    let mxm = null;
-    try {
-      mxm = await fetchMusixmatch(meta);
-    } catch (e) { /* fall through */ }
-    if (mxm || pref === "musixmatch") return mxm;
     const lrc = await fetchLrclib(meta);
     if (lrc && !lrc.lowConfidence) return lrc;
     // Only auto falls through to here (other prefs returned above). A
@@ -935,16 +924,18 @@
         if (lines[i][0] <= pos) idx = i;
         else break;
       }
-      // CC events carry end times ([start, text, end]): match YouTube's
-      // display windows — blank before the first event and during gaps
-      // longer than 0.8s (short gaps hold, avoiding flicker). Sources
-      // without end times (LRCLIB/Musixmatch) keep hold-until-next-line.
+      // Lines with end times (CC events, lyricsfile): match YouTube's
+      // display windows during long silences only — blank before the
+      // first event and when the next line is >4s away (intro credits,
+      // instrumental breaks); normal inter-line gaps hold the previous
+      // line (karaoke standard, avoids flicker at every line end).
+      // Sources without end times keep hold-until-next-line.
       if (idx < 0) {
         if (lines[0][2] != null) return [];
         idx = 0;
       } else if (lines[idx][2] != null && pos > lines[idx][2]) {
         const nextStart = idx + 1 < lines.length ? lines[idx + 1][0] : Infinity;
-        if (nextStart - pos > 0.8) return [];
+        if (nextStart - pos > 4.0) return [];
       }
     } else if (autoScroll !== false && duration && Number.isFinite(duration) && duration > 0 && pos != null) {
       idx = Math.min(lines.length - 1, Math.max(0, Math.floor((pos / duration) * lines.length)));
@@ -973,6 +964,6 @@
 
   global.SYTKTVLyrics = {
     fetchLyrics,
-    _internals: { cleanTrackTitle, cleanArtist, parseLrc, fetchMusixmatch, fetchLrclib, pickLine, parseMacro, titlesMismatch, normTitle, bracketContents, titleCandidates, artistCandidates, candidatePairs, lrclibPairs, aggressiveCleanTitle, nativeOnlyTitle, hasNonEnglish, fetchYouTubeCC, extractCaptionTracks, pickCaptionTrack, parseJson3, harvestPot, detectSongLanguage, fetchLlmParse, sanitizeApiKey, parseEnhancedLrc, parseLyricsLines, parseLyricsFile, lineProgress, lrclibToResult },
+    _internals: { cleanTrackTitle, cleanArtist, parseLrc, fetchLrclib, pickLine, titlesMismatch, normTitle, titleMatchScore, titleCandidates, artistCandidates, candidatePairs, lrclibPairs, fetchYouTubeCC, loadCaptionTracks, extractCaptionTracks, pickCaptionTrack, parseJson3, harvestPot, detectSongLanguage, lyricsScript, langMismatch, parseArtistTitle, triggerCaptionLoad, restoreCaptionState, fetchLlmParse, llmParseCache, sanitizeApiKey, parseEnhancedLrc, parseLyricsLines, parseLyricsFile, lineProgress, lrclibToResult },
   };
 })(globalThis);

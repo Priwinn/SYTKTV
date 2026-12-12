@@ -13,14 +13,16 @@
   const STYLE_ID = "sytktv-lyrics-style";
   const OVERLAY_ID = "sytktv-lyrics-overlay";
   const PILL_ID = "sytktv-lyrics-show";
-  const DEFAULT_PARSE_ENDPOINT = "http://127.0.0.1:8765/sytktv";
+  const DEFAULT_PARSE_ENDPOINT = "";
   const DEFAULT_SETTINGS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: DEFAULT_PARSE_ENDPOINT, geminiApiKey: "" };
-  // Stored settings from before the local default existed may carry
-  // parseEndpoint:"" — treat empty as unset (use default); the literal
-  // "off" disables LLM parsing.
+  // The local-bridge parse endpoint was retired (direct Google calls from
+  // the extension are the supported path now): migrate stored values of
+  // the old local default to "" (disabled unless a key is set); the
+  // literal "off" also disables LLM parsing.
   function normalizeParseEndpoint(v) {
-    if (v === undefined || v === null || String(v).trim() === "") return DEFAULT_PARSE_ENDPOINT;
-    return String(v).trim();
+    const s = v === undefined || v === null ? "" : String(v).trim();
+    if (s === "http://127.0.0.1:8765/sytktv") return "";
+    return s;
   }
   const SIZE_STEPS = [0.9, 1.0, 1.25, 1.6, 2.2, 2.8, 3.5, 4.5];
   const state = {
@@ -28,9 +30,11 @@
     lyrics: null,
     loadDone: false,
     metaTitle: null,
+    metaHealed: false,
     loading: false,
     lastSig: null,
     hidden: false,
+    sourceOverride: "", // per-video dropdown choice: "" (auto) | "lrc" | "cc:<langCode>"
     settings: { ...DEFAULT_SETTINGS },
     videoOffsets: {},
     settingsLoaded: false,
@@ -64,6 +68,7 @@
     const res = await storageGet(["sytktvSettings", "sytktvVideoOffsets"]);
     if (res.sytktvSettings) state.settings = { ...DEFAULT_SETTINGS, ...res.sytktvSettings };
     state.settings.parseEndpoint = normalizeParseEndpoint(state.settings.parseEndpoint);
+    if (!["auto", "lrclib", "cc", "off"].includes(state.settings.source)) state.settings.source = "auto"; // legacy "musixmatch" etc.
     if (res.sytktvVideoOffsets) state.videoOffsets = res.sytktvVideoOffsets;
     state.settingsLoaded = true;
     state.lastSig = null; // force rebuild on next render
@@ -95,21 +100,23 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = [
-      "#sytktv-lyrics-overlay{position:absolute;left:0;width:100%;bottom:11%;text-align:center;pointer-events:none;z-index:70;font-family:Roboto,Arial,sans-serif}",
+      "#sytktv-lyrics-overlay{position:absolute;left:0;width:100%;bottom:16%;text-align:center;pointer-events:none;z-index:70;font-family:Roboto,Arial,sans-serif}",
       ".sytktv-lines{display:flex;flex-direction:column;align-items:center;gap:.14em}",
-      ".sytktv-lyric{display:inline-block;position:relative;z-index:0;max-width:100%;overflow-wrap:break-word;color:rgba(255,255,255,.72);line-height:1.35;text-shadow:0 2px 6px rgba(0,0,0,.95),0 0 14px rgba(0,0,0,.8);white-space:pre-line;background:rgba(0,0,0,.45);padding:.08em .45em;border-radius:.3em}",
+      ".sytktv-lyric{display:inline-block;position:relative;z-index:0;max-width:100%;overflow-wrap:break-word;color:rgba(255,255,255,.72);line-height:1.35;text-shadow:-.04em 0 0 rgba(0,0,0,.9),.04em 0 0 rgba(0,0,0,.9),0 -.04em 0 rgba(0,0,0,.9),0 .04em 0 rgba(0,0,0,.9),-.04em -.04em 0 rgba(0,0,0,.9),.04em -.04em 0 rgba(0,0,0,.9),-.04em .04em 0 rgba(0,0,0,.9),.04em .04em 0 rgba(0,0,0,.9),0 2px 6px rgba(0,0,0,.95),0 0 14px rgba(0,0,0,.8);white-space:pre-line;background:rgba(0,0,0,.45);padding:.08em .45em;border-radius:.3em}",
       ".sytktv-lyric.current{color:#fff;font-weight:600}",
-      ".sytktv-progress{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.16);border-radius:inherit;pointer-events:none;z-index:-1}",
+      ".sytktv-lyric-sung{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;padding:.08em .45em;overflow:hidden;color:#60a5fa;text-shadow:-.04em 0 0 rgba(29,78,216,.95),.04em 0 0 rgba(29,78,216,.95),0 -.04em 0 rgba(29,78,216,.95),0 .04em 0 rgba(29,78,216,.95),-.04em -.04em 0 rgba(29,78,216,.95),.04em -.04em 0 rgba(29,78,216,.95),-.04em .04em 0 rgba(29,78,216,.95),.04em .04em 0 rgba(29,78,216,.95),0 0 .18em rgba(59,130,246,.65);pointer-events:none}",
+      ".sytktv-lyric-sung rt{color:#93c5fd}",
       ".sytktv-lyric ruby{ruby-position:above}",
       ".sytktv-lyric rt{font-weight:400;color:rgba(255,255,255,.62);white-space:nowrap;line-height:1}",
       ".sytktv-lyric.current rt{color:rgba(255,255,255,.88)}",
-      ".sytktv-controls{position:absolute;bottom:-36px;left:50%;transform:translateX(-50%);display:flex;gap:4px;align-items:center;opacity:0;transition:opacity .15s;pointer-events:none;white-space:nowrap}",
+      ".sytktv-controls{position:absolute;bottom:-56px;left:50%;transform:translateX(-50%);display:flex;gap:8px;align-items:center;opacity:0;transition:opacity .15s;pointer-events:none;white-space:nowrap}",
       "#sytktv-lyrics-overlay:hover .sytktv-controls, #sytktv-lyrics-overlay.show-controls .sytktv-controls{opacity:1}",
-      ".sytktv-controls button{pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:3px 8px;font-size:12px;cursor:pointer}",
+      ".sytktv-controls button{pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:12px;padding:6px 16px;font-size:24px;cursor:pointer}",
       ".sytktv-controls button:hover{background:rgba(0,0,0,.85)}",
       ".sytktv-controls button.active{background:rgba(255,255,255,.85);color:#111}",
-      ".sytktv-offset-val{color:#fff;font-size:12px;text-shadow:0 1px 4px #000;min-width:52px}",
-      "#sytktv-lyrics-show{position:absolute;right:14px;bottom:11%;z-index:70;pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer;font-family:Roboto,Arial,sans-serif}",
+      ".sytktv-controls select{pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:12px;padding:6px 12px;font-size:24px;cursor:pointer;max-width:380px}",
+      ".sytktv-offset-val{color:#fff;font-size:24px;text-shadow:0 1px 4px #000;min-width:104px}",
+      "#sytktv-lyrics-show{position:absolute;right:14px;bottom:16%;z-index:70;pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:10px 22px;font-size:20px;cursor:pointer;font-family:Roboto,Arial,sans-serif}",
       "#sytktv-lyrics-show:hover{background:rgba(0,0,0,.85)}",
     ].join("\n");
     document.documentElement.appendChild(style);
@@ -140,10 +147,11 @@
       persistSettings();
     } else if (action === "offsetDown" || action === "offsetUp") {
       if (!state.videoId) return;
-      const delta = action === "offsetUp" ? 250 : -250;
-      const cur = state.videoOffsets[state.videoId] || 0;
-      state.videoOffsets[state.videoId] = Math.max(-10000, Math.min(10000, cur + delta));
-      persistVideoOffsets();
+      // Pointer hold-to-repeat handles mouse/touch (see onOffsetPointerDown);
+      // swallow the click that follows a hold. Keyboard clicks (no recent
+      // pointerdown) still apply a single step.
+      if (Date.now() - offsetHoldLastAt < 600) return;
+      applyOffsetStep(action === "offsetUp" ? 250 : -250);
     } else if (action === "autoscroll") {
       state.settings.autoScroll = state.settings.autoScroll === false ? true : false;
       persistSettings();
@@ -154,9 +162,40 @@
     state.lastSig = null;
   }
 
+  // Hold-to-repeat for the ±250ms offset buttons: pointerdown steps
+  // immediately, then repeats every 60ms until release. Offsets are
+  // unclamped (no ±10s limit).
+  let offsetHoldTimer = null;
+  let offsetHoldLastAt = 0;
+  function applyOffsetStep(delta) {
+    if (!state.videoId) return;
+    const cur = state.videoOffsets[state.videoId] || 0;
+    state.videoOffsets[state.videoId] = cur + delta;
+    persistVideoOffsets();
+  }
+  function onOffsetPointerDown(e) {
+    const btn = e.target && e.target.closest ? e.target.closest("button[data-action]") : null;
+    if (!btn) return;
+    const action = btn.getAttribute("data-action");
+    if (action !== "offsetDown" && action !== "offsetUp") return;
+    offsetHoldLastAt = Date.now();
+    const delta = action === "offsetUp" ? 250 : -250;
+    applyOffsetStep(delta);
+    clearInterval(offsetHoldTimer);
+    offsetHoldTimer = setInterval(() => applyOffsetStep(delta), 150);
+  }
+  function onOffsetPointerEnd() {
+    if (offsetHoldTimer) {
+      clearInterval(offsetHoldTimer);
+      offsetHoldTimer = null;
+    }
+    offsetHoldLastAt = Date.now(); // swallow the click that follows release
+  }
+
   const CONTROLS_HTML =
     '<div class="sytktv-controls">' +
     '<button data-action="hide" title="Hide lyrics (this video)">×</button>' +
+    '<select data-action-source title="Lyrics source for this video"><option value="">Auto</option></select>' +
     '<button data-action="mode" title="Lines shown">1 line</button>' +
     '<button data-action="sizeDown" title="Smaller">A−</button>' +
     '<button data-action="sizeUp" title="Larger">A+</button>' +
@@ -177,8 +216,11 @@
       box.id = OVERLAY_ID;
       box.innerHTML = CONTROLS_HTML + '<div class="sytktv-lines"></div>';
       box.addEventListener("click", onControlsClick);
+      box.addEventListener("pointerdown", onOffsetPointerDown);
+      box.addEventListener("change", onSourceChange);
       player.appendChild(box);
       state.lastSig = null; // fresh box must be repopulated
+      if (state.videoId) refreshSourceOptions(state.videoId);
     }
     let pill = document.getElementById(PILL_ID);
     if (!pill || pill.parentElement !== player) {
@@ -197,6 +239,48 @@
     return { box, pill };
   }
 
+  function onSourceChange(e) {
+    const sel = e.target && e.target.closest ? e.target.closest("[data-action-source]") : null;
+    if (!sel) return;
+    state.sourceOverride = sel.value || "";
+    console.info("[sytktv-lyrics] source override for this video:", state.sourceOverride || "(auto)");
+    loadForCurrentVideo(true);
+  }
+
+  // Populate the source dropdown for the current video: Auto, LRC synced,
+  // and one entry per available caption language.
+  async function refreshSourceOptions(id) {
+    const box = document.getElementById(OVERLAY_ID);
+    const sel = box && box.querySelector("[data-action-source]");
+    if (!sel) return;
+    let tracks = [];
+    try {
+      tracks = await globalThis.SYTKTVLyrics._internals.loadCaptionTracks(id);
+    } catch (e) {
+      tracks = [];
+    }
+    if (state.videoId !== id) return;
+    const langName = (code) => {
+      try {
+        return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code;
+      } catch (e) {
+        return code;
+      }
+    };
+    const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    let opts = '<option value="">Auto</option><option value="lrc">LRC synced</option>';
+    const seen = new Set();
+    for (const t of tracks || []) {
+      const code = t.languageCode;
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      const hasManual = tracks.some((x) => x.languageCode === code && x.kind !== "asr");
+      opts += `<option value="cc:${escAttr(code)}">CC \u00b7 ${escAttr(langName(code))}${hasManual ? "" : " (ASR)"}</option>`;
+    }
+    sel.innerHTML = opts;
+    sel.value = state.sourceOverride || "";
+  }
+
   function refreshControlLabels(box) {
     const modeBtn = box.querySelector('[data-action="mode"]');
     if (modeBtn) modeBtn.textContent = `${state.settings.mode} line${state.settings.mode > 1 ? "s" : ""}`;
@@ -204,6 +288,10 @@
     if (autoBtn) autoBtn.classList.toggle("active", state.settings.autoScroll !== false);
     const hlBtn = box.querySelector('[data-action="highlight"]');
     if (hlBtn) hlBtn.classList.toggle("active", state.settings.highlight !== false);
+    const srcSel = box.querySelector("[data-action-source]");
+    if (srcSel && srcSel.value !== (state.sourceOverride || "") && srcSel.innerHTML) {
+      srcSel.value = state.sourceOverride || "";
+    }
     const offVal = box.querySelector(".sytktv-offset-val");
     if (offVal) {
       const ms = effectiveOffsetMs();
@@ -295,56 +383,128 @@
       linesEl.innerHTML = windowLines
         .map((l) => {
           const px = Math.round((l.current ? 28 : 20) * scale);
-          const overlay = l.current && state.settings.highlight !== false && l.progress != null ? '<span class="sytktv-progress"></span>' : "";
           const body =
             l.words && l.words.length
               ? l.words.map((w) => `<span class="sytktv-word">${romaji ? romaji.annotate(w.text) : esc(w.text)}</span>`).join("")
               : romaji
                 ? romaji.annotate(l.text)
                 : esc(l.text);
-          return `<div class="sytktv-lyric${l.current ? " current" : ""}" style="font-size:${px}px">${overlay}${body}</div>`;
+          // Karaoke wipe: a duplicate blue layer clipped by a moving
+          // vertical edge (clip-path), so glyphs turn blue mid-character
+          // as the edge passes. Updated per tick below without rebuilds.
+          const sung =
+            l.current && state.settings.highlight !== false && l.progress != null
+              ? `<span class="sytktv-lyric-sung" aria-hidden="true">${body}</span>`
+              : "";
+          return `<div class="sytktv-lyric${l.current ? " current" : ""}" style="font-size:${px}px">${body}${sung}</div>`;
         })
         .join("");
     }
-    // Karaoke progress wipe: updated every tick without rebuilding DOM.
-    if (state.settings.highlight !== false) {
-      const cur = windowLines.find((l) => l.current);
-      if (cur && cur.progress != null) {
-        const ov = linesEl.querySelector(".sytktv-lyric.current .sytktv-progress");
-        if (ov) {
-          const pct = Math.round(Math.min(1, Math.max(0, cur.progress)) * 100) + "%";
-          if (ov.style.width !== pct) ov.style.width = pct;
+    applyProgressClip(windowLines.find((l) => l.current));
+  }
+
+  // Move the karaoke clip edge for the current entry (style write only,
+  // no DOM rebuild). Called from renderLines and the rAF fast loop.
+  function applyProgressClip(cur) {
+    if (state.settings.highlight === false || !cur || cur.progress == null) return;
+    const box = document.getElementById(OVERLAY_ID);
+    const sungEl = box && box.querySelector(".sytktv-lyric.current .sytktv-lyric-sung");
+    if (!sungEl) return;
+    const pct = Math.round(Math.min(1, Math.max(0, cur.progress)) * 100);
+    const clip = `inset(0 ${100 - pct}% 0 0)`;
+    if (sungEl.style.clipPath !== clip) sungEl.style.clipPath = clip;
+  }
+
+  // Fast progress loop: the 100ms tick is too coarse for a smooth wipe
+  // (10fps steps). rAF runs at display refresh while the tab is visible
+  // and pauses automatically when hidden — and only recomputes the
+  // pickLine window + clip style, no DOM rebuilds or metadata queries.
+  function progressLoop() {
+    try {
+      if (state.lyrics && state.lyrics.synced && state.settings.enabled && !state.hidden && state.settings.highlight !== false) {
+        const video = getVideoEl();
+        if (video) {
+          const effectivePos = Math.max(0, video.currentTime - effectiveOffsetMs() / 1000);
+          const wl = globalThis.SYTKTVLyrics._internals.pickLine(
+            state.lyrics,
+            effectivePos,
+            video.duration || null,
+            state.settings.mode,
+            state.settings.autoScroll
+          );
+          applyProgressClip(wl.find((l) => l.current));
         }
       }
+    } catch (e) { /* never let the loop die */ }
+    requestAnimationFrame(progressLoop);
+  }
+
+  // Wait until the DOM title stops changing (YouTube swaps it during SPA
+  // navigation, sometimes original-script first and localized form after).
+  async function waitForStableTitle(meta, maxMs = 2000) {
+    let prev = meta.title || "";
+    const t0 = Date.now();
+    while (Date.now() - t0 < maxMs) {
+      await new Promise((r) => setTimeout(r, 200));
+      const cur = getMetadata();
+      if (cur.title && cur.title === prev) return cur;
+      prev = cur.title || prev;
     }
+    return getMetadata();
   }
 
   async function loadForCurrentVideo(force) {
     const id = getVideoId();
     if (!id) return;
-    const meta = getMetadata();
+    let meta = getMetadata();
     if (id === state.videoId && !force) {
       // SPA race heal: the fetch for this video may have started before
       // YouTube swapped the title DOM, caching the previous video's
       // lyrics under this videoId. If the DOM title now differs from the
-      // title the fetch used, refetch with fresh metadata.
-      const stale = !state.loading && meta.title && state.metaTitle && meta.title !== state.metaTitle;
+      // title the fetch used, refetch with fresh metadata — at most once
+      // per video (titles can oscillate between original/localized forms,
+      // and repeated heal refetches restart the whole slow pipeline).
+      const stale = !state.metaHealed && !state.loading && meta.title && state.metaTitle && meta.title !== state.metaTitle;
       if (!stale) return;
+      state.metaHealed = true;
     }
     if (state.loading && state.videoId === id) return;
-    if (id !== state.videoId) state.hidden = false; // new video starts visible
+    const isNewVideo = id !== state.videoId;
+    if (isNewVideo) {
+      state.hidden = false; // new video starts visible
+      state.sourceOverride = ""; // per-video dropdown choice resets
+      state.metaHealed = false;
+      // Per-video offset resets on every new play (global offset setting
+      // is untouched — it's a deliberate persistent preference).
+      if (state.videoOffsets[id]) {
+        delete state.videoOffsets[id];
+        persistVideoOffsets();
+      }
+      ccRetry.attempts = 0;
+      ccRetry.nextAt = 0;
+    }
     state.videoId = id;
-    state.lyrics = null;
-    state.loadDone = false;
+    // Same-video refetch (heal/dropdown): keep current lyrics on screen
+    // until the new result lands instead of blanking for seconds.
+    if (isNewVideo) state.lyrics = null;
+    if (isNewVideo) state.loadDone = false;
     state.metaTitle = meta.title || null;
     state.lastSig = null;
     if (!state.settings.enabled) return;
+    if (isNewVideo) {
+      meta = await waitForStableTitle(meta);
+      state.metaTitle = meta.title || null;
+      if (state.videoId !== id) return; // navigated away while settling
+    }
     state.loading = true;
     let result = null;
+    const override = state.sourceOverride || "";
+    const pref = override === "lrc" ? "lrc" : override.startsWith("cc:") ? "cc" : state.settings.source;
     try {
-      result = await globalThis.SYTKTVLyrics.fetchLyrics(meta, state.settings.source, {
+      result = await globalThis.SYTKTVLyrics.fetchLyrics(meta, pref, {
         parseEndpoint: state.settings.parseEndpoint || "",
         geminiApiKey: state.settings.geminiApiKey || "",
+        ccLanguage: override.startsWith("cc:") ? override.slice(3) : "",
       });
     } catch (e) {
       result = null;
@@ -353,6 +513,7 @@
     if (state.videoId !== id) return; // navigated away mid-fetch
     state.lyrics = result;
     state.loadDone = true;
+    refreshSourceOptions(id);
   }
 
   // Report transport changes (seek / pause / ended / video change) to the
@@ -392,10 +553,41 @@
     }).catch(() => {});
   }
 
+  // CC retry: timedtext needs the player's PO token, which only appears
+  // after the player itself fetches captions (e.g. user toggles CC on,
+  // sometimes only well after load). If the initial fetch found no lyrics,
+  // re-check every ~2s (bounded) and retry the CC fetch once a token is
+  // available. Track list is cached per video, so retries are cheap.
+  const ccRetry = { attempts: 0, nextAt: 0, inflight: false };
+  function maybeRetryCC() {
+    if (!state.loadDone || state.lyrics || ccRetry.inflight) return;
+    if (state.settings.source === "off" || state.settings.source === "lrclib") return;
+    const now = Date.now();
+    if (now < ccRetry.nextAt || ccRetry.attempts >= 15) return;
+    ccRetry.nextAt = now + 2000;
+    ccRetry.attempts++;
+    const internals = globalThis.SYTKTVLyrics && globalThis.SYTKTVLyrics._internals;
+    if (!internals || !internals.harvestPot || !internals.harvestPot()) return;
+    const id = getVideoId();
+    if (!id || id !== state.videoId) return;
+    ccRetry.inflight = true;
+    const meta = getMetadata();
+    globalThis.SYTKTVLyrics.fetchLyrics(meta, "cc", {})
+      .then((cc) => {
+        if (cc && state.videoId === id) {
+          state.lyrics = cc;
+          state.lastSig = null;
+        }
+      })
+      .catch(() => {})
+      .finally(() => { ccRetry.inflight = false; });
+  }
+
   function tick() {
     loadForCurrentVideo(false);
     renderLines();
     reportPosition();
+    maybeRetryCC();
   }
 
   // The overlay is pointer-events:none (clicks pass through to the video),
@@ -418,6 +610,8 @@
     box.classList.toggle("show-controls", !!show);
   }
   document.addEventListener("mousemove", updateHoverControls, { passive: true });
+  document.addEventListener("pointerup", onOffsetPointerEnd);
+  document.addEventListener("pointercancel", onOffsetPointerEnd);
   document.documentElement.addEventListener("mouseleave", () => {
     const box = document.getElementById(OVERLAY_ID);
     if (box) box.classList.remove("show-controls");
@@ -425,6 +619,7 @@
 
   document.addEventListener("yt-navigate-finish", () => loadForCurrentVideo(true));
   setInterval(tick, 100);
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(progressLoop);
   loadSettings().then(() => loadForCurrentVideo(true));
 
   globalThis.SYTKTVContent = {

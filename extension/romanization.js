@@ -31,6 +31,75 @@
     return INITIAL[i] + MEDIAL[m] + FINAL[f];
   }
 
+  // Contextual Revised Romanization over a whole hangul run: port of the
+  // standard pronunciation rules (final neutralization, ㅎ handling,
+  // double/single final liaison) applied syllable-by-syllable in place,
+  // exactly like the reference algorithm. Returns one romaji string per
+  // syllable (liaison moves consonants across syllable boundaries, so
+  // tokens reflect the moved sounds).
+  const CODA7 = { 1: "k", 4: "n", 7: "t", 8: "l", 16: "m", 17: "p", 21: "ng" };
+  const FINAL_TO_INITIAL = { 1: 0, 2: 1, 4: 2, 7: 3, 8: 5, 16: 6, 17: 7, 19: 9, 20: 10, 21: 11, 22: 12, 23: 14, 24: 15, 25: 16, 26: 17, 27: 18 };
+  const DOUBLE_FINAL = {
+    3: [1, 19], 5: [4, 22], 6: [4, 27], 9: [8, 1], 10: [8, 16], 11: [8, 17],
+    12: [8, 19], 13: [8, 25], 14: [8, 26], 15: [8, 27], 18: [17, 19],
+    // NOTE: no entry for 20 (ㅆ) — it liaisons as a single final (onset ㅆ),
+    // matching the reference implementation's behavior.
+  };
+  function hangulRunRomaji(run) {
+    const syl = [...run].map((ch) => {
+      const cp = ch.codePointAt(0) - 0xac00;
+      return { i: Math.floor(cp / 588), m: Math.floor((cp % 588) / 28), f: cp % 28 };
+    });
+    for (let idx = 0; idx < syl.length; idx++) {
+      const s = syl[idx];
+      const nxt = syl[idx + 1] || null;
+      const beforeC = s.f !== 0 && nxt && nxt.i !== 11;
+      const beforeV = s.f !== 0 && nxt && nxt.i === 11;
+      const isLast = s.f !== 0 && !nxt;
+      // 1) Final neutralization before a consonant or word-finally.
+      if (isLast || beforeC) {
+        if ([2, 24, 3, 9].includes(s.f)) s.f = 1;
+        else if ([19, 20, 22, 23, 25].includes(s.f)) s.f = 7;
+        else if ([26, 18, 14].includes(s.f)) s.f = 17;
+        else if (s.f === 5) s.f = 4;
+        else if ([11, 12, 13].includes(s.f)) s.f = 8;
+        else if (s.f === 10) s.f = 16;
+      }
+      // 2) ㅎ finals (27=ㅎ, 6=ㄶ, 15=ㅀ).
+      if ([27, 6, 15].includes(s.f)) {
+        const without = { 6: 4, 15: 8, 27: 0 };
+        if (nxt) {
+          if ([0, 3, 12, 9].includes(nxt.i)) {
+            s.f = without[s.f];
+            nxt.i = { 0: 15, 3: 16, 12: 14, 9: 10 }[nxt.i];
+          } else if (nxt.i === 2) {
+            s.f = s.f === 27 ? 4 : without[s.f];
+          } else if (nxt.i === 11) {
+            s.f = without[s.f];
+          } else if (nxt.i === 5) {
+            if (s.f === 15) s.f = 8;
+          } else if (s.f === 27) {
+            s.f = 0;
+          }
+        } else {
+          s.f = without[s.f];
+        }
+      }
+      // 3) Double-final liaison: second half moves to next onset.
+      if (DOUBLE_FINAL[s.f] && nxt && nxt.i === 11) {
+        const [first, second] = DOUBLE_FINAL[s.f];
+        s.f = first;
+        nxt.i = FINAL_TO_INITIAL[second];
+      }
+      // 4) Single-final liaison: final moves to next onset (except ㅇ).
+      if (nxt && beforeV && nxt.i === 11 && s.f !== 21 && s.f !== 0) {
+        nxt.i = FINAL_TO_INITIAL[s.f];
+        s.f = 0;
+      }
+    }
+    return syl.map((s) => INITIAL[s.i] + MEDIAL[s.m] + (CODA7[s.f] !== undefined ? CODA7[s.f] : FINAL[s.f] || ""));
+  }
+
   // --- Kana (Hepburn; katakana folded to hiragana by codepoint - 0x60) ---
   const KANA = {
     "あ": "a", "い": "i", "う": "u", "え": "e", "お": "o",
@@ -184,11 +253,55 @@
     const hasKana = chars.some(isKana);
     let html = "";
     let lastVowel = "";
+    // Buffered per-word grouping: consecutive unmatched CJK units flush
+    // as ONE ruby group (word), so romanization aligns to lyric words
+    // (which are space-separated in most lyric text) instead of per char.
+    let bufBase = "";
+    let bufRom = "";
+    let bufWidth = 0;
+    let bufHasNull = false;
+    function noteVowel(rom) {
+      const v = rom && rom.match(/[aeiouāīūēō]/g);
+      if (v) lastVowel = v[v.length - 1];
+    }
+    function flushBuffer() {
+      if (!bufBase) return;
+      if (bufHasNull) {
+        html += escapeHtml(bufBase);
+      } else {
+        html += rtHtml(bufBase, bufRom, bufWidth);
+      }
+      bufBase = "";
+      bufRom = "";
+      bufWidth = 0;
+      bufHasNull = false;
+    }
+    function pushUnit(base, rom) {
+      bufBase += base;
+      bufWidth += [...base].length;
+      if (rom) {
+        bufRom += rom;
+        noteVowel(rom);
+      } else {
+        bufHasNull = true;
+      }
+    }
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
-      // Japanese compound words: longest-match against WORD_READINGS,
-      // rendered as one ruby group over the whole word.
+      // Hangul runs: one ruby group per run (word), contextual RR inside.
+      if (isHangul(ch)) {
+        flushBuffer();
+        let j = i;
+        while (j < chars.length && isHangul(chars[j])) j++;
+        const run = chars.slice(i, j).join("");
+        const roms = hangulRunRomaji(run);
+        html += rtHtml(run, roms.join(""), roms.length);
+        i = j - 1;
+        continue;
+      }
       if (hasKana && isHan(ch)) {
+        // Japanese compound words: longest-match against WORD_READINGS,
+        // rendered as one ruby group over the whole word.
         let wordRom = null;
         let wordLen = 0;
         const maxLen = Math.min(MAX_WORD_LEN, chars.length - i);
@@ -201,48 +314,59 @@
           }
         }
         if (wordRom) {
+          flushBuffer();
           html += rtHtml(chars.slice(i, i + wordLen).join(""), wordRom, wordLen);
-          const vowels = wordRom.match(/[aeiouāīūēō]/g);
-          if (vowels) lastVowel = vowels[vowels.length - 1];
+          noteVowel(wordRom);
           i += wordLen - 1;
           continue;
         }
+        pushUnit(ch, KANJI_OVERRIDES[ch] || KANJI[ch] || null);
+        continue;
       }
-      let rom = null;
-      let consumed = 1;
-      if (isHangul(ch)) {
-        rom = romanizeHangul(ch);
-      } else if (ch === "ー") {
-        rom = lastVowel ? MACRON[lastVowel] || null : null;
-      } else if (ch === "っ" || ch === "ッ") {
-        // sokuon: double the following consonant (shown over the っ itself)
-        const nxt = kanaAt(chars, i + 1);
-        rom = nxt && nxt.romaji && !/^[aeiou]/.test(nxt.romaji) ? nxt.romaji[0] : null;
-      } else if (isKana(ch)) {
-        const u = kanaAt(chars, i);
-        if (u) {
-          rom = u.romaji;
-          consumed = u.consumed;
+      if (!hasKana && isHan(ch)) {
+        // Chinese: group consecutive han chars into one ruby (word).
+        let j = i;
+        while (j < chars.length && isHan(chars[j])) j++;
+        const run = chars.slice(i, j);
+        const roms = run.map((c) => HAN[c] || null);
+        if (roms.every(Boolean)) {
+          flushBuffer();
+          html += rtHtml(run.join(""), roms.join(" "), run.length);
+        } else {
+          for (let k = 0; k < run.length; k++) pushUnit(run[k], roms[k]);
         }
-      } else if (isHan(ch)) {
-        rom = hasKana ? KANJI_OVERRIDES[ch] || KANJI[ch] || null : HAN[ch] || null;
+        i = j - 1;
+        continue;
       }
-      const base = chars.slice(i, i + consumed).join("");
-      if (rom) {
-        html += rtHtml(base, rom);
-        const vowels = rom.match(/[aeiouāīūēō]/g);
-        if (vowels) lastVowel = vowels[vowels.length - 1];
-      } else {
-        html += escapeHtml(base);
+      if (hasKana && isKana(ch)) {
+        if (ch === "ー") {
+          pushUnit(ch, lastVowel ? MACRON[lastVowel] || null : null);
+        } else if (ch === "っ" || ch === "ッ") {
+          const nxt = kanaAt(chars, i + 1);
+          pushUnit(ch, nxt && nxt.romaji && !/^[aeiou]/.test(nxt.romaji) ? nxt.romaji[0] : null);
+        } else {
+          const u = kanaAt(chars, i);
+          if (u) {
+            pushUnit(chars.slice(i, i + u.consumed).join(""), u.romaji);
+            i += u.consumed - 1;
+          } else {
+            flushBuffer();
+            html += escapeHtml(ch);
+          }
+        }
+        continue;
       }
-      i += consumed - 1;
+      // Latin / punctuation / whitespace: break the current group.
+      flushBuffer();
+      html += escapeHtml(ch);
     }
+    flushBuffer();
     return html;
   }
 
   global.SYTKTVRomaji = {
     annotate,
     romanizeHangul,
-    _internals: { kanaAt, kanaRomaji, isHangul, isKana, isHan, rtHtml, WORD_READINGS, KANJI_OVERRIDES },
+    _internals: { kanaAt, kanaRomaji, isHangul, isKana, isHan, rtHtml, WORD_READINGS, KANJI_OVERRIDES, hangulRunRomaji },
   };
 })(globalThis);
