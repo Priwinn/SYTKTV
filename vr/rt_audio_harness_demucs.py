@@ -191,10 +191,10 @@ class DemucsVocalsInstSeparator(StemSeparator):
 
 
 class StemMixController:
-    def __init__(self, vocal_mix: float = 0.5, mode: str = "add-vocals") -> None:
+    def __init__(self, vocal_mix: float = 0.2, mode: str = "add-vocals") -> None:
         self._lock = threading.Lock()
         self.mode = mode
-        self._vocal_mix = 0.5
+        self._vocal_mix = 0.2
         self.set_vocal_mix(vocal_mix)
 
     def set_vocal_mix(self, value: float) -> None:
@@ -301,7 +301,7 @@ class LiveLoopbackHarness:
         self.stop_event = threading.Event()
         self.separator = separator
         self.separator_enabled = self.separator is not None
-        self.mix_controller = mix_controller or StemMixController(vocal_mix=0.5)
+        self.mix_controller = mix_controller or StemMixController(vocal_mix=0.2)
         self.processor_thread: Optional[threading.Thread] = None
         self.processor_bypass_active = False
         self.bypass_enabled = bypass_enabled

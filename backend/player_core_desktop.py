@@ -22,6 +22,16 @@ class RandomPlayer(BrowserHybridPlayer):
 		self._spotify_auth_failed: bool = False
 		self._spotify_device_id: str = os.getenv("SPOTIFY_DEVICE_ID", "").strip()
 		self._spotify_auth_lock = threading.Lock()
+		# Position poller state (Spotify API-driven advancement/seek resync
+		# replacing the old wall-clock autoplay timer for Spotify tracks)
+		self._spotify_poll_stop = threading.Event()
+		self._spotify_expected_uri: str | None = None
+		self._spotify_advanced_uri: str | None = None
+		self._spotify_last_progress_ms: int | None = None
+		self._spotify_last_poll_mono: float | None = None
+		self._spotify_last_playing: bool | None = None
+		self._spotify_poll_thread = threading.Thread(target=self._spotify_poll_loop, daemon=True, name="spotify-poller")
+		self._spotify_poll_thread.start()
 
 	def _clear_autoplay_bookkeeping(self):
 		"""Cancel and clear autoplay timer and pause bookkeeping."""
@@ -88,7 +98,11 @@ class RandomPlayer(BrowserHybridPlayer):
 			scope=self._spotify_scope(),
 			open_browser=True,
 			cache_path=self._spotify_auth_cache_path(),
-			show_dialog=False,
+			# show_dialog must be True for new auth: silent re-auth (dialog
+			# suppressed, prior approval) returns a token WITHOUT a refresh
+			# token, which then fails with "refresh_token must be supplied"
+			# once the access token expires (~1h).
+			show_dialog=True,
 		)
 
 	def reset_spotify_auth(self):
@@ -180,6 +194,110 @@ class RandomPlayer(BrowserHybridPlayer):
 		except Exception as exc:
 			self._mark_spotify_auth_failed(exc)
 		return device_id
+
+	# --- Spotify position polling (API-driven advancement) ---
+	# Replaces the wall-clock autoplay timer for Spotify tracks: polls
+	# current_playback() sparsely (5s, tightening to 1s near track end),
+	# resyncs the sync clock on seek/pause changes reported by the API,
+	# and advances the queue when progress reaches the end. Rate-limit
+	# aware: 429 -> honor Retry-After (spotipy already retries twice;
+	# we then back off without tripping the auth-failed latch).
+
+	def _spotify_poll_loop(self):
+		fail_streak = 0
+		while not self._spotify_poll_stop.is_set():
+			if not self._spotify_playing or self.current_platform != "spotify":
+				self._spotify_poll_stop.wait(0.5)
+				continue
+			sp = self._get_spotify_api()
+			if sp is None:
+				# Auth failed (latched until reset_spotify_auth) or transient:
+				# wait and retry without spinning.
+				self._spotify_poll_stop.wait(5.0)
+				continue
+			try:
+				pb = sp.current_playback(additional_types="track")
+			except SpotifyException as exc:
+				if getattr(exc, "http_status", None) == 429:
+					wait = 5.0
+					try:
+						headers = getattr(exc, "headers", None) or {}
+						wait = min(60.0, max(5.0, float(headers.get("Retry-After", 5)) * 1.3))
+					except Exception:
+						pass
+					print(f"[spotify-poll] rate limited (429), backing off {wait:.0f}s")
+					self._spotify_poll_stop.wait(wait)
+					continue
+				fail_streak += 1
+				if fail_streak == 1:
+					print(f"[spotify-poll] current_playback failed: {exc}")
+				self._spotify_poll_stop.wait(5.0)
+				continue
+			except Exception as exc:
+				fail_streak += 1
+				if fail_streak == 1:
+					print(f"[spotify-poll] current_playback failed: {exc}")
+				self._spotify_poll_stop.wait(5.0)
+				continue
+			fail_streak = 0
+			interval = 5.0
+			if pb and pb.get("item"):
+				interval = self._handle_spotify_playback(pb)
+			self._spotify_poll_stop.wait(interval)
+
+	def _resync_spotify_clock(self, pos_s: float, playing: bool):
+		self._sync_anchor = time.monotonic()
+		self._sync_base = float(pos_s)
+		self._sync_running = bool(playing)
+
+	def _handle_spotify_playback(self, pb: dict) -> float:
+		"""Process one current_playback payload. Returns next poll interval."""
+		item = pb.get("item") or {}
+		uri = item.get("uri")
+		dur_ms = int(item.get("duration_ms") or 0)
+		prog_ms = int(pb.get("progress_ms") or 0)
+		playing = bool(pb.get("is_playing"))
+		now = time.monotonic()
+
+		if uri != self._spotify_expected_uri:
+			# Item changed (our own API skip or user skip in the app):
+			# adopt it as expected and resync — end-detection continues
+			# against the new item's duration.
+			self._spotify_expected_uri = uri
+			self._spotify_advanced_uri = None
+			self._spotify_last_progress_ms = prog_ms
+			self._spotify_last_poll_mono = now
+			self._spotify_last_playing = playing
+			self._resync_spotify_clock(prog_ms / 1000.0, playing)
+			print(f"[spotify-poll] adopted item {uri} at {prog_ms / 1000:.1f}s")
+			return 5.0
+
+		# Seek / pause-state detection vs. expected progress.
+		if self._spotify_last_poll_mono is not None and self._spotify_last_progress_ms is not None:
+			expected = self._spotify_last_progress_ms
+			if self._spotify_last_playing:
+				expected += (now - self._spotify_last_poll_mono) * 1000.0
+			seeked = abs(prog_ms - expected) > 2000
+			pause_changed = playing != self._spotify_last_playing
+			if seeked or pause_changed:
+				self._resync_spotify_clock(prog_ms / 1000.0, playing)
+				print(f"[spotify-poll] resync to {prog_ms / 1000:.1f}s (playing={playing}, seeked={seeked})")
+		self._spotify_last_progress_ms = prog_ms
+		self._spotify_last_poll_mono = now
+		self._spotify_last_playing = playing
+
+		# End detection: within 1.5s of the track end, advance once.
+		if dur_ms and prog_ms >= dur_ms - 1500 and self._spotify_advanced_uri != uri:
+			self._spotify_advanced_uri = uri
+			print(f"[spotify-poll] track ended at {prog_ms / 1000:.1f}s/{dur_ms / 1000:.1f}s — advancing")
+			self._on_track_end()
+			return 5.0
+
+		# Tighten polling near the end so advancement is prompt; stay
+		# sparse (5s = 12 req/min) elsewhere to respect API rate limits.
+		if dur_ms and (dur_ms - prog_ms) < 12000:
+			return 1.0
+		return 5.0
 
 	def _spotify_start_track(self, track: Track) -> bool:
 		"""Play a specific track via Spotify Web API."""
@@ -333,11 +451,14 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._current_track_title = None
 			return
 
-		if track.duration:
-			timer_dur = track.duration - 4 if track.duration > 4 else track.duration
-			if timer_dur < 1:
-				timer_dur = max(0.5, track.duration * 0.9)
-			self._start_autoplay_timer(timer_dur)
+		# Advancement is API-poll driven (see _spotify_poll_loop): the
+		# poller watches progress/is_playing, detects end/seek/pause, and
+		# advances. No wall-clock timer for Spotify tracks.
+		self._spotify_expected_uri = self._spotify_uri_for_track(track)
+		self._spotify_advanced_uri = None
+		self._spotify_last_progress_ms = None
+		self._spotify_last_poll_mono = None
+		self._spotify_last_playing = None
 
 		self.played_tracks.append(track)
 		key = self._track_key(track)
@@ -371,21 +492,8 @@ class RandomPlayer(BrowserHybridPlayer):
 	def pause_playback(self) -> bool:
 		"""Pause/unpause playback with Spotify API for Spotify tracks."""
 		if self._spotify_playing or (self.current_platform == "spotify"):
-			if self._autoplay_timer and not self._autoplay_paused:
-				if self._autoplay_start_time and self._autoplay_duration:
-					elapsed = time.time() - self._autoplay_start_time
-					remaining = self._autoplay_duration - elapsed
-				else:
-					remaining = None
-				self._autoplay_timer.cancel()
-				self._autoplay_timer = None
-				self._autoplay_remaining = None if remaining is None else max(0.1, float(remaining))
-				self._autoplay_paused = True
-			elif self._autoplay_paused and (self._autoplay_remaining is not None):
-				self._start_autoplay_timer(self._autoplay_remaining)
-				self._autoplay_remaining = None
-				self._autoplay_paused = False
-
+			# No timer bookkeeping: API position polling is the source of
+			# truth for pause/seek state (see _spotify_poll_loop).
 			toggled = self._spotify_toggle_playback()
 			if not toggled:
 				print("   [DEBUG] Spotify API pause/play failed. No fallback is enabled.")
@@ -396,16 +504,8 @@ class RandomPlayer(BrowserHybridPlayer):
 		return super().pause_playback()
 
 	def next_spotify_track(self) -> bool:
-		"""Skip to next Spotify track and re-arm timer if needed."""
-		ok = self._spotify_next_track()
-		if ok and self.played_tracks:
-			last = self.played_tracks[-1]
-			if last.platform == "spotify" and last.duration:
-				timer_dur = last.duration - 4 if last.duration > 4 else last.duration
-				if timer_dur < 1:
-					timer_dur = max(0.5, last.duration * 0.9)
-				self._start_autoplay_timer(timer_dur)
-		return ok
+		"""Skip to next Spotify track via API (poller adopts the new item)."""
+		return self._spotify_next_track()
 
 	def previous_spotify_track(self) -> bool:
 		"""Go to previous Spotify track via API."""

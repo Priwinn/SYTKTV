@@ -171,24 +171,18 @@ class Menu:
 		except Exception:
 			pass
 
-	def _update_lyrics(self):
-		"""Refresh the synced-lyrics labels (called on the 1s GUI tick)."""
-		cur = getattr(self, "_lyric_lbl", None)
-		nxt = getattr(self, "_lyric_next_lbl", None)
-		if cur is None:
+	def _sync_vr_mix_slider(self):
+		"""Reflect programmatic mix changes (VR ON restores saved mix,
+		VR OFF sets passthrough 1.0) on the embedded Voice Mix slider.
+		Called on the Tk thread from the 1s refresh loop."""
+		scale = getattr(self, "_vr_mix_scale", None)
+		if scale is None or getattr(self, "_vr_mix_dragging", False):
 			return
 		try:
-			state = self.player.get_current_lyric()
-		except Exception:
-			return
-		texts = state if state else ("", "")
-		if texts == getattr(self, "_last_lyric_texts", None):
-			return
-		self._last_lyric_texts = texts
-		try:
-			cur.config(text=texts[0])
-			if nxt is not None:
-				nxt.config(text=texts[1])
+			target = int(round(self.player.get_demucs_mix_controller().get_vocal_mix() * 100.0))
+			current = int(round(float(scale.get())))
+			if abs(target - current) > 1:
+				scale.set(target)
 		except Exception:
 			pass
 
@@ -260,37 +254,6 @@ class Menu:
 			top_txt.pack(fill="x", padx=8, pady=(8, 4))
 			self._top_lbl = top_txt
 
-			# Lyrics source selector (cycles Auto -> Musixmatch -> LRCLIB -> Off)
-			lyrics_sources = ["auto", "musixmatch", "lrclib", "off"]
-			lyrics_source_labels = {"auto": "Auto", "musixmatch": "Musixmatch", "lrclib": "LRCLIB", "off": "Off"}
-
-			def _cycle_lyrics_source():
-				try:
-					cur = getattr(self.player, "_lyrics_source", "auto")
-					nxt_src = lyrics_sources[(lyrics_sources.index(cur) + 1) % len(lyrics_sources)] if cur in lyrics_sources else "auto"
-					self.player.set_lyrics_source(nxt_src)
-					btn = getattr(self, "_lyrics_source_btn", None)
-					if btn is not None:
-						btn.config(text=f"Lyrics: {lyrics_source_labels[nxt_src]}")
-					self._last_lyric_texts = None
-					self._update_lyrics()
-					print(f"Lyrics source: {lyrics_source_labels[nxt_src]}")
-				except Exception as e:
-					_report("Cycle lyrics source failed", e)
-
-			src_frame = tk.Frame(self.root)
-			src_frame.pack(fill="x", padx=8, pady=(2, 0))
-			self._lyrics_source_btn = tk.Button(src_frame, text=f"Lyrics: {lyrics_source_labels.get(getattr(self.player, '_lyrics_source', 'auto'), 'Auto')}", command=_cycle_lyrics_source)
-			self._lyrics_source_btn.pack(side="right")
-
-			# Synced lyrics: current line (large) + next line (small)
-			lyric_font = tkfont.Font(size=36, weight="bold")
-			self._lyric_lbl = tk.Label(self.root, text="", font=lyric_font, wraplength=1040, justify="center")
-			self._lyric_lbl.pack(fill="x", padx=8, pady=(2, 0))
-			lyric_next_font = tkfont.Font(size=20)
-			self._lyric_next_lbl = tk.Label(self.root, text="", font=lyric_next_font, wraplength=1040, justify="center", fg="#888888")
-			self._lyric_next_lbl.pack(fill="x", padx=8, pady=(0, 4))
-
 			# Controls
 			btn_font = tkfont.Font(size=18, weight="bold")
 			btn_frame = tk.Frame(self.root)
@@ -325,12 +288,12 @@ class Menu:
 				except Exception as e:
 					_report("Pause playback failed", e)
 
-			def _reset_vr():
+			def _reset_counts():
 				try:
-					self.player.reset_demucs_vr()
-					print("Demucs VR reset triggered from NextUp window")
+					cleared = self.player.reset_play_counts()
+					print(f"Play counts reset from NextUp window ({cleared} entries cleared)")
 				except Exception as e:
-					_report("VR reset failed", e)
+					_report("Play count reset failed", e)
 
 			def _refresh_tab():
 				try:
@@ -394,13 +357,6 @@ class Menu:
 				except Exception as e:
 					_report("Toggle QR display failed", e)
 
-			def _open_voice_mix_slider():
-				try:
-					opened = self.player.open_demucs_mix_slider()
-					print(f"Voice mix slider opened: {opened}")
-				except Exception as e:
-					_report("Open voice mix slider failed", e)
-
 			def _quit_app():
 				try:
 					self.player.stop_current(wait_after=False)
@@ -428,10 +384,9 @@ class Menu:
 			b_next = tk.Button(btn_frame, text="Next", command=_next_track, font=btn_font, padx=16, pady=8)
 			b_pause = tk.Button(btn_frame, text="Pause", command=_pause_playback, font=btn_font, padx=12, pady=6)
 			b_refresh = tk.Button(btn_frame, text="Reset Tab", command=_refresh_tab, font=btn_font, padx=12, pady=6)
-			b_reset = tk.Button(btn_frame2, text="Reset VR", command=_reset_vr, font=btn_font, padx=16, pady=8)
+			b_reset = tk.Button(btn_frame2, text="Reset Counts", command=_reset_counts, font=btn_font, padx=16, pady=8)
 			b_vron = tk.Button(btn_frame2, text="VR ON", command=_vr_on, font=btn_font, padx=16, pady=8)
 			b_vroff = tk.Button(btn_frame2, text="VR OFF", command=_vroff, font=btn_font, padx=16, pady=8)
-			b_voice_mix = tk.Button(btn_frame2, text="Voice Mix", command=_open_voice_mix_slider, font=btn_font, padx=12, pady=6)
 			b_adder = tk.Button(btn_frame, text="Adder", command=_toggle_adder, font=btn_font, padx=12, pady=6)
 			b_qr = tk.Button(btn_frame, text="QR", command=_toggle_qr_display, font=btn_font, padx=10, pady=4)
 			b_quit = tk.Button(btn_frame, text="Quit", command=_quit_app, font=btn_font, padx=12, pady=6)
@@ -474,7 +429,39 @@ class Menu:
 			b_reset.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_vron.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_vroff.pack(in_=btn_frame2, side="left", padx=8, pady=4)
-			b_voice_mix.pack(in_=btn_frame2, side="left", padx=8, pady=4)
+
+			# Embedded Voice Mix slider (same shared StemMixController the
+			# standalone MixSliderUI popup drives; 0 = instrumental only,
+			# 100 = instrumental + full vocals).
+			self._vr_mix_dragging = False
+			vr_mix_lbl = tk.Label(btn_frame2, text="Voice Mix", font=btn_font)
+			vr_mix_lbl.pack(in_=btn_frame2, side="left", padx=(12, 2), pady=4)
+			self._vr_mix_value_lbl = tk.Label(btn_frame2, text="", font=btn_font, width=4, anchor="w")
+			try:
+				_mix_controller = self.player.get_demucs_mix_controller()
+
+				def _on_vr_mix_change(value):
+					try:
+						v = float(value)
+						_mix_controller.set_vocal_mix(v / 100.0)
+						self._vr_mix_value_lbl.config(text=f"{int(round(v))}%")
+					except Exception as e:
+						_report("Voice mix change failed", e)
+
+				self._vr_mix_scale = tk.Scale(
+					btn_frame2, from_=0, to=100, orient=tk.HORIZONTAL,
+					length=200, showvalue=False, command=_on_vr_mix_change,
+				)
+				self._vr_mix_scale.set(int(round(_mix_controller.get_vocal_mix() * 100.0)))
+				self._vr_mix_scale.bind("<ButtonPress-1>", lambda e: setattr(self, "_vr_mix_dragging", True))
+				self._vr_mix_scale.bind("<ButtonRelease-1>", lambda e: setattr(self, "_vr_mix_dragging", False))
+				self._vr_mix_scale.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+				self._vr_mix_value_lbl.pack(in_=btn_frame2, side="left", padx=2, pady=4)
+				self._vr_mix_value_lbl.config(text=f"{int(round(_mix_controller.get_vocal_mix() * 100.0))}%")
+			except Exception as e:
+				_report("Embedded voice mix slider failed", e)
+				self._vr_mix_scale = None
+
 			vr_out_combo.pack(in_=btn_frame2, side="left", padx=8, pady=4)
 			b_adder.pack(side="right", padx=8, pady=4)
 			b_qr.pack(side="right", padx=8, pady=4)
@@ -581,21 +568,11 @@ class Menu:
 						return
 					with self.player._playlist_lock:
 						q = list(self.player._queue)
+					self._sync_vr_mix_slider()
 					self.schedule_update(q)
 					self.root.after(1000, refresh_loop)
 				except Exception as e:
 					_report("Refresh loop failed", e)
-
-			def lyrics_loop():
-				# Finer tick than the queue refresh so lyric changes land
-				# within ~250ms of their scheduled time.
-				try:
-					if not self._running.is_set():
-						return
-					self._update_lyrics()
-					self.root.after(250, lyrics_loop)
-				except Exception as e:
-					_report("Lyrics loop failed", e)
 
 			with self.player._playlist_lock:
 				q = list(self.player._queue)
@@ -603,7 +580,6 @@ class Menu:
 
 			self.root.protocol("WM_DELETE_WINDOW", self.stop)
 			self.root.after(1000, refresh_loop)
-			self.root.after(250, lyrics_loop)
 			self.root.mainloop()
 		except Exception as e:
 			print(f"[Menu] UI thread crashed: {e}")

@@ -4,6 +4,7 @@ import bisect
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -69,6 +70,11 @@ class RandomPlayer:
 		self._sync_anchor = None
 		self._sync_base = 0.0
 		self._sync_running = False
+		# Extension position bridge (seek/pause/ended reports resync the
+		# autoplay timer + sync clock when the user manipulates the
+		# YouTube UI directly instead of the SYTKTV UI)
+		self._bridge_lock = threading.Lock()
+		self._position_bridge_server = None
 		try:
 			self._lyrics_offset = float(os.getenv("SYTKTV_LYRICS_OFFSET", "0") or 0)
 		except ValueError:
@@ -113,6 +119,14 @@ class RandomPlayer:
 		self._vr_devices_cache: Optional[tuple[float, list]] = None
 		# Load persisted play counts from disk if present
 		self._load_play_counts()
+		# Start the extension position bridge (loopback HTTP, best-effort:
+		# if the port is taken the extension simply keeps working standalone)
+		try:
+			from backend.services.position_bridge import start_position_bridge
+
+			self._position_bridge_server, _bridge_thread = start_position_bridge(self)
+		except Exception as e:
+			print(f"[bridge] failed to start: {e}")
 
 	def _project_root(self) -> str:
 		return os.path.dirname(os.path.dirname(__file__))
@@ -136,6 +150,15 @@ class RandomPlayer:
 			except (TypeError, ValueError):
 				self.play_counts[str(k)] = 0
 
+	def reset_play_counts(self) -> int:
+		"""Clear all play counts in memory and on disk. Returns how many
+		track entries were cleared."""
+		cleared = len(self.play_counts)
+		self.play_counts.clear()
+		self._save_play_counts()
+		print(f"[play-counts] reset ({cleared} entries cleared)")
+		return cleared
+
 	def _save_play_counts(self):
 		"""Atomically save play_counts to JSON on disk."""
 		path = self._play_counts_path()
@@ -151,7 +174,7 @@ class RandomPlayer:
 
 		from vr.rt_audio_harness_demucs import StemMixController
 
-		self._demucs_mix_controller = StemMixController(vocal_mix=0.5, mode="add-vocals")
+		self._demucs_mix_controller = StemMixController(vocal_mix=0.2, mode="add-vocals")
 		return self._demucs_mix_controller
 
 	def open_demucs_mix_slider(self) -> bool:
@@ -864,6 +887,57 @@ class RandomPlayer:
 			pos -= getattr(self, "_vr_delay_sec", 0.0)  # heard audio lags song timeline
 		return pos + getattr(self, "_lyrics_offset", 0.0)
 
+	def handle_external_position(self, video_id: str, current_time: float, duration, paused: bool, ended: bool) -> bool:
+		"""Handle a transport report from the browser extension (user seeked,
+		paused/resumed, or the YouTube video ended outside the SYTKTV UI).
+
+		Resyncs the sync clock and re-arms the autoplay timer from the
+		*actual* video position instead of the wall-clock estimate made at
+		track start. Only applies to the currently playing YouTube track;
+		reports for any other video are ignored. Returns True if handled.
+		"""
+		if not video_id:
+			return False
+		with self._bridge_lock:
+			track = self.played_tracks[-1] if self.played_tracks else None
+			if track is None or getattr(track, "platform", None) != "youtube":
+				return False
+			m = re.search(r"[?&]v=([\w-]{6,})", track.url or "")
+			if not m or m.group(1) != video_id:
+				return False
+			if ended:
+				print(f"[bridge] video ended reported at {current_time:.1f}s — advancing")
+				self._on_track_end()
+				return True
+			self._resync_to_position(float(current_time or 0.0), bool(paused), track)
+			return True
+
+	def _resync_to_position(self, pos: float, paused: bool, track):
+		"""Reset sync clock + autoplay watchdog from a known media position.
+
+		YouTube advancement is driven by the extension's 'ended' report;
+		the timer re-armed here is only a watchdog (expected remaining
+		time + 30s grace) in case the extension never reports.
+		"""
+		dur = float(getattr(track, "duration", 0) or 0)
+		remaining = max(5.0, (dur - pos) + 30.0)
+		if paused:
+			self._sync_anchor = time.monotonic()
+			self._sync_base = float(pos)
+			self._sync_running = False
+			if self._autoplay_timer:
+				self._autoplay_timer.cancel()
+				self._autoplay_timer = None
+			self._autoplay_start_time = None
+			self._autoplay_duration = None
+			self._autoplay_remaining = remaining
+			self._autoplay_paused = True
+			print(f"[bridge] paused at {pos:.1f}s — watchdog held ({remaining:.1f}s left)")
+		else:
+			self._sync_clock_start(float(pos))
+			self._start_autoplay_timer(remaining)
+			print(f"[bridge] resynced to {pos:.1f}s — watchdog in {remaining:.1f}s (ended-driven)")
+
 	def set_lyrics_source(self, source: str):
 		"""Select lyrics provider: auto|musixmatch|lrclib|off. Clears cache."""
 		source = (source or "auto").strip().lower()
@@ -1034,7 +1108,8 @@ class RandomPlayer:
 				if timer_dur < 1:
 					timer_dur = max(0.5, dur * 0.9)
 			else:
-				timer_dur = dur
+				# YouTube: extension-driven advancement; watchdog only (+30s)
+				timer_dur = dur + 30
 			# start a fresh autoplay timer
 			self._start_autoplay_timer(timer_dur)
 
@@ -1291,9 +1366,11 @@ class RandomPlayer:
 				time.sleep(5)
 				pyautogui.press("f")
 				print("   → Fullscreen activated")
-				# start autoplay timer if duration known
+				# Advancement is extension-driven (video 'ended' report via
+				# the position bridge); this timer is only a watchdog in
+				# case the extension is absent (+30s grace past expected end).
 				if track.duration:
-					self._start_autoplay_timer(track.duration)
+					self._start_autoplay_timer(track.duration + 30)
 			else:
 				# Reused existing tab — set playing flags
 				self.current_platform = "youtube"
@@ -1303,9 +1380,9 @@ class RandomPlayer:
 				time.sleep(5)
 				pyautogui.press("f")
 				print("   → Fullscreen activated (reused tab)")
-				# start autoplay timer if duration known
+				# Extension-driven advancement + watchdog (see above).
 				if track.duration:
-					self._start_autoplay_timer(track.duration)
+					self._start_autoplay_timer(track.duration + 30)
 
 		elif track.platform == "spotify":
 			# Try to reuse the existing browser tab (YouTube or Spotify) before closing
