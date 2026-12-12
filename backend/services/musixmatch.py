@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from backend.services.lrclib import clean_artist, clean_track_title, parse_lrc
+from backend.services.lrclib import candidate_pairs, clean_artist, clean_track_title, parse_lrc, titles_mismatch
 
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -88,14 +88,10 @@ class MusixmatchLyrics:
         track = ((matcher.get("body") or {}).get("track") or {})
         # Reject fuzzy mismatches (matcher can return a different song,
         # e.g. "Mars" -> "NOKIA"); wrong lyrics are worse than none.
-        import re as _re
-
-        def _tokens(s):
-            return set(_re.findall(r"[a-z0-9]+", (s or "").lower()))
-
-        query_tokens = _tokens(expected_title)
-        matched_tokens = _tokens(track.get("track_name") or "")
-        if query_tokens and matched_tokens and not (query_tokens & matched_tokens):
+        # NOTE: tokenizing on [a-z0-9] yields an empty set for pure-CJK
+        # titles, silently disabling this guard — compare Unicode-
+        # normalized strings instead (see titles_mismatch).
+        if titles_mismatch(expected_title, track.get("track_name") or ""):
             return "miss", None
         lyrics_body = ((calls.get("track.lyrics.get") or {}).get("message") or {}).get("body") or {}
         if track.get("restricted") or (lyrics_body.get("lyrics") or {}).get("restricted"):
@@ -130,12 +126,9 @@ class MusixmatchLyrics:
             self._record_failure()
             return None
 
-        attempts = []
-        cleaned_title = clean_track_title(track.title or "")
-        cleaned_artist = clean_artist((track.artist or "").split(",")[0])
-        attempts.append((cleaned_title, cleaned_artist))
-        if (track.title, track.artist) != (cleaned_title, cleaned_artist):
-            attempts.append((track.title or "", track.artist or ""))
+        # (title, artist) candidates: cleaned pair first, then bracket-core /
+        # title-prefix fallbacks for messy YouTube metadata.
+        attempts = candidate_pairs(track.title or "", track.artist or "")[:6]
         if track.platform == "spotify":
             attempts = attempts[:1]  # Spotify metadata is already clean
 

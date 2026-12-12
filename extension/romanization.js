@@ -1,0 +1,248 @@
+// SYTKTV romanization: per-character readings for CJK lyrics, rendered as
+// <ruby> annotations so each reading sits over its character. Han -> pinyin
+// (tone marks) or romaji when the line contains kana; kana -> Hepburn
+// (algorithmic table); Hangul syllables -> Revised Romanization
+// (algorithmic jamo decomposition). Readings data (generated from pypinyin
+// / pykakasi dictionaries) lives in romanization_data.js.
+// Known limits: readings are per-character (first dictionary reading), so
+// polyphonic characters (e.g. 行 háng/xíng) can be wrong in context.
+// Japanese additionally uses a curated compound-word table
+// (WORD_READINGS, longest-match) for common words whose reading differs
+// from per-character concatenation; unlisted compounds fall back to
+// per-character readings and can still be wrong (rendaku etc.).
+(function (global) {
+  "use strict";
+
+  const data = global.SYTKTVRomajiData || { han: {}, kanji: {} };
+  const HAN = data.han || {};
+  const KANJI = data.kanji || {};
+
+  // --- Hangul (Revised Romanization, per syllable) ---
+  const INITIAL = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+  const MEDIAL = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
+  const FINAL = ["", "k", "kk", "ks", "n", "nj", "nh", "t", "l", "lk", "lm", "lp", "ls", "lt", "lp", "lh", "m", "p", "ps", "t", "ss", "ng", "t", "t", "k", "t", "p", "t"];
+
+  function romanizeHangul(ch) {
+    const cp = ch.codePointAt(0) - 0xac00;
+    if (cp < 0 || cp > 11171) return null;
+    const i = Math.floor(cp / 588);
+    const m = Math.floor((cp % 588) / 28);
+    const f = cp % 28;
+    return INITIAL[i] + MEDIAL[m] + FINAL[f];
+  }
+
+  // --- Kana (Hepburn; katakana folded to hiragana by codepoint - 0x60) ---
+  const KANA = {
+    "あ": "a", "い": "i", "う": "u", "え": "e", "お": "o",
+    "か": "ka", "き": "ki", "く": "ku", "け": "ke", "こ": "ko",
+    "さ": "sa", "し": "shi", "す": "su", "せ": "se", "そ": "so",
+    "た": "ta", "ち": "chi", "つ": "tsu", "て": "te", "と": "to",
+    "な": "na", "に": "ni", "ぬ": "nu", "ね": "ne", "の": "no",
+    "は": "ha", "ひ": "hi", "ふ": "fu", "へ": "he", "ほ": "ho",
+    "ま": "ma", "み": "mi", "む": "mu", "め": "me", "も": "mo",
+    "や": "ya", "ゆ": "yu", "よ": "yo",
+    "ら": "ra", "り": "ri", "る": "ru", "れ": "re", "ろ": "ro",
+    "わ": "wa", "を": "wo", "ん": "n",
+    "ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o",
+    "が": "ga", "ぎ": "gi", "ぐ": "gu", "げ": "ge", "ご": "go",
+    "ざ": "za", "じ": "ji", "ず": "zu", "ぜ": "ze", "ぞ": "zo",
+    "だ": "da", "ぢ": "ji", "づ": "zu", "で": "de", "ど": "do",
+    "ば": "ba", "び": "bi", "ぶ": "bu", "べ": "be", "ぼ": "bo",
+    "ぱ": "pa", "ぴ": "pi", "ぷ": "pu", "ぺ": "pe", "ぽ": "po",
+  };
+  const KANA_COMBO = {
+    "きゃ": "kya", "きゅ": "kyu", "きょ": "kyo",
+    "ぎゃ": "gya", "ぎゅ": "gyu", "ぎょ": "gyo",
+    "しゃ": "sha", "しゅ": "shu", "しょ": "sho",
+    "じゃ": "ja", "じゅ": "ju", "じょ": "jo",
+    "ちゃ": "cha", "ちゅ": "chu", "ちょ": "cho",
+    "にゃ": "nya", "にゅ": "nyu", "にょ": "nyo",
+    "ひゃ": "hya", "ひゅ": "hyu", "ひょ": "hyo",
+    "びゃ": "bya", "びゅ": "byu", "びょ": "byo",
+    "ぴゃ": "pya", "ぴゅ": "pyu", "ぴょ": "pyo",
+    "みゃ": "mya", "みゅ": "myu", "みょ": "myo",
+    "りゃ": "rya", "りゅ": "ryu", "りょ": "ryo",
+  };
+  const MACRON = { a: "ā", i: "ī", u: "ū", e: "ē", o: "ō" };
+
+  function foldKana(ch) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0x30a1 && cp <= 0x30fa) return String.fromCodePoint(cp - 0x60);
+    return ch;
+  }
+  function kanaRomaji(ch) {
+    return KANA[foldKana(ch)] || null;
+  }
+  function kanaAt(chars, i) {
+    // romaji for the kana unit starting at i (handles combos); null if not kana
+    const ch = chars[i];
+    if (ch == null) return null;
+    const folded = foldKana(ch);
+    if (!KANA[folded]) return null;
+    const next = chars[i + 1] || "";
+    const combo = KANA_COMBO[folded + foldKana(next)];
+    if (combo && next) return { romaji: combo, consumed: 2 };
+    return { romaji: KANA[folded], consumed: 1 };
+  }
+
+  function isHangul(ch) {
+    const cp = ch.codePointAt(0);
+    return cp >= 0xac00 && cp <= 0xd7a3;
+  }
+  function isKana(ch) {
+    const cp = ch.codePointAt(0);
+    return cp >= 0x3040 && cp <= 0x30ff;
+  }
+  function isHan(ch) {
+    const cp = ch.codePointAt(0);
+    return (
+      (cp >= 0x3400 && cp <= 0x4dbf) ||
+      (cp >= 0x4e00 && cp <= 0x9fff) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0x20000 && cp <= 0x2a6df)
+    );
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // Size the reading so its width roughly matches the base character(s)
+  // (~1em per char): shrink the rt font as the reading gets longer.
+  function rtHtml(base, rom, widthChars) {
+    const w = widthChars || [...base].length || 1;
+    const fs = Math.min(0.5, (w * 1.02) / Math.max(1, rom.length * 0.52)).toFixed(2);
+    return `<ruby>${escapeHtml(base)}<rt style="font-size:${fs}em">${escapeHtml(rom)}</rt></ruby>`;
+  }
+
+  // Single-kanji reading overrides: first-variant dictionary readings are
+  // often the on'yomi where lyrics use the kun reading (君 kun -> kimi).
+  const KANJI_OVERRIDES = {
+    "君": "kimi", "人": "hito", "何": "nani", "誰": "dare", "達": "tachi",
+    "金": "kane", "月": "tsuki", "日": "hi", "僕": "boku", "俺": "ore", "私": "watashi",
+  };
+
+  // Common compound words whose reading differs from per-character
+  // concatenation (suppletive/unexpected readings, rendaku, sokuon).
+  // Matched longest-first during annotation in Japanese mode; the ruby
+  // spans the whole word. Romaji style matches the kanji map (ou, not ō).
+  const WORD_READINGS = {
+    "今日は": "konnichiwa", "今日": "konnichi", "明日": "ashita", "昨日": "kinou",
+    "今朝": "kesa", "今夜": "konya", "今晩": "konban", "毎朝": "maiasa", "毎晩": "maiban",
+    "毎日": "mainichi", "毎年": "mainen", "今年": "kotoshi", "来年": "rainen", "去年": "kyonen",
+    "一年": "ichinen", "一番": "ichiban", "二番": "niban", "世界": "sekai", "日本": "nihon",
+    "日本人": "nihonjin", "東京": "toukyou", "大阪": "oosaka", "京都": "kyouto",
+    "学校": "gakkou", "大学": "daigaku", "高校": "koukou", "中学": "chuugaku", "小学校": "shougakkou",
+    "先生": "sensei", "学生": "gakusei", "友達": "tomodachi", "家族": "kazoku", "子供": "kodomo",
+    "大人": "otona", "男の子": "otokonoko", "女の子": "onnanoko", "彼氏": "kareshi", "彼女": "kanojo",
+    "恋人": "koibito", "父親": "chichioya", "母親": "hahaoya", "お母さん": "okaasan", "お父さん": "otousan",
+    "お兄さん": "oniisan", "お姉さん": "oneesan", "私達": "watashitachi", "君達": "kimitachi",
+    "人間": "ningen", "一人": "hitori", "二人": "futari", "他人": "tanin", "友人": "yuujin",
+    "誰か": "dareka", "誰も": "daremo", "何か": "nanika", "何も": "nanimo", "何故": "naze",
+    "大切": "taisetsu", "大事": "daiji", "本当": "hontou", "本当に": "hontouni",
+    "一緒": "issho", "一緒に": "isshoni", "全部": "zenbu", "全て": "subete", "大丈夫": "daijoubu",
+    "絶対": "zettai", "必ず": "kanarazu", "確か": "tashika",
+    "笑顔": "egao", "涙声": "namidagoe", "夕焼け": "yuuyake", "朝焼け": "asayake",
+    "夜空": "yozora", "星空": "hoshizora", "青空": "aozora", "桜": "sakura", "桜色": "sakurairo",
+    "花火": "hanabi", "海辺": "umibe", "浜辺": "hamabe", "春風": "harukaze", "秋空": "akisora", "冬空": "fuyuzora",
+    "宇宙": "uchuu", "天空": "tenkuu", "太陽": "taiyou", "地球": "chikyuu", "季節": "kisetsu",
+    "空港": "kuukou", "写真": "shashin", "映画": "eiga", "音楽": "ongaku", "歌声": "utagoe",
+    "言葉": "kotoba", "約束": "yakusoku", "奇跡": "kiseki", "運命": "unmei", "希望": "kibou",
+    "未来": "mirai", "過去": "kako", "現在": "genzai", "幸せ": "shiawase", "幸福": "kouhuku",
+    "不幸": "fukou", "時間": "jikan", "週間": "shuukan",
+    "一月": "ichigatsu", "二月": "nigatsu", "三月": "sangatsu", "四月": "shigatsu", "五月": "gogatsu",
+    "六月": "rokugatsu", "七月": "shichigatsu", "八月": "hachigatsu", "九月": "kugatsu", "十月": "juugatsu",
+    "十一月": "juuigatsu", "十二月": "juunigatsu",
+    "月曜日": "getuyoubi", "火曜日": "kayoubi", "水曜日": "suiyoubi", "木曜日": "mokuyoubi",
+    "金曜日": "kinyoubi", "土曜日": "doyoubi", "日曜日": "nichiyoubi",
+    "誕生日": "tanjoubi", "一日": "ichinichi", "日々": "hibi", "金色": "kin'iro", "お金": "okane",
+    "僕ら": "bokura", "俺達": "oretachi", "隣": "tonari", "背中": "senaka", "気持ち": "kimochi",
+    "感じる": "kanjiru", "感じ": "kanji", "大好き": "daisuki", "大嫌い": "daikirai", "愛してる": "aishiteru",
+    "会いたい": "aitai", "抱っこ": "dakko", "木漏れ日": "komorebi", "一生": "isshou",
+    "夏祭り": "natsumatsuri", "祭り": "matsuri", "お祭り": "omatsuri", "花見": "hanami", "紅葉": "momiji",
+    "夕日": "yuuhi", "朝日": "asahi", "月明かり": "tsukiakari", "明かり": "akari", "灯り": "akari",
+    "眩しい": "mabushii", "輝く": "kagayaku", "輝き": "kagayaki", "光る": "hikaru",
+    "冷たい": "tsumetai", "温かい": "atatakai", "優しい": "yasashii", "嬉しい": "ureshii",
+    "悲しい": "kanashii", "寂しい": "sabishii", "難しい": "muzukashii", "明るい": "akarui",
+    "暗い": "kurai", "美しい": "utsukushii", "正しい": "tadashii", "狭い": "semai", "若い": "wakai",
+    "涼しい": "suzushii",
+    "生きる": "ikiru", "死ぬ": "shinu", "帰る": "kaeru", "出かける": "dekakeru", "始まる": "hajimaru",
+    "終わる": "owaru", "笑う": "warau", "歩く": "aruku", "働く": "hataraku", "休む": "yasumu",
+    "起きる": "okiru", "踊る": "odoru", "壊れる": "kowareru", "離れる": "hanareru",
+    "忘れる": "wasureru", "覚える": "oboeru", "見つける": "mitsukeru", "伝える": "tsutaeru",
+    "祈る": "inoru", "信じる": "shinjiru", "聞こえる": "kikoeru", "見える": "mieru",
+    "分かる": "wakaru", "走る": "hashiru", "歌う": "utau", "落ちる": "ochiru", "届く": "todoku",
+    "届ける": "todokeru", "寄り添う": "yorisou", "抱きしめる": "dakishimeru", "考える": "kangaeru",
+    "思い出": "omoide", "思い出す": "omoidasu", "出会い": "deai", "再会": "saikai",
+    "別れ": "wakare", "別れる": "wakareru", "旅立ち": "tabidachi", "旅人": "tabibito",
+    "帰り道": "kaerimichi", "永遠": "eien",
+  };
+  const MAX_WORD_LEN = Math.max(...Object.keys(WORD_READINGS).map((w) => [...w].length));
+
+  function annotate(text) {
+    const chars = [...(text || "")];
+    const hasKana = chars.some(isKana);
+    let html = "";
+    let lastVowel = "";
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      // Japanese compound words: longest-match against WORD_READINGS,
+      // rendered as one ruby group over the whole word.
+      if (hasKana && isHan(ch)) {
+        let wordRom = null;
+        let wordLen = 0;
+        const maxLen = Math.min(MAX_WORD_LEN, chars.length - i);
+        for (let len = maxLen; len >= 2; len--) {
+          const sub = chars.slice(i, i + len).join("");
+          if (WORD_READINGS[sub]) {
+            wordRom = WORD_READINGS[sub];
+            wordLen = len;
+            break;
+          }
+        }
+        if (wordRom) {
+          html += rtHtml(chars.slice(i, i + wordLen).join(""), wordRom, wordLen);
+          const vowels = wordRom.match(/[aeiouāīūēō]/g);
+          if (vowels) lastVowel = vowels[vowels.length - 1];
+          i += wordLen - 1;
+          continue;
+        }
+      }
+      let rom = null;
+      let consumed = 1;
+      if (isHangul(ch)) {
+        rom = romanizeHangul(ch);
+      } else if (ch === "ー") {
+        rom = lastVowel ? MACRON[lastVowel] || null : null;
+      } else if (ch === "っ" || ch === "ッ") {
+        // sokuon: double the following consonant (shown over the っ itself)
+        const nxt = kanaAt(chars, i + 1);
+        rom = nxt && nxt.romaji && !/^[aeiou]/.test(nxt.romaji) ? nxt.romaji[0] : null;
+      } else if (isKana(ch)) {
+        const u = kanaAt(chars, i);
+        if (u) {
+          rom = u.romaji;
+          consumed = u.consumed;
+        }
+      } else if (isHan(ch)) {
+        rom = hasKana ? KANJI_OVERRIDES[ch] || KANJI[ch] || null : HAN[ch] || null;
+      }
+      const base = chars.slice(i, i + consumed).join("");
+      if (rom) {
+        html += rtHtml(base, rom);
+        const vowels = rom.match(/[aeiouāīūēō]/g);
+        if (vowels) lastVowel = vowels[vowels.length - 1];
+      } else {
+        html += escapeHtml(base);
+      }
+      i += consumed - 1;
+    }
+    return html;
+  }
+
+  global.SYTKTVRomaji = {
+    annotate,
+    romanizeHangul,
+    _internals: { kanaAt, kanaRomaji, isHangul, isKana, isHan, rtHtml, WORD_READINGS, KANJI_OVERRIDES },
+  };
+})(globalThis);

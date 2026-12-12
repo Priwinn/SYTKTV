@@ -13,11 +13,21 @@
   const STYLE_ID = "sytktv-lyrics-style";
   const OVERLAY_ID = "sytktv-lyrics-overlay";
   const PILL_ID = "sytktv-lyrics-show";
-  const DEFAULT_SETTINGS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto" };
-  const SIZE_STEPS = [0.9, 1.0, 1.25, 1.6, 2.2];
+  const DEFAULT_PARSE_ENDPOINT = "http://127.0.0.1:8765/sytktv";
+  const DEFAULT_SETTINGS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: DEFAULT_PARSE_ENDPOINT, geminiApiKey: "" };
+  // Stored settings from before the local default existed may carry
+  // parseEndpoint:"" — treat empty as unset (use default); the literal
+  // "off" disables LLM parsing.
+  function normalizeParseEndpoint(v) {
+    if (v === undefined || v === null || String(v).trim() === "") return DEFAULT_PARSE_ENDPOINT;
+    return String(v).trim();
+  }
+  const SIZE_STEPS = [0.9, 1.0, 1.25, 1.6, 2.2, 2.8, 3.5, 4.5];
   const state = {
     videoId: null,
     lyrics: null,
+    loadDone: false,
+    metaTitle: null,
     loading: false,
     lastSig: null,
     hidden: false,
@@ -53,6 +63,7 @@
   async function loadSettings() {
     const res = await storageGet(["sytktvSettings", "sytktvVideoOffsets"]);
     if (res.sytktvSettings) state.settings = { ...DEFAULT_SETTINGS, ...res.sytktvSettings };
+    state.settings.parseEndpoint = normalizeParseEndpoint(state.settings.parseEndpoint);
     if (res.sytktvVideoOffsets) state.videoOffsets = res.sytktvVideoOffsets;
     state.settingsLoaded = true;
     state.lastSig = null; // force rebuild on next render
@@ -64,8 +75,9 @@
       if (changes.sytktvSettings || changes.sytktvVideoOffsets) {
         const wasEnabled = state.settings.enabled;
         const wasSource = state.settings.source;
+        const wasEndpoint = state.settings.parseEndpoint;
         loadSettings().then(() => {
-          if ((!wasEnabled && state.settings.enabled) || wasSource !== state.settings.source) {
+          if ((!wasEnabled && state.settings.enabled) || wasSource !== state.settings.source || wasEndpoint !== state.settings.parseEndpoint) {
             loadForCurrentVideo(true);
           }
         });
@@ -83,10 +95,15 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = [
-      "#sytktv-lyrics-overlay{position:absolute;left:50%;transform:translateX(-50%);bottom:11%;width:fit-content;max-width:88%;text-align:center;pointer-events:none;z-index:70;font-family:Roboto,Arial,sans-serif}",
-      ".sytktv-lyric{color:rgba(255,255,255,.72);line-height:1.35;text-shadow:0 2px 6px rgba(0,0,0,.95),0 0 14px rgba(0,0,0,.8);white-space:pre-line}",
+      "#sytktv-lyrics-overlay{position:absolute;left:0;width:100%;bottom:11%;text-align:center;pointer-events:none;z-index:70;font-family:Roboto,Arial,sans-serif}",
+      ".sytktv-lines{display:flex;flex-direction:column;align-items:center;gap:.14em}",
+      ".sytktv-lyric{display:inline-block;position:relative;z-index:0;max-width:100%;overflow-wrap:break-word;color:rgba(255,255,255,.72);line-height:1.35;text-shadow:0 2px 6px rgba(0,0,0,.95),0 0 14px rgba(0,0,0,.8);white-space:pre-line;background:rgba(0,0,0,.45);padding:.08em .45em;border-radius:.3em}",
       ".sytktv-lyric.current{color:#fff;font-weight:600}",
-      ".sytktv-controls{position:absolute;top:-40px;left:50%;transform:translateX(-50%);display:flex;gap:4px;align-items:center;opacity:0;transition:opacity .15s;pointer-events:none;white-space:nowrap}",
+      ".sytktv-progress{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.16);border-radius:inherit;pointer-events:none;z-index:-1}",
+      ".sytktv-lyric ruby{ruby-position:above}",
+      ".sytktv-lyric rt{font-weight:400;color:rgba(255,255,255,.62);white-space:nowrap;line-height:1}",
+      ".sytktv-lyric.current rt{color:rgba(255,255,255,.88)}",
+      ".sytktv-controls{position:absolute;bottom:-36px;left:50%;transform:translateX(-50%);display:flex;gap:4px;align-items:center;opacity:0;transition:opacity .15s;pointer-events:none;white-space:nowrap}",
       "#sytktv-lyrics-overlay:hover .sytktv-controls, #sytktv-lyrics-overlay.show-controls .sytktv-controls{opacity:1}",
       ".sytktv-controls button{pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:3px 8px;font-size:12px;cursor:pointer}",
       ".sytktv-controls button:hover{background:rgba(0,0,0,.85)}",
@@ -130,6 +147,9 @@
     } else if (action === "autoscroll") {
       state.settings.autoScroll = state.settings.autoScroll === false ? true : false;
       persistSettings();
+    } else if (action === "highlight") {
+      state.settings.highlight = state.settings.highlight === false ? true : false;
+      persistSettings();
     }
     state.lastSig = null;
   }
@@ -144,6 +164,7 @@
     '<span class="sytktv-offset-val">0 ms</span>' +
     '<button data-action="offsetUp" title="Lyrics later">+250ms</button>' +
     '<button data-action="autoscroll" title="Auto-scroll plain lyrics">⇅</button>' +
+    '<button data-action="highlight" title="Karaoke highlight progress">✦</button>' +
     "</div>";
 
   function ensureOverlay() {
@@ -181,6 +202,8 @@
     if (modeBtn) modeBtn.textContent = `${state.settings.mode} line${state.settings.mode > 1 ? "s" : ""}`;
     const autoBtn = box.querySelector('[data-action="autoscroll"]');
     if (autoBtn) autoBtn.classList.toggle("active", state.settings.autoScroll !== false);
+    const hlBtn = box.querySelector('[data-action="highlight"]');
+    if (hlBtn) hlBtn.classList.toggle("active", state.settings.highlight !== false);
     const offVal = box.querySelector(".sytktv-offset-val");
     if (offVal) {
       const ms = effectiveOffsetMs();
@@ -208,8 +231,11 @@
       document.querySelector("ytd-video-owner-renderer #channel-name a") ||
       document.querySelector("#channel-name a");
     const video = getVideoEl();
+    const descEl = document.querySelector("#description-inline-expander") || document.querySelector("#description");
     return {
       title,
+      videoId: getVideoId(),
+      description: descEl ? descEl.textContent.trim().slice(0, 1500) : "",
       artist: channelEl ? channelEl.textContent.trim() : "",
       duration: video && Number.isFinite(video.duration) ? video.duration : null,
     };
@@ -232,7 +258,19 @@
     refreshControlLabels(box);
 
     const lyrics = state.lyrics;
-    if (!lyrics || !lyrics.lines || !lyrics.lines.length) return;
+    if (!lyrics || !lyrics.lines || !lyrics.lines.length) {
+      // Show a notice once the fetch for this video has finished (and
+      // found nothing) instead of leaving a mysteriously empty overlay.
+      if (!state.loadDone) return;
+      const linesEl = box.querySelector(".sytktv-lines");
+      if (!linesEl) return;
+      const sig = "__nolyrics__|" + (state.settings.size || 1);
+      if (sig === state.lastSig) return;
+      state.lastSig = sig;
+      const px = Math.round(16 * (state.settings.size || 1));
+      linesEl.innerHTML = `<div class="sytktv-lyric" style="font-size:${px}px">♪ No lyrics found for this video</div>`;
+      return;
+    }
     const video = getVideoEl();
     const pos = video ? video.currentTime : 0;
     const duration = video && Number.isFinite(video.duration) ? video.duration : null;
@@ -246,45 +284,118 @@
     );
     const sig =
       windowLines.map((l) => (l.current ? ">" : "<") + l.text).join("\u0000") +
-      "|" + state.settings.mode + "|" + state.settings.size;
-    if (sig === state.lastSig) return;
-    state.lastSig = sig;
+      "|" + state.settings.mode + "|" + state.settings.size + "|" + (state.settings.highlight !== false ? 1 : 0);
     const linesEl = box.querySelector(".sytktv-lines");
     if (!linesEl) return;
-    const scale = state.settings.size || 1.0;
-    linesEl.innerHTML = windowLines
-      .map((l) => {
-        const px = Math.round((l.current ? 28 : 20) * scale);
-        return `<div class="sytktv-lyric${l.current ? " current" : ""}" style="font-size:${px}px">${l.text.replace(/</g, "&lt;")}</div>`;
-      })
-      .join("");
+    if (sig !== state.lastSig) {
+      state.lastSig = sig;
+      const scale = state.settings.size || 1.0;
+      const romaji = globalThis.SYTKTVRomaji;
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      linesEl.innerHTML = windowLines
+        .map((l) => {
+          const px = Math.round((l.current ? 28 : 20) * scale);
+          const overlay = l.current && state.settings.highlight !== false && l.progress != null ? '<span class="sytktv-progress"></span>' : "";
+          const body =
+            l.words && l.words.length
+              ? l.words.map((w) => `<span class="sytktv-word">${romaji ? romaji.annotate(w.text) : esc(w.text)}</span>`).join("")
+              : romaji
+                ? romaji.annotate(l.text)
+                : esc(l.text);
+          return `<div class="sytktv-lyric${l.current ? " current" : ""}" style="font-size:${px}px">${overlay}${body}</div>`;
+        })
+        .join("");
+    }
+    // Karaoke progress wipe: updated every tick without rebuilding DOM.
+    if (state.settings.highlight !== false) {
+      const cur = windowLines.find((l) => l.current);
+      if (cur && cur.progress != null) {
+        const ov = linesEl.querySelector(".sytktv-lyric.current .sytktv-progress");
+        if (ov) {
+          const pct = Math.round(Math.min(1, Math.max(0, cur.progress)) * 100) + "%";
+          if (ov.style.width !== pct) ov.style.width = pct;
+        }
+      }
+    }
   }
 
   async function loadForCurrentVideo(force) {
     const id = getVideoId();
     if (!id) return;
-    if (id === state.videoId && !force) return;
+    const meta = getMetadata();
+    if (id === state.videoId && !force) {
+      // SPA race heal: the fetch for this video may have started before
+      // YouTube swapped the title DOM, caching the previous video's
+      // lyrics under this videoId. If the DOM title now differs from the
+      // title the fetch used, refetch with fresh metadata.
+      const stale = !state.loading && meta.title && state.metaTitle && meta.title !== state.metaTitle;
+      if (!stale) return;
+    }
     if (state.loading && state.videoId === id) return;
     if (id !== state.videoId) state.hidden = false; // new video starts visible
     state.videoId = id;
     state.lyrics = null;
+    state.loadDone = false;
+    state.metaTitle = meta.title || null;
     state.lastSig = null;
     if (!state.settings.enabled) return;
     state.loading = true;
     let result = null;
     try {
-      result = await globalThis.SYTKTVLyrics.fetchLyrics(getMetadata(), state.settings.source);
+      result = await globalThis.SYTKTVLyrics.fetchLyrics(meta, state.settings.source, {
+        parseEndpoint: state.settings.parseEndpoint || "",
+        geminiApiKey: state.settings.geminiApiKey || "",
+      });
     } catch (e) {
       result = null;
     }
     state.loading = false;
     if (state.videoId !== id) return; // navigated away mid-fetch
     state.lyrics = result;
+    state.loadDone = true;
+  }
+
+  // Report transport changes (seek / pause / ended / video change) to the
+  // SYTKTV Python app's loopback bridge so its autoplay timer + sync clock
+  // stay correct when the user manipulates the YouTube UI directly instead
+  // of the SYTKTV UI. Fire-and-forget: silently no-ops when the app isn't
+  // running. text/plain keeps it a CORS "simple request" (no preflight).
+  const posState = { videoId: null, lastPos: 0, lastAt: 0, lastPaused: null, endedSent: false };
+  function reportPosition() {
+    const video = getVideoEl();
+    const id = getVideoId();
+    if (!video || !id) return;
+    const now = performance.now();
+    const pos = video.currentTime || 0;
+    const paused = !!video.paused;
+    const ended = !!video.ended;
+    let changed = false;
+    if (id !== posState.videoId) {
+      posState.videoId = id;
+      posState.endedSent = false;
+      changed = true;
+    } else {
+      const expected = posState.lastPos + (posState.lastPaused ? 0 : (now - posState.lastAt) / 1000);
+      if (!paused && Math.abs(pos - expected) > 1.0) changed = true; // seek
+      if (paused !== posState.lastPaused) changed = true;
+      if (ended && !posState.endedSent) changed = true;
+    }
+    posState.lastPos = pos;
+    posState.lastAt = now;
+    posState.lastPaused = paused;
+    if (ended) posState.endedSent = true;
+    if (!changed) return;
+    fetch("http://127.0.0.1:8765/sytktv/position", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ videoId: id, currentTime: pos, duration: video.duration || null, paused, ended }),
+    }).catch(() => {});
   }
 
   function tick() {
     loadForCurrentVideo(false);
     renderLines();
+    reportPosition();
   }
 
   // The overlay is pointer-events:none (clicks pass through to the video),
@@ -297,7 +408,13 @@
     const controlsEl = box.querySelector(".sytktv-controls");
     if (!linesEl) return;
     const inRect = (r) => r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    const show = inRect(linesEl.getBoundingClientRect()) || (controlsEl && inRect(controlsEl.getBoundingClientRect()));
+    // Overlay is full-width now (for line wrapping); hover-show based on
+    // the actual lyric line rects, not the whole strip.
+    const lineRects = linesEl.querySelectorAll(".sytktv-lyric");
+    let show = controlsEl && inRect(controlsEl.getBoundingClientRect());
+    for (const lr of lineRects) {
+      if (inRect(lr.getBoundingClientRect())) { show = true; break; }
+    }
     box.classList.toggle("show-controls", !!show);
   }
   document.addEventListener("mousemove", updateHoverControls, { passive: true });
@@ -309,4 +426,8 @@
   document.addEventListener("yt-navigate-finish", () => loadForCurrentVideo(true));
   setInterval(tick, 100);
   loadSettings().then(() => loadForCurrentVideo(true));
+
+  globalThis.SYTKTVContent = {
+    _internals: { loadForCurrentVideo, tick, getMetadata, getState: () => state, normalizeParseEndpoint, DEFAULT_PARSE_ENDPOINT },
+  };
 })();

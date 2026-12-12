@@ -25,21 +25,35 @@
       <option value="1">Small</option>
       <option value="1.25">Medium</option>
       <option value="1.6">Large</option>
-      <option value="2.2">Maximum</option>
+      <option value="2.2">Bigger</option>
+      <option value="2.8">Huge</option>
+      <option value="3.5">Enormous</option>
+      <option value="4.5">Maximum</option>
     </select>
   </label>
 
   <label class="row"><span>Auto-scroll plain lyrics</span><input type="checkbox" id="autoscroll" /></label>
 
+  <label class="row"><span>Karaoke highlight (progress sweep)</span><input type="checkbox" id="highlight" /></label>
+
   <label class="row">
     <span>Lyrics source</span>
     <select id="source">
-      <option value="auto">Auto (Musixmatch → LRCLIB)</option>
+      <option value="auto">Auto (YouTube CC → Musixmatch → LRCLIB)</option>
       <option value="musixmatch">Musixmatch only</option>
       <option value="lrclib">LRCLIB only</option>
+      <option value="cc">YouTube CC only</option>
       <option value="off">Off</option>
     </select>
   </label>
+
+  <div class="section">
+    <div class="row"><span>AI parse endpoint (optional)</span></div>
+    <input type="text" id="parseEndpoint" placeholder="http://127.0.0.1:8765/sytktv" style="width:100%" />
+    <div class="row"><span>Google API key — direct mode (optional)</span></div>
+    <input type="password" id="geminiKey" placeholder="AIza... (stored only in this browser profile)" style="width:100%" />
+    <div class="hint">Title parser: direct key calls Google from the extension (no app needed); otherwise the endpoint (local SYTKTV app, needs GEMINI_API_KEY in .env) is used. Type "off" as endpoint to disable.</div>
+  </div>
 
   <div class="section">
     <div class="row"><span>Global offset</span><span id="offsetVal" class="val">0 ms</span></div>

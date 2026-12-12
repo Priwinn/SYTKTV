@@ -2,7 +2,7 @@
 // applied live by the content script via storage.onChanged.
 (function () {
   "use strict";
-  const DEFAULTS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto" };
+  const DEFAULTS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: "http://127.0.0.1:8765/sytktv", geminiApiKey: "" };
   let settings = { ...DEFAULTS };
   let videoOffsets = {};
   let videoId = null;
@@ -13,7 +13,10 @@
     mode: $("mode"),
     size: $("size"),
     autoscroll: $("autoscroll"),
+    highlight: $("highlight"),
     source: $("source"),
+    parseEndpoint: $("parseEndpoint"),
+    geminiKey: $("geminiKey"),
     offset: $("offset"),
     offsetVal: $("offsetVal"),
     resetOffset: $("resetOffset"),
@@ -79,7 +82,10 @@
     els.mode.value = String(settings.mode || 1);
     els.size.value = String(settings.size || 1.0);
     els.autoscroll.checked = settings.autoScroll !== false;
+    els.highlight.checked = settings.highlight !== false;
     els.source.value = settings.source || "auto";
+    els.parseEndpoint.value = settings.parseEndpoint || "http://127.0.0.1:8765/sytktv";
+    els.geminiKey.value = settings.geminiApiKey || "";
     els.offset.value = String(settings.globalOffsetMs || 0);
     els.offsetVal.textContent = fmtMs(settings.globalOffsetMs || 0);
     refreshVideoLabel();
@@ -89,7 +95,10 @@
   els.mode.addEventListener("change", () => { settings.mode = parseInt(els.mode.value, 10); saveSettings(); });
   els.size.addEventListener("change", () => { settings.size = parseFloat(els.size.value); saveSettings(); });
   els.autoscroll.addEventListener("change", () => { settings.autoScroll = els.autoscroll.checked; saveSettings(); });
+  els.highlight.addEventListener("change", () => { settings.highlight = els.highlight.checked; saveSettings(); });
   els.source.addEventListener("change", () => { settings.source = els.source.value; saveSettings(); });
+  els.parseEndpoint.addEventListener("change", () => { settings.parseEndpoint = els.parseEndpoint.value.trim(); saveSettings(); });
+  els.geminiKey.addEventListener("change", () => { settings.geminiApiKey = els.geminiKey.value.trim(); saveSettings(); });
   els.offset.addEventListener("input", () => {
     settings.globalOffsetMs = clampOffset(parseInt(els.offset.value, 10) || 0);
     els.offsetVal.textContent = fmtMs(settings.globalOffsetMs);

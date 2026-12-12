@@ -12,12 +12,14 @@
     "*://*.youtube.com/*",
     "*://youtu.be/*",
     "https://lrclib.net/*",
-    "https://apic-desktop.musixmatch.com/*"
+    "https://apic-desktop.musixmatch.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "http://127.0.0.1/*"
   ],
   "content_scripts": [
     {
       "matches": ["*://*.youtube.com/*", "*://youtu.be/*"],
-      "js": ["lyrics.js", "content.js"],
+      "js": ["lyrics.js", "romanization_data.js", "romanization.js", "content.js"],
       "run_at": "document_idle"
     }
   ]
