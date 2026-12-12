@@ -125,7 +125,7 @@ class RandomPlayer:
 			print(f"[preprocess] unavailable: {e}")
 		# Lyrics source (auto/lrc/asr) + per-video subtitle offsets for
 		# preprocessed (mpv) playback, mirroring the extension controls.
-		self._lyrics_source = "auto"
+		self._lyrics_source = "asr"
 		self._display_lines = 2  # current + next preview (extension mode 2)
 		self._romanization_mode = "above"  # off|above|only (extension always annotates)
 		self._subtitle_scale = 1.0

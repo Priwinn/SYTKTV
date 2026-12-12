@@ -549,6 +549,28 @@ class PreprocessManager:
             if self._progress and self._progress[0] == vid:
                 self._progress = None
 
+    def _play_width(self, vid):
+        """PlayResX matching the video aspect at height 720 (uniform
+        subtitle scaling; mismatched PlayRes distorts glyph widths vs
+        ruby positions). From meta dims, ffprobe fallback, else 1280."""
+        meta = self._read_meta(vid)
+        vw, vh = meta.get("width"), meta.get("video_height")
+        if not (vw and vh):
+            try:
+                out = subprocess.run(
+                    ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=width,height", "-of", "csv=p=0",
+                     self.entry_paths(vid)["video"]],
+                    capture_output=True, text=True, timeout=20,
+                ).stdout.strip().splitlines()
+                parts = out[0].split(",")
+                vw, vh = int(parts[0]), int(parts[1])
+            except Exception:
+                vw = vh = None
+        if vw and vh:
+            return max(640, min(1920, int(round(float(vw) * 720.0 / float(vh)))))
+        return 1280
+
     def _load_lines(self, vid, filename):
         try:
             with open(os.path.join(self._entry_dir(vid), filename), encoding="utf-8") as f:
@@ -592,8 +614,12 @@ class PreprocessManager:
             if lines:
                 out = os.path.join(entry, "subs_play.ass")
                 _write_ass(
-                    _lines_to_ass_events(lines, display_lines, romanize, scale),
+                    _lines_to_ass_events(
+                        lines, display_lines, romanize, scale,
+                        play_w=self._play_width(vid),
+                    ),
                     out, fontsize=max(10, int(round(52 * scale))),
+                    play_res_x=self._play_width(vid),
                 )
                 return out
         return self.pick_subs(vid, source)
@@ -925,6 +951,8 @@ class PreprocessManager:
                 "title": getattr(track, "title", ""),
                 "artist": getattr(track, "artist", ""),
                 "height": self.height,
+                "width": getattr(track, "_yt_width", None),
+                "video_height": getattr(track, "_yt_height", None),
                 "duration": getattr(track, "duration", None),
                 "cc_manual": bool(has_cc),
                 "cc_asr": bool(has_asrcc),
@@ -992,6 +1020,12 @@ class PreprocessManager:
         if info and info.get("description"):
             try:
                 track._yt_description = str(info["description"])[:1500]
+            except Exception:
+                pass
+        if info and info.get("width") and info.get("height"):
+            try:
+                track._yt_width = int(info["width"])
+                track._yt_height = int(info["height"])
             except Exception:
                 pass
         video = os.path.join(tmp, "video.mp4")
@@ -1393,8 +1427,13 @@ def _escape_ass_text(text):
     )
 
 
+_SENTENCE_END_RE = re.compile(r"[.!?\u3002\uff01\uff1f\u2026][\"'\u201d\u2019)\]]*$")
+
+
 def _words_to_lines(words):
-    """Group ASR words into structured lines {start,end,text,words}."""
+    """Group ASR words into structured lines {start,end,text,words}.
+    Lines break on pauses, duration/length caps, and sentence-ending
+    punctuation (periods/question/exclamation mark ends a line)."""
     grouped = []
     cur = []
     for w in words:
@@ -1406,6 +1445,9 @@ def _words_to_lines(words):
                 grouped.append(cur)
                 cur = []
         cur.append(w)
+        if _SENTENCE_END_RE.search((w["text"] or "").strip()):
+            grouped.append(cur)
+            cur = []
     if cur:
         grouped.append(cur)
     out = []
@@ -1430,7 +1472,18 @@ def _words_to_lines(words):
 
 
 _ASS_BASE_MARGIN_V = 80
-_ASS_LINE_H = 66
+_ASS_LINE_H = 80
+_LATIN_SIZE_OFFSET = 6  # pt added to Latin-script lines vs CJK at same scale
+
+
+def _contains_cjk(text):
+    for ch in text or "":
+        o = ord(ch)
+        if (0x3040 <= o <= 0x30FF or 0xAC00 <= o <= 0xD7A3
+                or 0x3400 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF
+                or 0x20000 <= o <= 0x2A6DF):
+            return True
+    return False
 _ASS_PLAY_X = 640
 _ASS_PLAY_Y = 720
 
@@ -1457,15 +1510,49 @@ def _karaoke_current_text(line):
 
 _pil_fonts = {}
 
+# Rendered-advance factors measured against mpv/libass: CJK fonts render
+# at ~0.75-0.77x their nominal advance (libass line-metric scaling),
+# Arial at 1.0x. Per-script measurement fonts match the \fn pinning.
+_FONT_FILES = {
+    "malgun": (r"C:\Windows\Fonts\malgun.ttf", r"C:\Windows\Fonts\YuGothR.ttc"),
+    "yu": (r"C:\Windows\Fonts\YuGothR.ttc", r"C:\Windows\Fonts\msgothic.ttc",
+           r"C:\Windows\Fonts\simsun.ttc", r"C:\Windows\Fonts\msyh.ttc"),
+    "arial": ("arial.ttf", r"C:\Windows\Fonts\arial.ttf"),
+}
+_FONT_FACTOR = {"malgun": 0.75, "yu": 0.77, "arial": 1.0}
+_FONT_FAMILY = {"malgun": "Malgun Gothic", "yu": "Yu Gothic", "arial": "Arial"}
 
-def _text_width(s, size=52):
-    """Approximate rendered width (PlayRes px) of a string at font size."""
-    if size not in _pil_fonts:
+
+def _char_script(ch):
+    o = ord(ch)
+    if 0xAC00 <= o <= 0xD7A3:
+        return "malgun"
+    if (0x3400 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o <= 0x2A6DF
+            or 0x3040 <= o <= 0x30FF or 0xFF66 <= o <= 0xFF9D):
+        return "yu"
+    return "arial"
+
+
+def _line_font_key(text):
+    """Dominant-script font key for a line (event \\fn pinning)."""
+    counts = {}
+    for ch in text or "":
+        k = _char_script(ch)
+        if k != "arial":
+            counts[k] = counts.get(k, 0) + 1
+    if not counts:
+        return "arial"
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+def _pil_font(script, size):
+    key = (script, size)
+    if key not in _pil_fonts:
         font = None
         try:
             from PIL import ImageFont
 
-            for cand in ("arial.ttf", r"C:\Windows\Fonts\arial.ttf"):
+            for cand in _FONT_FILES[script]:
                 try:
                     font = ImageFont.truetype(cand, size)
                     break
@@ -1473,13 +1560,44 @@ def _text_width(s, size=52):
                     continue
         except Exception:
             font = None
-        _pil_fonts[size] = font
-    font = _pil_fonts[size]
-    if font is not None:
-        try:
-            return float(font.getlength(s))
-        except Exception:
-            pass
+        _pil_fonts[key] = font
+    return _pil_fonts[key]
+
+
+def _text_width(s, size=52, cjk=None, script=None):
+    """Rendered width (PlayRes px) of a string at font size, measured with
+    the same per-script fonts mpv/libass renders (with empirical CJK
+    scale factors). script forces one font ("yu"/"malgun"/"arial");
+    cjk=True/False is the legacy forced-Yu/Arial shorthand."""
+    if script is None and cjk is not None:
+        script = "yu" if cjk else "arial"
+    if script is not None:
+        font = _pil_font(script, size)
+        if font is not None:
+            try:
+                return float(font.getlength(s)) * _FONT_FACTOR[script]
+            except Exception:
+                pass
+    else:
+        total = 0.0
+        run, run_script = "", None
+        ok = True
+        for ch in s:
+            k = _char_script(ch)
+            if run and k != run_script:
+                font = _pil_font(run_script, size)
+                if font is None:
+                    ok = False
+                    break
+                total += float(font.getlength(run)) * _FONT_FACTOR[run_script]
+                run = ""
+            run += ch
+            run_script = k
+        if ok and run:
+            font = _pil_font(run_script, size)
+            if font is not None:
+                total += float(font.getlength(run)) * _FONT_FACTOR[run_script]
+                return total
     import unicodedata
 
     scale = size / 52.0
@@ -1497,16 +1615,14 @@ def _text_width(s, size=52):
 _THIN_SPACE = "\u2009"
 
 
-_HAIR_SPACE = "\u200a"
-
-
-def _expand_text_for_ruby(text, groups):
-    """Widen original-script groups with hair spaces so each group is
-    (within a small tolerance) as wide as its fixed-size romanization.
-    Per-gap counts are divided across gaps so total expansion tracks
-    the deficit instead of overshooting. Returns (expanded_text,
-    [(start, len, reading)] with spans in expanded text)."""
-    hair_w = _text_width(_HAIR_SPACE) or 5.0
+def _expand_text_for_ruby(text, groups, font_key="yu"):
+    """Widen original-script groups with regular spaces (measured in the
+    pinned line font — hair/thin spaces have wildly font-dependent
+    advances) so each group is (within a small tolerance) as wide as
+    its fixed-size romanization. Per-gap counts are divided across
+    gaps so total expansion tracks the deficit. Returns
+    (expanded_text, [(start, len, reading)] with spans in expanded text)."""
+    space_w = _text_width(" ", 52, script=font_key) or 15.0
     parts, spans = [], []
     pos = 0
     out_len = 0
@@ -1517,21 +1633,21 @@ def _expand_text_for_ruby(text, groups):
         parts.append(head)
         out_len += len(head)
         seg = text[cs:cs + clen]
-        extra = (_text_width(reading, 26) - _text_width(seg)) * 0.92
+        extra = (_text_width(reading, 26, script=font_key) - _text_width(seg)) * 0.92
         if extra <= 0 or clen == 0:
             spans.append((out_len, clen, reading))
             parts.append(seg)
             out_len += clen
         elif clen > 1:
-            n = int(round(extra / ((clen - 1) * hair_w)))
-            exp = (_HAIR_SPACE * n).join(list(seg)) if n > 0 else seg
+            n = int(round(extra / ((clen - 1) * space_w)))
+            exp = (" " * n).join(list(seg)) if n > 0 else seg
             spans.append((out_len, len(exp), reading))
             parts.append(exp)
             out_len += len(exp)
         else:
-            n = int(round(extra / hair_w))
+            n = int(round(extra / space_w))
             before = n // 2
-            exp = _HAIR_SPACE * before + seg + _HAIR_SPACE * (n - before)
+            exp = " " * before + seg + " " * (n - before)
             spans.append((out_len, len(exp), reading))
             parts.append(exp)
             out_len += len(exp)
@@ -1551,7 +1667,8 @@ def _expand_line_for_ruby(line):
     if words:
         new_words, spans, offset = [], [], 0
         for w in words:
-            exp_text, wspans = _expand_text_for_ruby(w["text"], romanize_groups(w["text"]))
+            exp_text, wspans = _expand_text_for_ruby(
+                w["text"], romanize_groups(w["text"]), _line_font_key(w["text"]))
             for s, l, r in wspans:
                 spans.append((offset + s, l, r, float(w["start"]), float(w["end"])))
             new_words.append({"text": exp_text, "start": w["start"], "end": w["end"]})
@@ -1561,7 +1678,8 @@ def _expand_line_for_ruby(line):
             "text": " ".join(w["text"] for w in new_words), "words": new_words,
         }, spans
     groups = romanize_groups(line["text"])
-    exp_text, espans = _expand_text_for_ruby(line["text"], groups)
+    exp_text, espans = _expand_text_for_ruby(
+        line["text"], groups, _line_font_key(line["text"]))
     spans = []
     orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r]
     total_chars = max(1, len(line["text"]))
@@ -1609,7 +1727,7 @@ def _romanized_line(line):
     }
 
 
-def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
+def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
     """Structured lines -> ASS events honoring extension display modes.
 
     Lines are ordered by time (prev top, current middle, next bottom).
@@ -1621,6 +1739,8 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
     """
     events = []
     n = len(lines)
+    play_x = int(play_w) // 2
+    avail_w = max(200, int(play_w) - 80)
     fs_main = max(10, int(round(52 * scale)))
     ruby_fs = max(10, int(round(26 * scale)))
     ruby_dy = int(round(56 * scale))
@@ -1646,15 +1766,20 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
             ruby_per_line.append(spans)
         lines = expanded
 
-    # Per-line fitted font size: shrink long lines so they render on one
+    # Per-line font size: CJK lines shrink-to-fit so they render on one
     # visual line (ruby positions are computed from unwrapped widths).
+    # Latin lines are NOT adaptive (no shrink; they wrap naturally) and
+    # carry a fixed size offset vs CJK at the same scale.
     line_fs = []
     for _l in lines:
-        _tw = _text_width(_l["text"], fs_main)
-        if _tw > 1200:
-            line_fs.append(max(14, int(fs_main * 1200 / _tw)))
+        if _contains_cjk(_l["text"]):
+            _tw = _text_width(_l["text"], fs_main)
+            if _tw > avail_w:
+                line_fs.append(max(14, int(fs_main * avail_w / _tw)))
+            else:
+                line_fs.append(fs_main)
         else:
-            line_fs.append(fs_main)
+            line_fs.append(fs_main + max(2, int(round(_LATIN_SIZE_OFFSET * scale))))
 
     def _ruby_events(i, seg_start, seg_end, y_from, y_to, moving, kind):
         if not ruby_per_line or not ruby_per_line[i]:
@@ -1662,42 +1787,67 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
         text = lines[i]["text"]
         lfs = line_fs[i]
         dy = lfs + 10
-        total_w = _text_width(text, lfs)
+        fk = _line_font_key(text)
+        fam = _FONT_FAMILY[fk]
+        total_w = _text_width(text, lfs, script=fk)
         out = []
         for cs, clen, reading, ts, te in ruby_per_line[i]:
-            gw = _text_width(text[cs:cs + clen], lfs)
-            pw = _text_width(text[:cs], lfs)
-            cx = int(round(_ASS_PLAY_X - total_w / 2 + pw + gw / 2))
-            if moving:
-                tag = "\\move(%d,%d,%d,%d,0,%d)" % (cx, y_from - dy, cx, y_to - dy, shift_ms)
+            pw = _text_width(text[:cs], lfs, script=fk)
+            seg_text = text[cs:cs + clen]
+            # Per-character events when the reading splits into as many
+            # syllables as original-script characters (Chinese pinyin):
+            # each syllable centers over its own character.
+            syllables = reading.split(" ")
+            char_positions = [j for j, ch in enumerate(seg_text) if ch != " "]
+            subs = []  # (cx, reading, ts, te)
+            if len(syllables) == len(char_positions) and len(syllables) > 1:
+                widths = [_text_width(ch, lfs, script=fk) for ch in seg_text]
+                run_x = 0.0
+                x_starts = []
+                for wch in widths:
+                    x_starts.append(run_x)
+                    run_x += wch
+                ns = len(syllables)
+                for si, j in enumerate(char_positions):
+                    cx = int(round(play_x - total_w / 2 + pw + x_starts[j] + widths[j] / 2))
+                    sts = ts + (te - ts) * si / ns
+                    ste = ts + (te - ts) * (si + 1) / ns
+                    subs.append((cx, syllables[si], sts, ste))
             else:
-                tag = "\\pos(%d,%d)" % (cx, y_from - dy)
-            esc = _escape_ass_text(reading)
-            if kind == "current":
-                # Karaoke sweep synced to the span's sung window.
-                lead = max(0, int(round((ts - seg_start) * 100)))
-                dur = max(1, int(round((te - ts) * 100)))
-                body_txt = ("{\\kf%d} " % lead if lead > 1 else "") + "{\\kf%d}%s" % (dur, esc)
-                txt = "{%s\\fs%d\\alpha&H26&}%s" % (tag, ruby_fs, body_txt)
-            elif kind == "retained":
-                txt = "{%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (tag, ruby_fs, esc)
-            else:  # preview
-                txt = "{%s\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (tag, ruby_fs, esc)
-            out.append((seg_start, seg_end, txt, True, 0))
+                gw = _text_width(seg_text, lfs, script=fk)
+                cx = int(round(play_x - total_w / 2 + pw + gw / 2))
+                subs.append((cx, reading, ts, te))
+            for cx, sub_reading, sts, ste in subs:
+                if moving:
+                    tag = "\\move(%d,%d,%d,%d,0,%d)" % (cx, y_from - dy, cx, y_to - dy, shift_ms)
+                else:
+                    tag = "\\pos(%d,%d)" % (cx, y_from - dy)
+                esc = _escape_ass_text(sub_reading)
+                if kind == "current":
+                    lead = max(0, int(round((sts - seg_start) * 100)))
+                    dur = max(1, int(round((ste - sts) * 100)))
+                    body_txt = ("{\\kf%d} " % lead if lead > 1 else "") + "{\\kf%d}%s" % (dur, esc)
+                    txt = "{%s\\fn%s\\fs%d\\alpha&H26&}%s" % (tag, fam, ruby_fs, body_txt)
+                elif kind == "retained":
+                    txt = "{%s\\fn%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (tag, fam, ruby_fs, esc)
+                else:  # preview
+                    txt = "{%s\\fn%s\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (tag, fam, ruby_fs, esc)
+                out.append((seg_start, seg_end, txt, True, 0))
         return out
 
     for i, line in enumerate(lines):
         start = float(line["start"])
         end = float(line["end"])
         body = _escape_ass_text(line["text"])
+        fname = _FONT_FAMILY[_line_font_key(line["text"])]
         # Preview segment: static in the bottom (next) slot during the
         # previous line (mode >= 2). Absolute \pos, no margins — wrapped
         # lines anchor-grow cleanly from the slot baseline.
         if mode >= 2 and i > 0:
             ps = float(lines[i - 1]["start"])
             if ps < start - 0.05:
-                text = "{\\pos(%d,%d)\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (
-                    _ASS_PLAY_X, y_bottom, line_fs[i], body)
+                text = "{\\pos(%d,%d)\\fn%s\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (
+                    play_x, y_bottom, fname, line_fs[i], body)
                 events.append((ps, start, text, True, 0))
                 events.extend(_ruby_events(i, ps, start, y_bottom, y_bottom, False, "preview"))
         # Current segment: held through the gap until the next line
@@ -1711,10 +1861,10 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
         cur_text = _karaoke_current_text(line)
         if mode >= 2 and i > 0:
             move = "\\move(%d,%d,%d,%d,0,%d)" % (
-                _ASS_PLAY_X, y_bottom, _ASS_PLAY_X, y_mid, shift_ms)
-            cur_text = "{%s\\fs%d}%s" % (move, line_fs[i], cur_text)
+                play_x, y_bottom, play_x, y_mid, shift_ms)
+            cur_text = "{%s\\fn%s\\fs%d}%s" % (move, fname, line_fs[i], cur_text)
         else:
-            cur_text = "{\\pos(%d,%d)\\fs%d}%s" % (_ASS_PLAY_X, y_mid, line_fs[i], cur_text)
+            cur_text = "{\\pos(%d,%d)\\fn%s\\fs%d}%s" % (play_x, y_mid, fname, line_fs[i], cur_text)
         events.append((start, seg_end, cur_text, True, 0))
         if mode >= 2 and i > 0:
             events.extend(_ruby_events(i, start, seg_end, y_bottom, y_mid, True, "current"))
@@ -1728,8 +1878,8 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0):
             re_ = float(lines[i + 2]["start"]) if i + 2 < n else float(lines[i + 1]["end"])
             if re_ > rs + 0.05:
                 move = "\\move(%d,%d,%d,%d,0,%d)" % (
-                    _ASS_PLAY_X, y_mid, _ASS_PLAY_X, y_top, shift_ms)
-                text = "{%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (move, line_fs[i], body)
+                    play_x, y_mid, play_x, y_top, shift_ms)
+                text = "{%s\\fn%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (move, fname, line_fs[i], body)
                 events.append((rs, re_, text, True, 0))
                 events.extend(_ruby_events(i, rs, re_, y_mid, y_top, True, "retained"))
     events.sort(key=lambda e: e[0])
@@ -1821,10 +1971,10 @@ def _vtt_to_events(text):
     return events
 
 
-def _write_ass(events, path, fontsize=52):
+def _write_ass(events, path, fontsize=52, play_res_x=1280):
     header = (
         "[Script Info]\nTitle: SYTKTV\nScriptType: v4.00+\n"
-        "PlayResX: 1280\nPlayResY: 720\n\n"
+        f"PlayResX: {int(play_res_x)}\nPlayResY: 720\n\n"
         "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, "
         "SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
