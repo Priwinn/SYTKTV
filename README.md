@@ -8,7 +8,7 @@ A small Python utility that queues content from YouTube and Spotify playlists an
 - 🎵 Fetches tracks from public Spotify playlists
 - 🎲 Small GUI showing the upcoming queue, supports shuffle, drag-reorder, and play/pause controls
 - 🌐 Opens YouTube videos and Spotify songs in your default browser and (optionally) focuses the Spotify desktop app to show lyrics
-- ✨ Integrates with Karaoke Monster (browser extension) for voice removal and lyrics display when available
+- ✨ Built-in SYTKTV Lyrics browser extension: synced lyric overlay on YouTube (Musixmatch / LRCLIB / YouTube CC sources, CJK romanization) that also reports seek/pause/end back to the app so playback stays in sync when you use the YouTube UI directly
 - 💾 Persists a play-count file so tracks with the lowest counts are prioritized (delete the file to reset)
 - Live voice removal using demucs
 
@@ -75,17 +75,32 @@ In order to use extended lyrics options, including romanization of Korean, Chine
 
 https://github.com/Priwinn/extendedLyrics
 
-### 5. Install Karaoke Monster and uBlock origin lite (Optional)
+### 5. Install the SYTKTV Lyrics extension (recommended)
 
-Make sure the karaoke monster extension is the first extension to the left of the extension icon (you might still need to adjust pixel values in vr methods)
+The `extension/` folder in this repo is a Chrome/Chromium extension that shows synced lyrics over YouTube videos and reports transport events (seek / pause / video ended) to the Python app on `127.0.0.1:8765`, so the app can resync its playback timing when you scrub or pause in the YouTube UI instead of the SYTKTV UI.
 
-https://chromewebstore.google.com/detail/karaoke-monster/impekelmmfmbnjfjadmjnfclgkacaekn
-https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh
+1. Open `chrome://extensions` (or `edge://extensions`)
+2. Enable **Developer mode** (top-right toggle)
+3. Click **Load unpacked** and select this repo's `extension/` folder
+4. Pin the extension if you want quick access to its settings popup (lyrics on/off, source, size, offsets)
 
-### 6. Install VB-Cable (Optional)
+**Grant local-network access (important):** the extension talks to the Python app on your own machine (`127.0.0.1`). The first time a YouTube video plays while SYTKTV is running, Chrome may show a prompt like *"www.youtube.com wants to communicate with devices on your local network"* — click **Allow**. This permission is what lets the extension sync seeks/pauses and tell the app when a video ends (which is where next-track advancement comes from now).
+
+If you dismissed or blocked the prompt, nothing breaks loudly — lyrics still show, but manual seeks/pauses in the YouTube UI won't resync the app, and YouTube tracks won't auto-advance (Spotify tracks are unaffected). To fix: click the tune/lock icon in the address bar on a YouTube tab → **Site settings** → **Local network access** → **Allow**, then reload the video.
+
+**Optional: AI title parsing.** Some YouTube titles are hard to parse heuristically (trailers, label channels, unusual formats). The extension can optionally ask an LLM to extract artist + title first, then use that as the primary lyrics search pair (heuristics remain the fallback, and search results are still validated as usual). The SYTKTV app itself serves the parse calls on its local bridge — no separate deployment: get a free API key at https://aistudio.google.com/apikey, put `GEMINI_API_KEY=...` in `.env` (optional `SYTKTV_PARSE_MODEL`, default `gemma-4-26b-a4b-it`), and restart the app. The extension popup's **AI parse endpoint** is prefilled with the local bridge (`http://127.0.0.1:8765/sytktv`). Only works while the app is running; otherwise it silently falls back to heuristics. Alternatively, paste the key into the popup's **Google API key** field to call Gemini directly from the extension (works without the app running; the key is then stored in your browser profile — treat it as a secret and use a dedicated key). Clear the endpoint field (or type `off`) to disable.
+
+Privacy/cost notes: the video title, channel name, and description are sent to the local SYTKTV app and then to Google's Gemini API; nothing is sent anywhere else. Free-tier quotas are ample for personal use.
+
+### 6. Install VB-Cable and SoundVolumeView (Optional, for Demucs voice removal)
 
 If you want to use the demucs voice removal you will need to install VB-cable
 https://vb-audio.com/Cable/
+
+For automatic per-app audio routing to the cable when VR voice removal is turned on, also place NirSoft's `SoundVolumeView.exe` in the repo's `tools/` folder (or set `SYTKTV_SVV_PATH` in `.env`):
+https://www.nirsoft.net/utils/sound_volume_view.html
+
+Set `SYTKTV_AUTO_ROUTE=0` in `.env` to disable automatic routing and route audio manually instead.
 
 ## Usage
 
@@ -102,7 +117,7 @@ python playlist_player.py
 
 A "Next Up" window opens automatically to show the upcoming queue and controls.
 
-- NEW: spotify desktop mode, we needed to play on browser only because we used karaokemonster for voice removal. With Demucs we can use the desktop app. Click on Voice Mixer to launch demucs. Don't forget to set spotify output to the VB cable input 
+- Spotify desktop mode: with Demucs voice removal we can use the desktop app instead of browser playback. Click **VR ON** in the Next Up window to launch Demucs voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
 
 ## How It Works
 
@@ -114,6 +129,7 @@ A "Next Up" window opens automatically to show the upcoming queue and controls.
 ## Requirements
 
 - Python 3.10+
+- Chrome/Edge/Chromium with the SYTKTV Lyrics extension (step 5) for YouTube lyrics + sync
 - Spotify Desktop App (for Spotify lyrics, optional)
 - Internet connection
 - Spotify Developer account (free) for API credentials
@@ -127,11 +143,12 @@ A "Next Up" window opens automatically to show the upcoming queue and controls.
 - Avoid messing with the fullscreen, as a rule of thumb fullscreen should be active at all times. Tip: use Alt+TAB and/or a second monitor to interact with the menu
 - Youtube lyrics are not very reliable, it works best with official MVs that do not include non-music segments in the middle of the video (initial or tailing ones can be adjusted using the track delay)
 - Rule of thumb: if the lyrics are more important than the video use spotify, otherwise use youtube
-- The app sets a timer to in order to know when to play the next song. Thus users should only pause and play using the GUI
+- Next-track advancement is driven by playback state, not a wall-clock timer: YouTube tracks advance when the SYTKTV Lyrics extension reports the video ended (requires the extension + local-network permission, step 5), and Spotify tracks advance when the API reports the track ended. Scrubbing, rewinding, or pausing directly in the YouTube UI is fine — the extension resyncs the app automatically. A generous watchdog timer remains only as a fallback if the extension is absent.
+- If YouTube tracks stop auto-advancing, check step 5: the browser's local-network permission for YouTube was probably denied.
 
 ## Test environment
 This app was tested with Windows 11 with display resolution of 1920x1080 and scale 125%.
 
 ## Disclaimer
 
-This app was majorly coded with the help of Copilot using Opus 4.5 and GPT5 mini, as such, it is very rough around the edges.
+This app was majorly vibecoded, as such, it is very rough around the edges.
