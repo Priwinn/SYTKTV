@@ -1,5 +1,7 @@
 """Tkinter Next Up window for playlist player."""
 
+import ctypes
+import sys
 import threading
 import types
 from typing import Optional
@@ -29,6 +31,73 @@ def _make_qr_image(url: str, target_px: int = 360):
     modules = qr.modules_count + 2 * border
     qr.box_size = max(1, round(target_px / modules))
     return qr.make_image(fill_color="black", back_color="white").convert("RGB")
+
+
+def _secondary_monitor_rect():
+    """(left, top, right, bottom) of the first non-primary monitor, or
+    None when running single-monitor / non-Windows / enumeration fails."""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        class _RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long),
+            ]
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT),
+                ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong),
+            ]
+
+        rects = []
+        CB = ctypes.WINFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.POINTER(_RECT), ctypes.c_void_p,
+        )
+
+        def _cb(hmon, _hdc, _lprc, _data):
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                r = info.rcMonitor
+                rects.append(((r.left, r.top, r.right, r.bottom), bool(info.dwFlags & 1)))
+            return 1
+
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, CB(_cb), None)
+        for rect, is_primary in rects:
+            if not is_primary:
+                return rect
+    except Exception:
+        return None
+    return None
+
+
+def _maximize_on_monitor(root, rect):
+    """Place root on rect's monitor and maximize it there (windowed).
+
+    Tk's state("zoomed") alone maximizes on the PRIMARY monitor even
+    when geometry pointed at a secondary, so after positioning we move
+    the HWND with SetWindowPos and ShowWindow(SW_MAXIMIZE), which
+    maximizes on the monitor the window is currently on."""
+    left, top, right, bottom = rect
+    root.geometry(f"{right - left}x{bottom - top}{left:+d}{top:+d}")
+    root.update_idletasks()
+    root.deiconify()
+    root.update_idletasks()
+    try:
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        ctypes.windll.user32.SetWindowPos(
+            hwnd, 0, left, top, right - left, bottom - top, 0x0004  # SWP_NOZORDER
+        )
+        ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+    except Exception:
+        try:
+            root.state("zoomed")
+        except Exception:
+            pass
+    root.update_idletasks()
 
 
 class Menu:
@@ -261,7 +330,17 @@ class Menu:
 		try:
 			self.root = tk.Tk()
 			self.root.title("Next Up")
-			self.root.geometry("1240x680")
+			_rect = _secondary_monitor_rect()
+			if _rect is not None:
+				# Secondary screen available: place there and maximize
+				# (windowed, not fullscreen). Signed offsets must use
+				# {value:+d} formatting ("1350x2400-1350-246"); writing
+				# "+-1350" is unparseable by Tk and it falls back to the
+				# primary monitor.
+				self.root.withdraw()
+				_maximize_on_monitor(self.root, _rect)
+			else:
+				self.root.geometry("1240x680")
 
 			# Top area: always-visible "Next" label
 			top_font = tkfont.Font(size=36, weight="bold")
