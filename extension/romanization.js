@@ -45,11 +45,38 @@
     // NOTE: no entry for 20 (ㅆ) — it liaisons as a single final (onset ㅆ),
     // matching the reference implementation's behavior.
   };
+  // Standard Pronunciation Art.20 exceptions: ㄴ+ㄹ is pronounced ㄴ+ㄴ
+  // (not liquidized to ㄹ+ㄹ) in these Sino-Korean words (신문로 etc.).
+  const N_R_TO_N_WORDS = [
+    "의견란", "임진란", "생산량", "결단력", "공권력", "동원령",
+    "상견례", "횡단로", "이원론", "입원료", "구근류", "신문로",
+  ];
   function hangulRunRomaji(run) {
     const syl = [...run].map((ch) => {
       const cp = ch.codePointAt(0) - 0xac00;
       return { i: Math.floor(cp / 588), m: Math.floor((cp % 588) / 28), f: cp % 28 };
     });
+    // Boundary indices (left syllable of the pair) where ㄴ+ㄹ stays ㄴ+ㄴ.
+    const nRBoundary = new Set();
+    for (const word of N_R_TO_N_WORDS) {
+      let start = run.indexOf(word);
+      while (start !== -1) {
+        for (let off = 0; off < word.length - 1; off++) {
+          if (syl[start + off].f === 4 && syl[start + off + 1].i === 5) {
+            nRBoundary.add(start + off);
+          }
+        }
+        start = run.indexOf(word, start + 1);
+      }
+    }
+    // 잡+히/혀 aspiration boundary (잡혀 [자펴] japyeo; nouns keep ㅎ).
+    const hAspBoundary = new Set();
+    for (let idx = 0; idx < run.length - 1; idx++) {
+      if (run[idx] === "잡" && syl[idx].f === 17 && syl[idx + 1].i === 18 &&
+          (syl[idx + 1].m === 6 || syl[idx + 1].m === 20)) {
+        hAspBoundary.add(idx);
+      }
+    }
     for (let idx = 0; idx < syl.length; idx++) {
       const s = syl[idx];
       const nxt = syl[idx + 1] || null;
@@ -85,19 +112,64 @@
           s.f = without[s.f];
         }
       }
+      // 2.5) Palatalization before ㅣ (Art.17): ㄷ/ㅌ/ㅅ finals move to
+      // the next onset as ㅈ/ㅊ; ㄷ before 히 becomes ㅊ.
+      if (nxt && nxt.m === 20) {
+        if (nxt.i === 11 && s.f === 7) { s.f = 0; nxt.i = 12; }
+        else if (nxt.i === 11 && (s.f === 25 || s.f === 19)) { s.f = 0; nxt.i = 14; }
+        else if (nxt.i === 11 && s.f === 13) { s.f = 8; nxt.i = 14; }
+        else if (nxt.i === 18 && s.f === 7) { s.f = 0; nxt.i = 14; }
+      }
+      if (hAspBoundary.has(idx) && nxt) {
+        // 잡혀 -> 자펴: ㅂ+ㅎ merge to ㅍ (renders p, ㅎ dropped).
+        s.f = 0;
+        nxt.i = 17;
+      }
       // 3) Double-final liaison: second half moves to next onset.
       if (DOUBLE_FINAL[s.f] && nxt && nxt.i === 11) {
         const [first, second] = DOUBLE_FINAL[s.f];
         s.f = first;
         nxt.i = FINAL_TO_INITIAL[second];
       }
-      // 4) Single-final liaison: final moves to next onset (except ㅇ).
+      // 4) Assimilation (Art.18-20):
+      // - ㄹ onset after a final: ㄴ-final liquidizes to ㄹ (Art.20,
+      //   unless an exception word), after ㅁ/ㅇ finals becomes ㄴ
+      //   (Art.19), after ㄱ/ㅂ finals becomes ㄴ and the final
+      //   nasalizes to ㅇ/ㅁ.
+      // - Obstruent final (ㄱ/ㄷ/ㅂ) before a ㄴ/ㅁ onset nasalizes
+      //   to ㅇ/ㄴ/ㅁ (Art.18).
+      // - ㄹ final before a ㄴ onset: the ㄴ becomes ㄹ (Art.20).
+      if (nxt) {
+        if (nxt.i === 5) {
+          if (s.f === 4) {
+            if (nRBoundary.has(idx)) nxt.i = 2;
+            else s.f = 8;
+          } else if (s.f === 16 || s.f === 21) {
+            nxt.i = 2;
+          } else if (s.f === 1) {
+            s.f = 21;
+            nxt.i = 2;
+          } else if (s.f === 17) {
+            s.f = 16;
+            nxt.i = 2;
+          }
+        } else if ((nxt.i === 2 || nxt.i === 6) && (s.f === 1 || s.f === 7 || s.f === 17)) {
+          s.f = { 1: 21, 7: 4, 17: 16 }[s.f];
+        } else if (s.f === 8 && nxt.i === 2) {
+          nxt.i = 5;
+        }
+      }
+      // 5) Single-final liaison: final moves to next onset (except ㅇ).
       if (nxt && beforeV && nxt.i === 11 && s.f !== 21 && s.f !== 0) {
         nxt.i = FINAL_TO_INITIAL[s.f];
         s.f = 0;
       }
     }
-    return syl.map((s) => INITIAL[s.i] + MEDIAL[s.m] + (CODA7[s.f] !== undefined ? CODA7[s.f] : FINAL[s.f] || ""));
+    // ㄹ onset after a ㄹ coda renders l (RR: ㄹㄹ -> ll).
+    return syl.map((s, idx) => {
+      const init = (s.i === 5 && idx > 0 && syl[idx - 1].f === 8) ? "l" : INITIAL[s.i];
+      return init + MEDIAL[s.m] + (CODA7[s.f] !== undefined ? CODA7[s.f] : FINAL[s.f] || "");
+    });
   }
 
   // --- Kana (Hepburn; katakana folded to hiragana by codepoint - 0x60) ---

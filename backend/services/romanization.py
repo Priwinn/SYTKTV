@@ -82,12 +82,47 @@ _DOUBLE_FINAL = {
 }
 
 
+# Standard Pronunciation Art.20 exceptions: ㄴ+ㄹ is pronounced ㄴ+ㄴ
+# (not liquidized to ㄹ+ㄹ) in these Sino-Korean words (신문로 etc.).
+_N_R_TO_N_WORDS = (
+    "의견란", "임진란", "생산량", "결단력", "공권력", "동원령",
+    "상견례", "횡단로", "이원론", "입원료", "구근류", "신문로",
+)
+
+
 def _hangul_run_romaji(run):
-    """Port of extension hangulRunRomaji (contextual RR)."""
+    """Port of extension hangulRunRomaji (contextual RR).
+
+    Standard Pronunciation rules applied syllable-by-syllable: final
+    neutralization, ㅎ handling, palatalization before ㅣ (Art.17),
+    nasalization of obstruent finals before ㄴ/ㅁ (Art.18), ㄹ onset
+    becoming ㄴ after nasal/obstruent finals (Art.19), liquidization
+    of adjacent ㄴ/ㄹ (Art.20), double/single final liaison. ㄹ is
+    r before a vowel and l before a consonant/finally; a ㄹ onset
+    following a ㄹ coda (incl. liquidized ones) renders l, giving
+    the RR ㄹㄹ -> ll transcription (설날 seollal, 빨리 ppalli).
+    Tensification is not transcribed, per RR rules."""
     syl = []
     for ch in run:
         cp = ord(ch) - 0xAC00
         syl.append({"i": cp // 588, "m": (cp % 588) // 28, "f": cp % 28})
+    # Boundary indices (left syllable of the pair) where ㄴ+ㄹ stays ㄴ+ㄴ.
+    n_r_boundary = set()
+    for word in _N_R_TO_N_WORDS:
+        start = run.find(word)
+        while start != -1:
+            for off in range(len(word) - 1):
+                a, b = syl[start + off], syl[start + off + 1]
+                if a["f"] == 4 and b["i"] == 5:
+                    n_r_boundary.add(start + off)
+            start = run.find(word, start + 1)
+    # 잡+히/혀 aspiration boundary (잡혀 [자펴] japyeo; nouns like 묵호
+    # keep ㅎ, so this stays stem-specific).
+    h_asp_boundary = {
+        idx for idx in range(len(run) - 1)
+        if run[idx] == "잡" and syl[idx]["f"] == 17
+        and syl[idx + 1]["i"] == 18 and syl[idx + 1]["m"] in (6, 20)
+    }
     for idx, s in enumerate(syl):
         nxt = syl[idx + 1] if idx + 1 < len(syl) else None
         before_c = s["f"] != 0 and nxt is not None and nxt["i"] != 11
@@ -123,17 +158,67 @@ def _hangul_run_romaji(run):
                     s["f"] = 0
             else:
                 s["f"] = without[s["f"]]
+        # 2.5) Palatalization before ㅣ (Art.17): ㄷ/ㅌ/ㅅ finals move to
+        # the next onset as ㅈ/ㅊ; ㄷ before 히 becomes ㅊ.
+        if nxt is not None and nxt["m"] == 20:
+            if nxt["i"] == 11 and s["f"] == 7:
+                s["f"] = 0
+                nxt["i"] = 12
+            elif nxt["i"] == 11 and s["f"] in (25, 19):
+                s["f"] = 0
+                nxt["i"] = 14
+            elif nxt["i"] == 11 and s["f"] == 13:
+                s["f"] = 8
+                nxt["i"] = 14
+            elif nxt["i"] == 18 and s["f"] == 7:
+                s["f"] = 0
+                nxt["i"] = 14
+        if idx in h_asp_boundary and nxt is not None:
+            # 잡혀 -> 자펴: ㅂ+ㅎ merge to ㅍ (renders p, ㅎ dropped).
+            s["f"] = 0
+            nxt["i"] = 17
+        # 3) Double-final liaison: second half moves to next onset.
         if s["f"] in _DOUBLE_FINAL and nxt is not None and nxt["i"] == 11:
             first, second = _DOUBLE_FINAL[s["f"]]
             s["f"] = first
             nxt["i"] = _FINAL_TO_INITIAL[second]
+        # 4) Assimilation (Art.18-20):
+        # - ㄹ onset after a final: ㄴ-final liquidizes to ㄹ (Art.20,
+        #   unless an exception word), after ㅁ/ㅇ finals becomes ㄴ
+        #   (Art.19), after ㄱ/ㅂ finals becomes ㄴ and the final
+        #   nasalizes to ㅇ/ㅁ.
+        # - Obstruent final (ㄱ/ㄷ/ㅂ) before a ㄴ/ㅁ onset nasalizes
+        #   to ㅇ/ㄴ/ㅁ (Art.18).
+        # - ㄹ final before a ㄴ onset: the ㄴ becomes ㄹ (Art.20).
+        if nxt is not None:
+            if nxt["i"] == 5:
+                if s["f"] == 4:
+                    if idx in n_r_boundary:
+                        nxt["i"] = 2
+                    else:
+                        s["f"] = 8
+                elif s["f"] in (16, 21):
+                    nxt["i"] = 2
+                elif s["f"] == 1:
+                    s["f"] = 21
+                    nxt["i"] = 2
+                elif s["f"] == 17:
+                    s["f"] = 16
+                    nxt["i"] = 2
+            elif nxt["i"] in (2, 6) and s["f"] in (1, 7, 17):
+                s["f"] = {1: 21, 7: 4, 17: 16}[s["f"]]
+            elif s["f"] == 8 and nxt["i"] == 2:
+                nxt["i"] = 5
+        # 5) Single-final liaison: final moves to next onset (except ㅇ).
         if nxt is not None and before_v and nxt["i"] == 11 and s["f"] not in (21, 0):
             nxt["i"] = _FINAL_TO_INITIAL[s["f"]]
             s["f"] = 0
-    return [
-        _INITIAL[s["i"]] + _MEDIAL[s["m"]] + _CODa7.get(s["f"], _FINAL[s["f"]] or "")
-        for s in syl
-    ]
+    tokens = []
+    for idx, s in enumerate(syl):
+        # ㄹ onset after a ㄹ coda renders l (RR: ㄹㄹ -> ll).
+        init = "l" if (s["i"] == 5 and idx > 0 and syl[idx - 1]["f"] == 8) else _INITIAL[s["i"]]
+        tokens.append(init + _MEDIAL[s["m"]] + _CODa7.get(s["f"], _FINAL[s["f"]] or ""))
+    return tokens
 
 
 def _is_hangul(ch):
@@ -168,9 +253,172 @@ def _kana_at(chars, i, kana, combos):
     return kana[folded], 1
 
 
-def romanize_groups(text):
+_pykakasi = None
+_pykakasi_failed = False
+
+
+def _get_pykakasi():
+    global _pykakasi, _pykakasi_failed
+    if _pykakasi is not None or _pykakasi_failed:
+        return _pykakasi
+    try:
+        from pykakasi import kakasi
+
+        _pykakasi = kakasi()
+    except Exception:
+        _pykakasi_failed = True
+    return _pykakasi
+
+
+def _hira_to_romaji(hira, tables, last_vowel):
+    """Hepburn romaji for a hiragana string (kanaAt logic with combos,
+    sokuon doubling, long-vowel macron). Returns (romaji, last_vowel)."""
+    kana_map = tables["kana"]
+    combos = tables["kana_combo"]
+    macron = tables["macron"]
+    chars = list(hira)
+    out = []
+    i = 0
+    while i < len(chars):
+        ch = chars[i]
+        if ch == "ー":
+            rom = macron.get(last_vowel) if last_vowel else None
+            if rom:
+                out.append(rom)
+            i += 1
+            continue
+        if ch in ("っ", "ッ"):
+            nxt = _kana_at(chars, i + 1, kana_map, combos)
+            if nxt and nxt[0] and not re.match(r"[aeiou]", nxt[0]):
+                out.append(nxt[0][0])
+            i += 1
+            continue
+        u = _kana_at(chars, i, kana_map, combos)
+        if not u:
+            out.append(ch)
+            i += 1
+            continue
+        rom = u[0]
+        out.append(rom)
+        v = re.findall(r"[aeiouāīūēō]", rom)
+        if v:
+            last_vowel = v[-1]
+        i += u[1]
+    # Normalize long-o notation: とおり (toori) and とうり (touri) are
+    # the same ō spelled two ways depending on pykakasi's kana choice;
+    # our convention writes ō as "ou" (toukyou, kinou, joshou).
+    return "".join(out).replace("oo", "ou"), last_vowel
+
+
+def _ja_groups_pykakasi(text, tables):
+    """Japanese groups via pykakasi morphological segmentation:
+    one ruby group per segment with context-correct readings."""
+    kakasi = _get_pykakasi()
+    if kakasi is None:
+        return None
+    try:
+        parts = kakasi.convert(text)
+    except Exception:
+        return None
+    if "".join(p["orig"] for p in parts) != text:
+        return None  # segmentation must partition the input exactly
+    roms = []
+    last_vowel = ""
+    for idx, p in enumerate(parts):
+        orig = p["orig"]
+        rom, last_vowel = _hira_to_romaji(p["hira"], tables, last_vowel)
+        # Particle pronunciations differ from dictionary kana readings:
+        # は wa, へ e, を o — standalone, segment-initial (をしよう・へと
+        # style segments pykakasi did not attach to the preceding noun),
+        # or segment-final.
+        if orig == "は":
+            rom = "wa"
+        elif orig == "へ":
+            rom = "e"
+        elif orig == "を":
+            rom = "o"
+        elif orig.startswith("を") and rom.startswith("wo"):
+            rom = "o" + rom[2:]
+        elif (orig.startswith("へ") and len(orig) > 1
+              and orig[1] in "ともはにをのやが" and rom.startswith("he")):
+            rom = "e" + rom[2:]
+        elif orig.endswith("へ") and rom.endswith("he") and not orig.startswith("へ"):
+            # Noun+へ merged into one segment (のもとへ, 彼方へ).
+            rom = rom[:-2] + "e"
+        elif orig.endswith("を") and rom.endswith("wo"):
+            rom = rom[:-2] + "o"
+        elif orig.endswith("は") and rom.endswith("ha") and (
+            any(_is_han(c) for c in orig)
+            or orig.endswith(("では", "までは", "からは", "とは", "には"))
+            or (idx > 0 and len(orig) <= 3 and orig[0] in "でにとはがもへやかま")
+        ):
+            # Segment-final は as particle (君は-style merges, particle
+            # chains like では/までは). All-kana stems ending in は
+            # (ははは laughter, はは mother) keep their ha.
+            rom = rom[:-2] + "wa"
+        # 一日 = tsuitachi (1st of month) by default, but ichinichi
+        # (one day) in duration contexts (…周期を一日で息しよう).
+        if orig in ("一日", "一日で"):
+            _prev = [q["orig"] for q in parts[:idx]]
+            _prev_text = "".join(_prev)
+            _nxt = parts[idx + 1]["orig"] if idx + 1 < len(parts) else ""
+            _nxt2 = parts[idx + 2]["orig"] if idx + 2 < len(parts) else ""
+            _dur = (
+                "周期" in _prev_text
+                or any(o.endswith("年") for o in _prev)
+                or _prev_text.endswith("年")
+            )
+            # Collocation 一日で息… (in one day, breathe) is ichinichi
+            # even when ASR line-splitting hid the 周期 context.
+            _iki = (
+                (orig == "一日" and _nxt.startswith("で") and _nxt2.startswith("息"))
+                or (orig == "一日で" and _nxt.startswith("息"))
+            )
+            _de_ok = _nxt.startswith("で") or orig == "一日で"
+            if _de_ok and (_dur or _iki):
+                rom = "ichinichi" + rom[len("tsuitachi"):] if rom.startswith("tsuitachi") else rom
+        # 君: pronoun (kimi) at sentence start / before a particle /
+        # after verb-adjective endings; honorific suffix (kun) after a
+        # name (pykakasi gives kun always).
+        if orig == "君":
+            prev = parts[idx - 1] if idx > 0 else None
+            nxt = parts[idx + 1]["orig"] if idx + 1 < len(parts) else ""
+            prev_is_name = bool(prev) and len(prev["orig"]) >= 2 and not prev["hira"].endswith(
+                ("な", "い", "く", "る", "た", "だ", "ます", "です"))
+            if prev_is_name:
+                rom = "kun"
+            elif idx == 0 or (nxt and nxt[0] in "がはのにへともをや") or (
+                prev and prev["hira"] and prev["hira"][-1] in "なだた"
+            ):
+                rom = "kimi"
+        v = re.findall(r"[aeiouāīūēō]", rom or "")
+        if v:
+            last_vowel = v[-1]
+        roms.append(rom)
+    # Cross-segment sokuon: a segment ending in っ/ッ (持っ|て, 作っ|て)
+    # lost its doubling because the next kana is in the following
+    # segment. Append that segment's first romaji consonant here so
+    # the っ segment itself carries the geminate (mot+te).
+    for idx in range(len(parts) - 1):
+        if parts[idx]["hira"].endswith(("っ", "ッ")):
+            nxt_rom = roms[idx + 1] or ""
+            if nxt_rom and not re.match(r"[aeiouāīūēō]", nxt_rom):
+                roms[idx] = (roms[idx] or "") + nxt_rom[0]
+    groups = []
+    pos = 0
+    for p, rom in zip(parts, roms):
+        orig = p["orig"]
+        groups.append((orig, rom or None, pos, len(orig)))
+        pos += len(orig)
+    return groups
+
+
+def romanize_groups(text, mode=None):
     """Extension annotate() grouping without HTML: returns list of
-    (base, reading_or_None, char_start, char_len) covering CJK groups."""
+    (base, reading_or_None, char_start, char_len) covering CJK groups.
+    mode="ja" forces Japanese readings (kanji -> romaji even for
+    kanji-only fragments); mode="zh" forces Chinese (pinyin); None
+    infers from kana presence in this text (extension behavior)."""
     tables = _load_tables()
     han_map = tables["han"]
     kanji_map = tables["kanji"]
@@ -182,7 +430,16 @@ def romanize_groups(text):
     max_word_len = tables["max_word_len"]
 
     chars = list(text or "")
-    has_kana = any(_is_kana(c) for c in chars)
+    if mode == "ja":
+        has_kana = True
+    elif mode == "zh":
+        has_kana = False
+    else:
+        has_kana = any(_is_kana(c) for c in chars)
+    if has_kana:
+        ja_groups = _ja_groups_pykakasi(text or "", tables)
+        if ja_groups is not None:
+            return ja_groups
     groups = []
     last_vowel = ""
     buf_base = ""
