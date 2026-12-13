@@ -401,6 +401,12 @@ class Menu:
 			else:
 				self.root.geometry("1240x680")
 
+			# Screen-proportion UI scale: sizes derive from the target
+			# monitor width (secondary when present) relative to the
+			# 1100px design reference, clamped to [0.85, 1.35].
+			_mon_w = (_rect[2] - _rect[0]) if _rect is not None else self.root.winfo_screenwidth()
+			_ui_scale = min(1.35, max(0.85, _mon_w / 1100))
+
 			# Modern dark-flat theme (clam ttk + Segoe UI).
 			_BG = "#0a0e1e"
 			_PANEL = "#141830"
@@ -416,9 +422,9 @@ class Menu:
 				_style.theme_use("clam")
 				_style.configure("Treeview", background="#10142a", fieldbackground="#10142a", foreground=_FG, relief="flat", borderwidth=0)
 				_style.map("Treeview", background=[("selected", "#db2777")], foreground=[("selected", "#ffffff")])
-				_style.configure("Treeview.Heading", background="#221b4d", foreground="#67e8f9", font=("Bahnschrift", 14, "bold"), relief="flat", borderwidth=0)
+				_style.configure("Treeview.Heading", background="#221b4d", foreground="#67e8f9", font=("Bahnschrift", max(8, int(round(14 * _ui_scale))), "bold"), relief="flat", borderwidth=0)
 				_style.map("Treeview.Heading", background=[("active", "#2d2566")])
-				_style.configure("TCombobox", fieldbackground="#0d1128", foreground=_FG, selectbackground=_ACCENT, selectforeground="#ffffff", padding=3)
+				_style.configure("TCombobox", fieldbackground="#0d1128", foreground=_FG, selectbackground=_ACCENT, selectforeground="#ffffff", padding=(3, 9))
 				_style.map("TCombobox", fieldbackground=[("readonly", "#0d1128"), ("disabled", "#10142a")], foreground=[("readonly", _FG), ("disabled", _FG_DIM)])
 				_style.configure("VerticalScrollbar", background="#312e63", troughcolor=_BG, bordercolor=_BG, arrowcolor=_FG)
 				_style.map("VerticalScrollbar", background=[("active", "#db2777")])
@@ -426,7 +432,7 @@ class Menu:
 				pass
 
 			# Top area: always-visible "Next" label
-			top_font = tkfont.Font(family="Segoe UI Black", size=34)
+			top_font = tkfont.Font(family="Segoe UI Black", size=max(8, int(round(34 * _ui_scale))))
 			bg = self.root.cget("bg")
 
 			_top_frame = tk.Frame(self.root, bg=_BG)
@@ -440,14 +446,14 @@ class Menu:
 			self._top_shadow = _top_shadow
 			top_txt = tk.Text(_top_frame, name="nextup_top", height=2, wrap="word", font=top_font, bd=0, relief="flat")
 			top_txt.tag_configure("ctr", justify="center")
-			top_txt.tag_configure("nextpre", foreground="#f472b6", relief="raised", borderwidth=1)
+			top_txt.tag_configure("nextpre", foreground="#f472b6")
 			top_txt.config(bg=bg, fg=_FG)
 			top_txt.config(state="disabled")
 			top_txt.place(x=0, y=0, relwidth=1.0)
 			self._top_lbl = top_txt
 
 			# Neon gradient accent strip under the title (KTV marquee).
-			_strip = tk.Canvas(self.root, height=7, highlightthickness=0, bd=0, bg=_BG)
+			_strip = tk.Canvas(self.root, height=max(3, int(round(7 * _ui_scale))), highlightthickness=0, bd=0, bg=_BG)
 			_strip.pack(fill="x", padx=16, pady=(0, 6))
 
 			def _draw_strip(e=None):
@@ -455,6 +461,7 @@ class Menu:
 				if _w <= 1:
 					return
 				_strip.delete("all")
+				_hh = _strip.winfo_height() or 7
 				for _x in range(0, _w, 4):
 					_t = _x / max(1, _w - 4)
 					_r = int(34 + (244 - 34) * _t)
@@ -462,20 +469,23 @@ class Menu:
 					_b = int(238 + (182 - 238) * _t)
 					_base_c = f"#{_r:02x}{_g:02x}{_b:02x}"
 					_lite_c = f"#{int(_r + (255 - _r) * 0.45):02x}{int(_g + (255 - _g) * 0.45):02x}{int(_b + (255 - _b) * 0.45):02x}"
-					_strip.create_rectangle(_x, 0, min(_w, _x + 4), 3, fill=_lite_c, outline="")
-					_strip.create_rectangle(_x, 3, min(_w, _x + 4), 7, fill=_base_c, outline="")
+					_strip.create_rectangle(_x, 0, min(_w, _x + 4), _hh // 2, fill=_lite_c, outline="")
+					_strip.create_rectangle(_x, _hh // 2, min(_w, _x + 4), _hh, fill=_base_c, outline="")
 
 			_strip.bind("<Configure>", _draw_strip)
 
 			# Controls
-			btn_font = tkfont.Font(family="Arial Rounded MT Bold", size=14)
-			_unit_px = int(12 * btn_font.measure("0") + 20)  # one grid unit = button width incl. internal padding
+			btn_font = tkfont.Font(family="Arial Rounded MT Bold", size=max(8, int(round(14 * _ui_scale))))
+			_unit_px = int(10 * btn_font.measure("0") + 20)  # one grid unit = button width incl. internal padding
+			_btn_pady = max(6, int(round(22 * _ui_scale)))
 			btn_frame = tk.Frame(self.root)
 			btn_frame.pack(fill="x", padx=8, pady=(4, 4))
 			btn_frame2 = tk.Frame(self.root)
 			btn_frame2.pack(fill="x", padx=8, pady=(0, 8))
 			btn_frame3 = tk.Frame(self.root)
 			btn_frame3.pack(fill="x", padx=8, pady=(0, 8))
+			btn_frame_pre = tk.Frame(self.root)
+			btn_frame_pre.pack(fill="x", padx=8, pady=(0, 8))
 			btn_frame4 = tk.Frame(self.root)
 			btn_frame4.pack(fill="x", padx=8, pady=(0, 8))
 			# Centered inner rows on a common one-button-per-cell grid
@@ -485,6 +495,9 @@ class Menu:
 			_row2.pack(anchor="center")
 			_row3 = tk.Frame(btn_frame3)
 			_row3.pack(anchor="center")
+			_pre_head = tk.Frame(btn_frame_pre)
+			_pre_head.pack(anchor="center")
+			_row_pre = tk.Frame(btn_frame_pre)  # packed only when expanded
 			_row4 = tk.Frame(btn_frame4)
 			_row4.pack(anchor="center")
 			_row1 = tk.Frame(btn_frame)
@@ -493,7 +506,7 @@ class Menu:
 			frame = tk.Frame(self.root)
 			frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
-			list_font = tkfont.Font(family="Bahnschrift", size=20)
+			list_font = tkfont.Font(family="Bahnschrift", size=max(8, int(round(20 * _ui_scale))))
 
 			def _shuffle_queue():
 				try:
@@ -604,7 +617,7 @@ class Menu:
 				visuals exactly as with tk.Button, keeping their
 				hold-to-repeat logic intact."""
 
-				def __init__(self, parent, text="", command=None, font=None, width=0, padx=10, pady=12, radius=16, **kw):
+				def __init__(self, parent, text="", command=None, font=None, width=0, padx=10, pady=max(6, int(round(12 * _ui_scale))), radius=16, **kw):
 					self._text = text
 					self._command = command
 					self._font = font
@@ -617,7 +630,7 @@ class Menu:
 					self._border_hover_c = "#8b5cf6"
 					self._pressed = False
 					self._hover = False
-					_tw = font.measure(text) if font is not None else 0
+					_tw = max((font.measure(_ln) for _ln in text.split("\n")), default=0) if font is not None else 0
 					_cw = font.measure("0") if font is not None else 7
 					_lh = font.metrics("linespace") if font is not None else 20
 					self._w_px = max(_tw, int(width) * _cw) + 2 * padx
@@ -696,22 +709,26 @@ class Menu:
 				_bg, _fg, _active, _hover = _cfgs[kind]
 				w._set_style(_bg, _fg, _active, _hover)
 
-			def _labelled(parent, text, font):
+			def _labelled(parent, text, font, width_px=None, height_px=None):
 				"""Sub-frame with its caption on top; the caller packs
 				the control inside and packs the sub-frame itself at
-				the desired position in the parent row."""
-				sub = tk.Frame(parent)
+				the desired position in the parent row. width/height_px
+				fix the cell size (one grid unit) so columns align across
+				rows regardless of the control's requested width."""
+				sub = tk.Frame(parent, width=width_px or 0, height=height_px or 0)
+				if width_px:
+					sub.pack_propagate(False)
 				tk.Label(sub, text=text, font=font, anchor="center").pack(side="top", fill="x")
 				return sub
 
-			b_shuffle = RoundedButton(_row1, text="Shuffle", command=_shuffle_queue, font=btn_font, width=12, padx=10, pady=34)
-			b_next = RoundedButton(_row1, text="Next", command=_next_track, font=btn_font, width=12, padx=10, pady=34)
-			b_reset = RoundedButton(_row1, text="Reset\nCounts", command=_reset_counts, font=btn_font, width=12, padx=10, pady=34)
-			b_vron = RoundedButton(_row2, text="VR ON", command=_vr_on, font=btn_font, width=12, padx=10, pady=34)
-			b_vroff = RoundedButton(_row2, text="VR OFF", command=_vroff, font=btn_font, width=12, padx=10, pady=34)
-			b_adder = RoundedButton(_row1, text="Adder", command=_toggle_adder, font=btn_font, width=12, padx=10, pady=34)
-			b_qr = RoundedButton(_row1, text="QR", command=_toggle_qr_display, font=btn_font, width=12, padx=10, pady=34)
-			b_quit = RoundedButton(_row1, text="Quit", command=_quit_app, font=btn_font, width=12, padx=10, pady=34)
+			b_shuffle = RoundedButton(_row1, text="Shuffle", command=_shuffle_queue, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_next = RoundedButton(_row1, text="Next", command=_next_track, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_reset = RoundedButton(_row1, text="Reset\nCounts", command=_reset_counts, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_vron = RoundedButton(_row2, text="VR ON", command=_vr_on, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_vroff = RoundedButton(_row2, text="VR OFF", command=_vroff, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_adder = RoundedButton(_row1, text="Adder", command=_toggle_adder, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_qr = RoundedButton(_row1, text="QR", command=_toggle_qr_display, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_quit = RoundedButton(_row1, text="Quit", command=_quit_app, font=btn_font, width=10, padx=10, pady=_btn_pady)
 			_style_btn(b_next, "accent")
 			_style_btn(b_vron, "go")
 			_style_btn(b_quit, "danger")
@@ -723,7 +740,7 @@ class Menu:
 				_vr_devices = self.player.list_vr_output_devices()
 			except Exception:
 				_vr_devices = []
-			_vr_out_initial = "System default"
+			_vr_out_initial = "Default"
 			try:
 				_cur_idx = self.player.resolve_vr_output_index()
 				for _idx, _name in _vr_devices:
@@ -737,7 +754,7 @@ class Menu:
 			def _on_vr_out_selected(event=None):
 				try:
 					name = vr_out_var.get()
-					if name == "System default":
+					if name == "Default":
 						self.player.set_vr_output_override(None)
 						print("VR output: system default (captured at VR ON)")
 					else:
@@ -746,8 +763,14 @@ class Menu:
 				except Exception as e:
 					_report("VR output select failed", e)
 
-			_out_sub = _labelled(_row2, "Output", btn_font)
-			vr_out_combo = ttk.Combobox(_out_sub, textvariable=vr_out_var, values=["System default"] + [_n for _i, _n in _vr_devices], state="readonly", width=14, font=btn_font)
+			_tmp_oc = ttk.Combobox(self.root, values=["x"], width=10, font=btn_font)
+			self.root.update_idletasks()
+			_out_over = _tmp_oc.winfo_reqwidth() - 10 * btn_font.measure("0")
+			_out_h = _tmp_oc.winfo_reqheight()
+			_tmp_oc.destroy()
+			_out_w = max(4, int(round((_unit_px - _out_over) / btn_font.measure("0"))))
+			_out_sub = _labelled(_row2, "Output", btn_font, width_px=_unit_px, height_px=btn_font.metrics("linespace") + _out_h + 4)
+			vr_out_combo = ttk.Combobox(_out_sub, textvariable=vr_out_var, values=["Default"] + [_n for _i, _n in _vr_devices], state="readonly", width=_out_w, font=btn_font)
 			vr_out_combo.bind("<<ComboboxSelected>>", _on_vr_out_selected)
 
 			# Row 1 (transport): sequential one-unit grid cells + spacer
@@ -763,9 +786,23 @@ class Menu:
 			# standalone MixSliderUI popup drives; 0 = instrumental only,
 			# 100 = instrumental + full vocals).
 			self._vr_mix_dragging = False
-			_mix_sub = _labelled(_row2, "Voice Mix", btn_font)
+			_scale_w = max(10, int(round(34 * _ui_scale)))
+			try:
+				_tmp_sc = tk.Scale(self.root, from_=0, to=100, orient=tk.HORIZONTAL, length=100, width=_scale_w, showvalue=False)
+				self.root.update_idletasks()
+				_scale_over = _tmp_sc.winfo_reqwidth() - 100
+				_scale_h = _tmp_sc.winfo_reqheight()
+				_tmp_sc.destroy()
+			except Exception:
+				_scale_over, _scale_h = 6, _scale_w + 8
+			_mix_sub = tk.Frame(_row2, width=2 * _unit_px + 16, height=btn_font.metrics("linespace") + _scale_h + 4)
+			_mix_sub.pack_propagate(False)
 			_mix_sub.pack(side="left", padx=8, pady=3)
-			self._vr_mix_value_lbl = tk.Label(_mix_sub, text="", font=btn_font, width=4, anchor="w")
+			_mix_top = tk.Frame(_mix_sub)
+			_mix_top.pack(side="top", fill="x")
+			tk.Label(_mix_top, text="Voice Mix", font=btn_font, anchor="w").pack(side="left")
+			self._vr_mix_value_lbl = tk.Label(_mix_top, text="", font=btn_font, width=4, anchor="e")
+			self._vr_mix_value_lbl.pack(side="right", padx=2)
 			try:
 				_mix_controller = self.player.get_demucs_mix_controller()
 
@@ -777,18 +814,23 @@ class Menu:
 					except Exception as e:
 						_report("Voice mix change failed", e)
 
+				_scale_w = max(10, int(round(34 * _ui_scale)))
+				_tmp_sc = tk.Scale(self.root, from_=0, to=100, orient=tk.HORIZONTAL, length=100, width=_scale_w, showvalue=False)
+				self.root.update_idletasks()
+				_scale_over = _tmp_sc.winfo_reqwidth() - 100
+				_tmp_sc.destroy()
+				_tmp_sc = None  # (scale overhead measured above, before _mix_sub)
 				self._vr_mix_scale = tk.Scale(
 					_mix_sub, from_=0, to=100, orient=tk.HORIZONTAL,
-					length=max(120, 2 * (_unit_px + 16) - 16 - (4 * btn_font.measure("0") + 8)), showvalue=False, command=_on_vr_mix_change,
-					bg=_PANEL, fg=_FG, troughcolor="#312e5f",
+					length=max(120, 2 * _unit_px + 16 - _scale_over), width=_scale_w, sliderlength=max(16, int(round(30 * _ui_scale))), showvalue=False, command=_on_vr_mix_change,
+					bg="#241d4d", fg=_FG, troughcolor="#4c3a8a",
 					activebackground="#db2777", highlightthickness=0,
 					relief="flat", bd=0,
 				)
 				self._vr_mix_scale.set(int(round(_mix_controller.get_vocal_mix() * 100.0)))
 				self._vr_mix_scale.bind("<ButtonPress-1>", lambda e: setattr(self, "_vr_mix_dragging", True))
 				self._vr_mix_scale.bind("<ButtonRelease-1>", lambda e: setattr(self, "_vr_mix_dragging", False))
-				self._vr_mix_scale.pack(side="left", padx=(0, 2), pady=2)
-				self._vr_mix_value_lbl.pack(side="left", padx=2, pady=2)
+				self._vr_mix_scale.pack(side="left", padx=0, pady=2)
 				self._vr_mix_value_lbl.config(text=f"{int(round(_mix_controller.get_vocal_mix() * 100.0))}%")
 			except Exception as e:
 				_report("Embedded voice mix slider failed", e)
@@ -800,8 +842,23 @@ class Menu:
 				tk.Frame(_row2, width=_unit_px, height=2).pack(side="left", padx=8, pady=4)
 
 			# Preprocess quality selector + cache-size limit + row legend.
-			small_font = tkfont.Font(family="Bahnschrift SemiBold", size=13)
-			_combo_w = max(4, int(round((_unit_px - 4) / small_font.measure("0"))))  # one grid unit in small_font chars
+			small_font = tkfont.Font(family="Bahnschrift SemiBold", size=max(8, int(round(13 * _ui_scale))))
+			# One grid unit in small_font chars; combos reserve ~24px for
+			# the dropdown arrow so their total width matches a button.
+			_tmp_c = ttk.Combobox(self.root, values=["x"], width=10, font=small_font)
+			self.root.update_idletasks()
+			_combo_over = _tmp_c.winfo_reqwidth() - 10 * small_font.measure("0")
+			_combo_h = _tmp_c.winfo_reqheight()
+			_tmp_c.destroy()
+			_combo_w = max(4, int(round((_unit_px - _combo_over) / small_font.measure("0"))))
+			_tmp_e = tk.Entry(self.root, width=10, font=small_font)
+			self.root.update_idletasks()
+			_entry_over = _tmp_e.winfo_reqwidth() - 10 * small_font.measure("0")
+			_entry_h = _tmp_e.winfo_reqheight()
+			_tmp_e.destroy()
+			_entry_w = max(4, int(round((_unit_px - _entry_over) / small_font.measure("0"))))
+			_step_h = small_font.metrics("linespace") + 2 * max(4, int(round(9 * _ui_scale)))
+			_sub_h3 = small_font.metrics("linespace") + max(_combo_h, _entry_h, _step_h) + 4
 			try:
 				_pre_height = int(self.player.get_preprocess_height())
 			except Exception:
@@ -816,7 +873,25 @@ class Menu:
 				except Exception as e:
 					_report("Preprocess quality failed", e)
 
-			_q_sub = _labelled(_row3, "Quality", small_font)
+			_pre_head_lbl = tk.Label(_pre_head, text="▸ Preprocess", font=small_font, fg=_FG_DIM, cursor="hand2")
+			_pre_head_lbl.pack(side="left")
+			_pre_expanded = {"v": False}
+
+			def _toggle_pre(event=None):
+				if _pre_expanded["v"]:
+					_row_pre.pack_forget()
+					_pre_expanded["v"] = False
+					_pre_head_lbl.config(text="▸ Preprocess")
+				else:
+					_row_pre.pack(anchor="center")
+					_pre_expanded["v"] = True
+					_pre_head_lbl.config(text="▾ Preprocess")
+
+			_pre_head_lbl.bind("<ButtonPress-1>", _toggle_pre)
+			_pre_head_lbl.bind("<Enter>", lambda e: _pre_head_lbl.config(fg=_FG))
+			_pre_head_lbl.bind("<Leave>", lambda e: _pre_head_lbl.config(fg=_FG_DIM))
+
+			_q_sub = _labelled(_row_pre, "Quality", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_q_sub.pack(side="left", padx=8, pady=3)
 			_pre_q_combo = ttk.Combobox(_q_sub, textvariable=_pre_q_var, values=["360p", "480p", "720p", "1080p"], state="readonly", width=_combo_w, font=small_font)
 			_pre_q_combo.bind("<<ComboboxSelected>>", _on_pre_quality)
@@ -837,9 +912,9 @@ class Menu:
 				except Exception as e:
 					_report("Preprocess cache limit failed", e)
 
-			_cache_sub = _labelled(_row3, "Cache MB", small_font)
+			_cache_sub = _labelled(_row_pre, "Cache MB", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_cache_sub.pack(side="left", padx=8, pady=3)
-			_cache_entry = tk.Entry(_cache_sub, textvariable=_cache_var, width=_combo_w, font=small_font, bg="#0d131c", fg=_FG, insertbackground=_FG, relief="flat", highlightthickness=1, highlightcolor=_ACCENT, highlightbackground="#4c3a8a")
+			_cache_entry = tk.Entry(_cache_sub, textvariable=_cache_var, width=_entry_w, font=small_font, bg="#0d131c", fg=_FG, insertbackground=_FG, relief="flat", highlightthickness=1, highlightcolor=_ACCENT, highlightbackground="#4c3a8a")
 			_cache_entry.bind("<FocusOut>", _apply_cache_mb)
 			_cache_entry.bind("<Return>", _apply_cache_mb)
 			_cache_entry.pack(side="top", fill="x", pady=2)
@@ -869,7 +944,7 @@ class Menu:
 				except Exception as e:
 					_report("Lyrics source failed", e)
 
-			_lyr_sub = _labelled(_row3, "Lyrics", small_font)
+			_lyr_sub = _labelled(_row3, "Lyrics", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_lyr_sub.pack(side="left", padx=8, pady=3)
 			_lyr_combo = ttk.Combobox(_lyr_sub, textvariable=_lyr_var, values=["Auto", "LRC", "CC", "ASR"], state="readonly", width=_combo_w, font=small_font)
 			_lyr_combo.bind("<<ComboboxSelected>>", _on_lyr_selected)
@@ -891,7 +966,7 @@ class Menu:
 				except Exception as e:
 					_report("Display lines failed", e)
 
-			_lines_sub = _labelled(_row3, "Lines", small_font)
+			_lines_sub = _labelled(_row3, "Lines", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_lines_sub.pack(side="left", padx=8, pady=3)
 			_lines_combo = ttk.Combobox(_lines_sub, textvariable=_lines_var, values=["1", "2", "3"], state="readonly", width=_combo_w, font=small_font)
 			_lines_combo.bind("<<ComboboxSelected>>", _on_lines_selected)
@@ -913,17 +988,17 @@ class Menu:
 				except Exception as e:
 					_report("Romanization mode failed", e)
 
-			_rom_sub = _labelled(_row3, "Romaji", small_font)
+			_rom_sub = _labelled(_row3, "Romaji", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_rom_sub.pack(side="left", padx=8, pady=3)
 			_rom_combo = ttk.Combobox(_rom_sub, textvariable=_rom_var, values=["Off", "Above", "Only"], state="readonly", width=_combo_w, font=small_font)
 			_rom_combo.bind("<<ComboboxSelected>>", _on_rom_selected)
 			_rom_combo.pack(side="top", fill="x", pady=2)
 
-			_off_sub = _labelled(_row3, "Offset", small_font)
+			_off_sub = _labelled(_row3, "Offset", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_off_sub.pack(side="left", padx=8, pady=3)
-			self._offset_lbl = tk.Label(_off_sub, text="+0.0s", font=small_font, width=7, anchor="center")
-			_off_minus = RoundedButton(_off_sub, text="-", font=small_font, width=2)
-			_off_plus = RoundedButton(_off_sub, text="+", font=small_font, width=2)
+			self._offset_lbl = tk.Label(_off_sub, text="+0.0s", font=small_font, width=6, anchor="center")
+			_off_minus = RoundedButton(_off_sub, text="-", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
+			_off_plus = RoundedButton(_off_sub, text="+", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
 			_style_btn(_off_minus)
 			_style_btn(_off_plus)
 			_off_hold = {"id": None}
@@ -964,11 +1039,11 @@ class Menu:
 				_font_init = float(self.player.get_subtitle_scale())
 			except Exception:
 				_font_init = 1.0
-			_font_sub = _labelled(_row3, "Font", small_font)
+			_font_sub = _labelled(_row3, "Font", small_font, width_px=_unit_px, height_px=_sub_h3)
 			_font_sub.pack(side="left", padx=8, pady=3)
-			self._font_lbl = tk.Label(_font_sub, text=f"{int(round(_font_init * 100))}%", font=small_font, width=7, anchor="center")
-			_fs_minus = RoundedButton(_font_sub, text="-", font=small_font, width=2)
-			_fs_plus = RoundedButton(_font_sub, text="+", font=small_font, width=2)
+			self._font_lbl = tk.Label(_font_sub, text=f"{int(round(_font_init * 100))}%", font=small_font, width=6, anchor="center")
+			_fs_minus = RoundedButton(_font_sub, text="-", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
+			_fs_plus = RoundedButton(_font_sub, text="+", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
 			_style_btn(_fs_minus)
 			_style_btn(_fs_plus)
 			_fs_hold = {"id": None}
@@ -1003,11 +1078,14 @@ class Menu:
 			_fs_minus.pack(side="left", padx=2, pady=2)
 			self._font_lbl.pack(side="left", padx=2, pady=2)
 			_fs_plus.pack(side="left", padx=2, pady=2)
+			for _ in range(2):
+				tk.Frame(_row3, width=_unit_px, height=2).pack(side="left", padx=8, pady=4)
 
-			# Scrolling table for the rest (Treeview for columns)
-			style = ttk.Style()
+			# Scrolling table for the rest (Treeview for columns). Reuse
+			# the palette _style: creating a fresh ttk.Style() here would
+			# reset the theme and wipe the combobox styling above.
 			row_h = list_font.metrics("linespace")
-			style.configure("Treeview", font=list_font, rowheight=row_h + 4)
+			_style.configure("Treeview", font=list_font, rowheight=row_h + 4)
 
 			tree = ttk.Treeview(frame, columns=("idx", "title", "artist", "adder"), show="headings", height=14)
 			tree.heading("idx", text="#")
@@ -1106,9 +1184,9 @@ class Menu:
 							_gx, _gw = _col_geom.get(_col, (_hx, tree.column(_col, "width")))
 							_htxt = {"idx": "#", "title": "Title", "artist": "Artist", "adder": "Adder"}.get(_col, _col)
 							if _col == "idx":
-								_rl_cv.create_text(_gx + _gw - 4, _hy / 2, anchor="e", text=_htxt, font=("Bahnschrift", 14, "bold"), fill="#67e8f9")
+								_rl_cv.create_text(_gx + _gw - 4, _hy / 2, anchor="e", text=_htxt, font=("Bahnschrift", max(8, int(round(14 * _ui_scale))), "bold"), fill="#67e8f9")
 							else:
-								_rl_cv.create_text(_gx + 4, _hy / 2, anchor="w", text=_htxt, font=("Bahnschrift", 14, "bold"), fill="#67e8f9")
+								_rl_cv.create_text(_gx + 4, _hy / 2, anchor="w", text=_htxt, font=("Bahnschrift", max(8, int(round(14 * _ui_scale))), "bold"), fill="#67e8f9")
 							_hx += _gw
 					except Exception:
 						pass
@@ -1258,7 +1336,7 @@ class Menu:
 						_prog_canvas.create_rectangle(0, 0, _bw, 12, fill="#22d3ee", outline="")
 					_prog_canvas.create_text(
 						_width - 4, 6, anchor="e",
-						font=("Bahnschrift", 10, "bold"), fill="#dbe7f7",
+						font=("Bahnschrift", max(8, int(round(10 * _ui_scale))), "bold"), fill="#dbe7f7",
 						text=f"{stage} {int(frac * 100)}%",
 					)
 				except Exception:
