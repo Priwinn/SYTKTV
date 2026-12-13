@@ -388,6 +388,21 @@ def youtube_video_id(url):
     return None
 
 
+def _peak_of_mix(vocals_path, inst_path):
+    """Peak amplitude of the full mix (vocals + instrumental at unity)."""
+    try:
+        import soundfile as sf
+
+        voc, _sr1 = sf.read(vocals_path, always_2d=True, dtype="float32")
+        inst, _sr2 = sf.read(inst_path, always_2d=True, dtype="float32")
+        n = min(len(voc), len(inst))
+        if n == 0:
+            return None
+        return float(abs(voc[:n] + inst[:n]).max())
+    except Exception:
+        return None
+
+
 def _find_deno():
     env = os.getenv("SYTKTV_DENO_PATH", "").strip()
     if env and os.path.exists(env):
@@ -592,18 +607,19 @@ class PreprocessManager:
             families = [("lines_cc.json", "manual"), ("lines_cc.json", "auto")]
         elif source == "asr":
             families = [("lines_asr.json", None)]
-        else:  # auto: meta-selected source first, then extension order
-            sel_src = self._read_meta(vid).get("selected_source")
-            order = {
-                "cc": [("lines_cc.json", "manual")],
-                "lrclib": [("lines_lrc.json", None)],
-                "lrclib-low": [("lines_lrc.json", None)],
-                "cc-asr": [("lines_cc.json", "auto")],
-                "cohere": [("lines_asr.json", None)],
-            }
-            families = order.get(sel_src, [])
-            for fam in (("lines_cc.json", "manual"), ("lines_lrc.json", None),
-                        ("lines_cc.json", "auto"), ("lines_asr.json", None)):
+        else:  # auto: dynamic order computed from meta flags (applies to
+            # older entries too): word-LRC(<=1s) > Cohere > manual CC >
+            # LRCLIB > ASR-CC.
+            meta = self._read_meta(vid)
+            families = []
+            if (
+                meta.get("lrclib_word_sync")
+                and meta.get("lrclib_duration_diff") is not None
+                and meta["lrclib_duration_diff"] <= 1.0
+            ):
+                families.append(("lines_lrc.json", None))
+            for fam in (("lines_asr.json", None), ("lines_cc.json", "manual"),
+                        ("lines_lrc.json", None), ("lines_cc.json", "auto")):
                 if fam not in families:
                     families.append(fam)
         for filename, subkey in families:
@@ -627,9 +643,9 @@ class PreprocessManager:
     def pick_subs(self, vid, source="auto"):
         """Subtitle file for playback per lyrics-source selection.
 
-        Mirrors the extension preference order: auto = manual CC, then
-        LRCLIB, then auto-captions CC, then Cohere ASR, then the
-        no-lyrics notice. Explicit lrc/cc/asr restrict to that family
+        Auto order: word-synced LRCLIB (<=1s duration diff), then Cohere
+        ASR, manual CC, LRCLIB, auto-captions CC, then the no-lyrics
+        notice. Explicit lrc/cc/asr restrict to that family
         (cc = manual CC then auto-captions CC).
         """
         if not vid:
@@ -649,14 +665,17 @@ class PreprocessManager:
             return cc_man if has(cc_man) else (cc_auto if has(cc_auto) else None)
         if source == "asr":
             return asr if has(asr) else None
-        # Auto: the per-title selection stored at preprocess time
-        # (extension priority without racing); legacy order as fallback.
-        sel = self._read_meta(vid).get("selected_subs")
-        if sel:
-            sel_path = os.path.join(self._entry_dir(vid), sel)
-            if has(sel_path):
-                return sel_path
-        for cand in (cc_man, lrc, legacy, cc_auto, asr, notice):
+        # Auto (dynamic order, applies retroactively): word-LRC(<=1s) >
+        # Cohere ASR > manual CC > LRCLIB > ASR-CC > notice.
+        meta = self._read_meta(vid)
+        if (
+            meta.get("lrclib_word_sync")
+            and meta.get("lrclib_duration_diff") is not None
+            and meta["lrclib_duration_diff"] <= 1.0
+            and has(lrc)
+        ):
+            return lrc
+        for cand in (asr, cc_man, lrc, legacy, cc_auto, notice):
             if has(cand):
                 return cand
         return None
@@ -696,6 +715,33 @@ class PreprocessManager:
                 json.dump(meta, f, ensure_ascii=False, indent=1)
         except Exception:
             pass
+
+    def track_peak(self, vid):
+        """Cached peak amplitude for an entry (computed + stored if missing)."""
+        if not vid:
+            return None
+        meta = self._read_meta(vid)
+        peak = meta.get("peak_amplitude")
+        if peak is None:
+            p = self.entry_paths(vid)
+            peak = _peak_of_mix(p["vocals"], p["instrumental"])
+            if peak is not None:
+                meta["peak_amplitude"] = peak
+                try:
+                    with open(p["meta"], "w", encoding="utf-8") as f:
+                        json.dump(meta, f, ensure_ascii=False, indent=1)
+                except Exception:
+                    pass
+        return float(peak) if peak is not None else None
+
+    def mean_peak(self):
+        """Mean peak amplitude across all ready cache entries (or None)."""
+        peaks = []
+        for vid in self.ready_ids():
+            p = self.track_peak(vid)
+            if p:
+                peaks.append(p)
+        return (sum(peaks) / len(peaks)) if peaks else None
 
     def enforce_limit(self, protected=()):
         """Delete oldest entries (by last played) until under the size cap."""
@@ -929,14 +975,22 @@ class PreprocessManager:
             self._set_progress(vid, "Cohere ASR", 0.97)
             self._set_progress(vid, "Lyrics", 0.98)
             has_cc, has_asrcc = self._make_cc_subs(track, tmp, song_prefs)
-            if has_cc:
+            if (
+                lrc_result
+                and lrc_result.get("kind") == "synced"
+                and lrc_result.get("word_sync")
+                and lrc_result.get("duration_diff") is not None
+                and lrc_result["duration_diff"] <= 1.0
+            ):
+                selected_subs, selected_source = "subs_lrc.ass", "lrclib-word"
+            elif has_asr:
+                selected_subs, selected_source = "subs_asr.ass", "cohere"
+            elif has_cc:
                 selected_subs, selected_source = "subs_cc.ass", "cc"
             elif lrc_result and not lrc_result.get("low"):
                 selected_subs, selected_source = "subs_lrc.ass", "lrclib"
             elif has_asrcc:
                 selected_subs, selected_source = "subs_asrcc.ass", "cc-asr"
-            elif has_asr:
-                selected_subs, selected_source = "subs_asr.ass", "cohere"
             elif lrc_result:
                 selected_subs, selected_source = "subs_lrc.ass", "lrclib-low"
             else:
@@ -946,6 +1000,9 @@ class PreprocessManager:
                     os.path.join(tmp, "subs_none.ass"),
                 )
                 selected_subs, selected_source = "subs_none.ass", "none"
+            peak_amplitude = _peak_of_mix(
+                os.path.join(tmp, "vocals.wav"), os.path.join(tmp, "instrumental.wav")
+            )
             meta = {
                 "video_id": vid,
                 "title": getattr(track, "title", ""),
@@ -953,6 +1010,7 @@ class PreprocessManager:
                 "height": self.height,
                 "width": getattr(track, "_yt_width", None),
                 "video_height": getattr(track, "_yt_height", None),
+                "peak_amplitude": peak_amplitude,
                 "duration": getattr(track, "duration", None),
                 "cc_manual": bool(has_cc),
                 "cc_asr": bool(has_asrcc),
@@ -963,6 +1021,11 @@ class PreprocessManager:
                 "lrclib_confidence": (
                     "low" if lrc_result and lrc_result.get("low")
                     else ("accepted" if lrc_result else None)
+                ),
+                "lrclib_word_sync": bool(lrc_result and lrc_result.get("word_sync")),
+                "lrclib_duration_diff": (
+                    round(float(lrc_result["duration_diff"]), 2)
+                    if lrc_result and lrc_result.get("duration_diff") is not None else None
                 ),
                 "processed_at": time.time(),
                 "last_played_at": None,
@@ -1099,10 +1162,12 @@ class PreprocessManager:
                 return None
             duration = float(getattr(track, "duration", 0) or 0)
             if result["kind"] == "synced":
-                lines = [
-                    {"start": s, "end": e, "text": t, "words": None}
-                    for s, e, t in _lrc_to_events(result["text"], duration)
-                ]
+                lines = _lrc_enhanced_lines(result["text"])
+                if lines is None:
+                    lines = [
+                        {"start": s, "end": e, "text": t, "words": None}
+                        for s, e, t in _lrc_to_events(result["text"], duration)
+                    ]
             else:
                 texts = [l.strip() for l in result["text"].splitlines() if l.strip()]
                 if not texts:
@@ -1179,6 +1244,7 @@ class PreprocessManager:
             if accepts:
                 out = dict(accepts[0]["res"])
                 out["low"] = False
+                out["duration_diff"] = accepts[0]["diff"]
                 return out
             for x in ranked:
                 key = (0 if x["res"]["kind"] == "synced" else 1, 1 if x["miss"] else 0,
@@ -1186,13 +1252,17 @@ class PreprocessManager:
                 if best is None or key < best[0]:
                     out = dict(x["res"])
                     out["low"] = bool(x["miss"])
+                    out["duration_diff"] = x["diff"]
                     best = (key, out)
         return best[1] if best else None
 
     def _lrclib_record_result(self, rec):
         synced = (rec.get("syncedLyrics") or "").strip()
         if synced and _lrc_to_events(synced, 0):
-            return {"kind": "synced", "text": synced}
+            return {
+                "kind": "synced", "text": synced,
+                "word_sync": bool(re.search(r"<\d+:\d+(?:\.\d+)?>", synced)),
+            }
         plain = (rec.get("plainLyrics") or "").strip()
         if plain:
             return {"kind": "plain", "text": plain}
@@ -1383,6 +1453,48 @@ class PreprocessManager:
             except Exception:
                 pass
 
+def _lrc_enhanced_lines(text):
+    """Enhanced LRC with inline word tags (<mm:ss.xx>word) -> structured
+    lines with word timings (extension parseEnhancedLrc port).
+    Returns None when no word tags are present."""
+    lines = []
+    saw_words = False
+    for raw in (text or "").splitlines():
+        m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$", raw.strip())
+        if not m:
+            continue
+        t = int(m.group(1)) * 60 + float(m.group(2))
+        rest = m.group(3) or ""
+        tags = list(re.finditer(r"<(\d+):(\d+(?:\.\d+)?)>", rest))
+        if not tags:
+            lines.append({"start": t, "end": None, "text": rest.strip(), "words": None})
+            continue
+        saw_words = True
+        words = []
+        for idx, tm in enumerate(tags):
+            wstart = int(tm.group(1)) * 60 + float(tm.group(2))
+            wend = None
+            if idx + 1 < len(tags):
+                wend = int(tags[idx + 1].group(1)) * 60 + float(tags[idx + 1].group(2))
+            seg_end = tags[idx + 1].start() if idx + 1 < len(tags) else len(rest)
+            wtext = rest[tm.end():seg_end].strip()
+            if wtext:
+                words.append({"text": wtext, "start": wstart, "end": wend})
+        lines.append({"start": t, "end": None, "text": rest, "words": words or None})
+    if not saw_words:
+        return None
+    for i, line in enumerate(lines):
+        nxt = lines[i + 1]["start"] if i + 1 < len(lines) else None
+        if line.get("words"):
+            if line["words"][-1]["end"] is None:
+                line["words"][-1]["end"] = nxt if nxt is not None else line["words"][-1]["start"] + 1.0
+            line["end"] = nxt if nxt is not None else line["words"][-1]["end"]
+            line["text"] = " ".join(w["text"] for w in line["words"])
+        else:
+            line["end"] = nxt if nxt is not None else line["start"] + 6.0
+    return lines
+
+
 _LRC_RE = re.compile(r"\[(\d+):(\d{1,2})(?:\.(\d{1,3}))?\](.*)")
 
 
@@ -1514,22 +1626,23 @@ _pil_fonts = {}
 # at ~0.75-0.77x their nominal advance (libass line-metric scaling),
 # Arial at 1.0x. Per-script measurement fonts match the \fn pinning.
 _FONT_FILES = {
-    "malgun": (r"C:\Windows\Fonts\malgun.ttf", r"C:\Windows\Fonts\YuGothR.ttc"),
-    "yu": (r"C:\Windows\Fonts\YuGothR.ttc", r"C:\Windows\Fonts\msgothic.ttc",
-           r"C:\Windows\Fonts\simsun.ttc", r"C:\Windows\Fonts\msyh.ttc"),
+    "malgun": (r"C:\Windows\Fonts\malgunbd.ttf", r"C:\Windows\Fonts\malgun.ttf"),
+    "han": (r"C:\Windows\Fonts\simkai.ttf", r"C:\Windows\Fonts\msyhbd.ttc"),
+    "kana": (r"C:\Windows\Fonts\YuGothB.ttc", r"C:\Windows\Fonts\YuGothR.ttc"),
     "arial": ("arial.ttf", r"C:\Windows\Fonts\arial.ttf"),
 }
-_FONT_FACTOR = {"malgun": 0.75, "yu": 0.77, "arial": 1.0}
-_FONT_FAMILY = {"malgun": "Malgun Gothic", "yu": "Yu Gothic", "arial": "Arial"}
+_FONT_FACTOR = {"malgun": 0.75, "han": 0.98, "kana": 0.77, "arial": 1.0}
+_FONT_FAMILY = {"malgun": "Malgun Gothic", "han": "KaiTi", "kana": "Yu Gothic", "arial": "Arial"}
 
 
 def _char_script(ch):
     o = ord(ch)
     if 0xAC00 <= o <= 0xD7A3:
         return "malgun"
-    if (0x3400 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o <= 0x2A6DF
-            or 0x3040 <= o <= 0x30FF or 0xFF66 <= o <= 0xFF9D):
-        return "yu"
+    if 0x3040 <= o <= 0x30FF or 0xFF66 <= o <= 0xFF9D:
+        return "kana"
+    if 0x3400 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o <= 0x2A6DF:
+        return "han"
     return "arial"
 
 
@@ -1570,7 +1683,7 @@ def _text_width(s, size=52, cjk=None, script=None):
     scale factors). script forces one font ("yu"/"malgun"/"arial");
     cjk=True/False is the legacy forced-Yu/Arial shorthand."""
     if script is None and cjk is not None:
-        script = "yu" if cjk else "arial"
+        script = "han" if cjk else "arial"
     if script is not None:
         font = _pil_font(script, size)
         if font is not None:
@@ -1615,7 +1728,7 @@ def _text_width(s, size=52, cjk=None, script=None):
 _THIN_SPACE = "\u2009"
 
 
-def _expand_text_for_ruby(text, groups, font_key="yu"):
+def _expand_text_for_ruby(text, groups, font_key="han"):
     """Widen original-script groups with regular spaces (measured in the
     pinned line font — hair/thin spaces have wildly font-dependent
     advances) so each group is (within a small tolerance) as wide as

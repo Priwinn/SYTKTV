@@ -392,6 +392,7 @@ class RandomPlayer(BrowserHybridPlayer):
 
 		self._youtube_playing = False
 		self._spotify_playing = True
+		self._via_browser = False  # Spotify API playback; no tab to close
 		self.current_platform = "spotify"
 		self._current_track_title = track.title
 
@@ -405,6 +406,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			# Reset playback state so later pause/stop/switch calls don't
 			# act on a track that never started.
 			self._spotify_playing = False
+			self._via_browser = False
 			self.current_platform = None
 			self._current_track_title = None
 			return
@@ -436,6 +438,7 @@ class RandomPlayer(BrowserHybridPlayer):
 
 			self._youtube_playing = False
 			self._spotify_playing = False
+			self._via_browser = False
 			self._current_track_title = None
 			self.current_platform = None
 

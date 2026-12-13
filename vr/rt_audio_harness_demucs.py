@@ -207,8 +207,9 @@ class StemMixController:
 
     def get_gains(self) -> Tuple[float, float]:
         v = self.get_vocal_mix()
-        # Keep instrumental at full level; slider only adds/removes vocals.
-        return v, 1.0
+        # Complementary gains: as vocal gain goes down, instrumental gain
+        # scales up (constant sum; passthrough at mix=1.0 unchanged).
+        return v, 2.0 - v
 
 
 class MixSliderUI:

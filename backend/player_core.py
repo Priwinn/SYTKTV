@@ -110,6 +110,7 @@ class RandomPlayer:
 		# YouTube preprocess cache + mpv synced playback (optional path;
 		# any failure falls back to browser playback)
 		self._mpv_player = None
+		self._via_browser = False  # True only while a browser tab owns playback
 		self._mpv_generation = 0
 		self._mpv_last_vid = None
 		self._preprocess = None
@@ -125,7 +126,7 @@ class RandomPlayer:
 			print(f"[preprocess] unavailable: {e}")
 		# Lyrics source (auto/lrc/asr) + per-video subtitle offsets for
 		# preprocessed (mpv) playback, mirroring the extension controls.
-		self._lyrics_source = "asr"
+		self._lyrics_source = "auto"
 		self._display_lines = 2  # current + next preview (extension mode 2)
 		self._romanization_mode = "above"  # off|above|only (extension always annotates)
 		self._subtitle_scale = 1.0
@@ -409,6 +410,21 @@ class RandomPlayer:
 					self._on_track_end()
 
 			subs = self._resolve_play_subs(vid)
+			# Loudness-match: scale this track's peak to the cache mean peak.
+			gain_scale = 1.0
+			_ref_peak = None
+			try:
+				mean_peak = self._preprocess.mean_peak()
+				track_peak = self._preprocess.track_peak(vid)
+				_ref_peak = track_peak
+				if mean_peak and track_peak:
+					gain_scale = max(0.25, min(4.0, mean_peak / track_peak))
+					print(
+						f"[preprocess] loudness scale x{gain_scale:.2f} "
+						f"(peak {track_peak:.3f} vs mean {mean_peak:.3f})"
+					)
+			except Exception:
+				pass
 			player = SyncPlayer(
 				controller=self.get_demucs_mix_controller(),
 				video_path=paths["video"],
@@ -418,6 +434,8 @@ class RandomPlayer:
 				output_device=self._stem_output_device(),
 				on_eof=_eof,
 				title=f"SYTKTV — {track.title}",
+				gain_scale=gain_scale,
+				ref_peak=_ref_peak,
 			)
 			player.start()
 			self._mpv_player = player
@@ -425,6 +443,7 @@ class RandomPlayer:
 			self._current_track_title = track.title
 			self.current_platform = "youtube"
 			self._youtube_playing = True
+			self._via_browser = False  # mpv owns playback; no tab to close
 			if track.duration:
 				self._start_autoplay_timer(track.duration + 30)
 			try:
@@ -867,7 +886,13 @@ class RandomPlayer:
 		return None
 
 	def _close_browser_tab(self, search_title: str) -> bool:
-		"""Find and close a browser tab containing the track title."""
+		"""Find and close a browser tab containing the track title.
+
+		Only runs when the current playback is actually in the browser;
+		mpv (preprocessed) and Spotify-API playback have no tab to close.
+		"""
+		if not getattr(self, "_via_browser", True):
+			return False
 		pyautogui.FAILSAFE = False
 
 		focused = self._focus_tab_by_title(search_title)
@@ -1158,13 +1183,14 @@ class RandomPlayer:
 
 		closed = False
 
-		if self._youtube_playing or self._spotify_playing:
+		if (self._youtube_playing or self._spotify_playing) and getattr(self, "_via_browser", False):
 			if self._close_browser_tab(self._current_track_title):
 				print("   ⏹️  Closed track tab")
 				closed = True
 
 		self._youtube_playing = False
 		self._spotify_playing = False
+		self._via_browser = False
 		self._current_track_title = None
 		self.current_platform = None
 
@@ -1498,7 +1524,7 @@ class RandomPlayer:
 		# For Spotify, we handle closing inline to prevent title change issues.
 		if track.platform == "youtube" and not _preprocessed:
 			reused = False
-			if self._current_track_title:
+			if self._current_track_title and getattr(self, "_via_browser", False):
 				reused = self._navigate_in_same_tab(self._current_track_title, track.url)
 
 		print("\n▶️  Now Playing:")
@@ -1511,6 +1537,7 @@ class RandomPlayer:
 			self._current_track_title = track.title
 			self.current_platform = "youtube"
 			self._youtube_playing = True
+			self._via_browser = True
 			if not locals().get("reused", False):
 				# Open YouTube video in a new browser tab
 				webbrowser.open(track.url)
@@ -1535,7 +1562,7 @@ class RandomPlayer:
 		elif track.platform == "spotify":
 			# Try to reuse the existing browser tab (YouTube or Spotify) before closing
 			reused = False
-			if self._current_track_title:
+			if self._current_track_title and getattr(self, "_via_browser", False):
 				reused = self._navigate_in_same_tab(self._current_track_title, track.url)
 
 			if reused:
@@ -1543,6 +1570,7 @@ class RandomPlayer:
 				self._current_track_title = track.title
 				self.current_platform = "spotify"
 				self._spotify_playing = True
+				self._via_browser = True
 				print(f"   → Reused existing browser tab for: {track.url}")
 				# Give page some time to load and then focus desktop Spotify app if desired
 				time.sleep(3.5)
@@ -1581,6 +1609,7 @@ class RandomPlayer:
 					webbrowser.open(track.url)
 					self.current_platform = "spotify"
 					self._spotify_playing = True
+					self._via_browser = True
 					print(f"   → Opened in browser: {track.url}")
 					# If this is the first played track overall, press F11 after opening
 					pyautogui.FAILSAFE = False

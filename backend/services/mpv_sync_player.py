@@ -24,7 +24,6 @@ import sounddevice as sd
 
 from backend.services.mpv_ipc import MpvPipeClient
 
-MASTER_GAIN = 0.9
 HARD_DRIFT_SEC = 0.080
 
 
@@ -45,7 +44,16 @@ def find_mpv():
 class StemEngine:
     """Streams vocals/instrumental stems mixed by StemMixController gains."""
 
-    def __init__(self, controller, vocals_path, inst_path, output_device=None):
+    def __init__(self, controller, vocals_path, inst_path, output_device=None,
+                 loudness_scale=1.0, ref_peak=None):
+        # Final gain = pre_gain (peak-matched to the original unity mix at
+        # the current slider position) x loudness_scale (cache mean peak
+        # matching). No fixed master headroom.
+        self.loudness_scale = float(loudness_scale)
+        self._pre_gain = 1.0
+        self._ref_peak = float(ref_peak) if ref_peak else None
+        self._watch_stop = threading.Event()
+        self._watcher = None
         self.controller = controller
         voc, self.sr = sf.read(vocals_path, always_2d=True, dtype="float32")
         inst, sr2 = sf.read(inst_path, always_2d=True, dtype="float32")
@@ -75,7 +83,52 @@ class StemEngine:
             return self._pending_seek / self.sr
         return self._pos / self.sr
 
+    def _mix_peak(self, gv, gi):
+        peak = 0.0
+        step = 1 << 20
+        for s in range(0, self.n, step):
+            mix = self.voc[s:s + step] * gv + self.inst[s:s + step] * gi
+            if mix.size:
+                peak = max(peak, float(abs(mix).max()))
+        return peak
+
+    def _compute_pre_gain(self, gv, gi):
+        """Scale so this mix position's peak matches the original
+        unity-mix peak (before cache loudness scaling)."""
+        ref = self._ref_peak
+        if ref is None:
+            ref = self._mix_peak(1.0, 1.0)
+            self._ref_peak = ref
+        peak = self._mix_peak(gv, gi)
+        if peak <= 1e-9 or not ref:
+            return 1.0
+        return max(0.25, min(4.0, ref / peak))
+
+    def _norm_watcher(self):
+        last = None
+        while not self._watch_stop.is_set():
+            try:
+                gv, gi = self.controller.get_gains()
+                if last is None or abs(gv - last[0]) > 0.005 or abs(gi - last[1]) > 0.005:
+                    self._pre_gain = self._compute_pre_gain(gv, gi)
+                    last = (gv, gi)
+            except Exception:
+                pass
+            time.sleep(0.1)
+
     def start(self):
+        # Initial pre-gain from the current slider position, then watch
+        # for slider moves (recompute off the audio thread).
+        try:
+            gv0, gi0 = self.controller.get_gains()
+            self._pre_gain = self._compute_pre_gain(gv0, gi0)
+        except Exception:
+            self._pre_gain = 1.0
+        self._watch_stop.clear()
+        self._watcher = threading.Thread(
+            target=self._norm_watcher, daemon=True, name="stem-norm-watch"
+        )
+        self._watcher.start()
         # Some endpoints reject the stem sample rate; fall back to the
         # device default rate (callback advances by the sr ratio).
         device_candidates = []
@@ -114,6 +167,7 @@ class StemEngine:
         raise RuntimeError(f"could not open stem output stream: {last_error}")
 
     def stop(self):
+        self._watch_stop.set()
         if self.stream:
             try:
                 self.stream.stop()
@@ -144,7 +198,7 @@ class StemEngine:
         gv, gi = self.controller.get_gains()
         v = self.voc[i0c] * (1.0 - frac) + self.voc[i0c + 1] * frac
         i = self.inst[i0c] * (1.0 - frac) + self.inst[i0c + 1] * frac
-        out = (v * gv + i * gi) * MASTER_GAIN
+        out = (v * gv + i * gi) * (self._pre_gain * self.loudness_scale)
         valid = (idx <= self.n - 2)[:, None]
         out = np.where(valid, out, 0.0).astype(np.float32)
         if self._fade_left > 0:
@@ -164,7 +218,9 @@ class SyncPlayer:
 
     def __init__(self, controller, video_path, vocals_path, inst_path,
                  subtitle_path=None, output_device=None, on_eof=None,
-                 title="SYTKTV"):
+                 title="SYTKTV", gain_scale=1.0, ref_peak=None):
+        self.gain_scale = float(gain_scale)
+        self.ref_peak = float(ref_peak) if ref_peak else None
         self.controller = controller
         self.video_path = video_path
         self.vocals_path = vocals_path
@@ -205,6 +261,8 @@ class SyncPlayer:
             self.engine = StemEngine(
                 self.controller, self.vocals_path, self.inst_path,
                 output_device=self.output_device,
+                loudness_scale=self.gain_scale,
+                ref_peak=getattr(self, "ref_peak", None),
             )
             self.engine.start()
         except Exception:
