@@ -586,6 +586,32 @@ class PreprocessManager:
             return max(640, min(1920, int(round(float(vw) * 720.0 / float(vh)))))
         return 1280
 
+    def _script_family(self, vid):
+        """Song script family (ja|ko|zh|None) from meta or stored lines."""
+        meta = self._read_meta(vid)
+        fam = meta.get("script_family")
+        if fam:
+            return fam
+        base = _track_base(meta.get("song_language") or "")
+        if base in ("ja", "ko", "zh"):
+            return base
+        texts = []
+        for fn, key in (("lines_lrc.json", None), ("lines_asr.json", None), ("lines_cc.json", "manual")):
+            data = self._load_lines(vid, fn)
+            if not data:
+                continue
+            seq = data.get(key) if key else data
+            if seq:
+                texts += [l.get("text", "") for l in seq[:40]]
+        sample = "".join(texts)
+        if any(0x3040 <= ord(c) <= 0x30FF or 0xFF66 <= ord(c) <= 0xFF9D for c in sample):
+            return "ja"
+        if any(0xAC00 <= ord(c) <= 0xD7A3 for c in sample):
+            return "ko"
+        if any(0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF for c in sample):
+            return "zh"
+        return None
+
     def _load_lines(self, vid, filename):
         try:
             with open(os.path.join(self._entry_dir(vid), filename), encoding="utf-8") as f:
@@ -633,6 +659,7 @@ class PreprocessManager:
                     _lines_to_ass_events(
                         lines, display_lines, romanize, scale,
                         play_w=self._play_width(vid),
+                        script_family=self._script_family(vid),
                     ),
                     out, fontsize=max(10, int(round(52 * scale))),
                     play_res_x=self._play_width(vid),
@@ -1000,6 +1027,22 @@ class PreprocessManager:
                     os.path.join(tmp, "subs_none.ass"),
                 )
                 selected_subs, selected_source = "subs_none.ass", "none"
+            _base_lang = _track_base(song_prefs[0]) if song_prefs else ""
+            _sample = ""
+            if lrc_result:
+                _sample += lrc_result.get("text") or ""
+            if _asr_words:
+                _sample += " ".join(w["text"] for w in _asr_words)
+            if _base_lang in ("ja", "ko", "zh"):
+                script_family = _base_lang
+            elif any(0x3040 <= ord(c) <= 0x30FF or 0xFF66 <= ord(c) <= 0xFF9D for c in _sample):
+                script_family = "ja"
+            elif any(0xAC00 <= ord(c) <= 0xD7A3 for c in _sample):
+                script_family = "ko"
+            elif any(0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF for c in _sample):
+                script_family = "zh"
+            else:
+                script_family = None
             peak_amplitude = _peak_of_mix(
                 os.path.join(tmp, "vocals.wav"), os.path.join(tmp, "instrumental.wav")
             )
@@ -1017,6 +1060,7 @@ class PreprocessManager:
                 "selected_subs": selected_subs,
                 "selected_source": selected_source,
                 "song_language": song_prefs[0] if song_prefs else "",
+                "script_family": script_family,
                 "llm": llm,
                 "lrclib_confidence": (
                     "low" if lrc_result and lrc_result.get("low")
@@ -1542,6 +1586,48 @@ def _escape_ass_text(text):
 _SENTENCE_END_RE = re.compile(r"[.!?\u3002\uff01\uff1f\u2026][\"'\u201d\u2019)\]]*$")
 
 
+def _is_cjk_char(ch):
+    return _char_script(ch) != "arial"
+
+
+def _is_nospace_char(ch):
+    """Script chars written without inter-word spaces (Japanese kanji/
+    kana, Chinese han). Hangul is NOT here: Korean keeps eojeol spaces,
+    so word separators must be preserved for ko."""
+    return _char_script(ch) in ("kana", "han")
+
+
+def _join_cjk_words(words, family):
+    """Join word texts for display: no separator between CJK boundary
+    chars for ja/zh (ASR fragments rejoin into continuous script);
+    spaces elsewhere. Returns (text, [(start,end)] orig ranges)."""
+    parts, ranges, pos = [], [], 0
+    for i, w in enumerate(words):
+        if i > 0:
+            prev = words[i - 1]["text"]
+            cur = w["text"]
+            sep = ""
+            if family in ("ja", "zh") and prev and cur and _is_nospace_char(prev[-1]) and _is_nospace_char(cur[0]):
+                sep = ""
+            else:
+                sep = " "
+            parts.append(sep)
+            pos += len(sep)
+        ranges.append((pos, pos + len(w["text"])))
+        parts.append(w["text"])
+        pos += len(w["text"])
+    return "".join(parts), ranges
+
+
+# No-space scripts only (han + kana). Hangul deliberately excluded:
+# Korean text keeps its word spaces and must never be de-spaced.
+_CJK_RANGE = "[\u3400-\u9fff\u3040-\u30ff\uf900-\ufaff]"
+
+
+def _despace_cjk_text(text):
+    return re.sub(r"(?<=" + _CJK_RANGE + r") (?=" + _CJK_RANGE + r")", "", text or "")
+
+
 def _words_to_lines(words):
     """Group ASR words into structured lines {start,end,text,words}.
     Lines break on pauses, duration/length caps, and sentence-ending
@@ -1571,10 +1657,19 @@ def _words_to_lines(words):
             end = min(end + 0.5, nxt) if nxt > end else end + 0.3
         else:
             end = end + 0.5
+        _all = "".join(w["text"] for w in line)
+        if any(_char_script(c) == "kana" for c in _all):
+            _fam = "ja"
+        elif any(_char_script(c) == "malgun" for c in _all):
+            _fam = "ko"
+        elif any(_char_script(c) == "han" for c in _all):
+            _fam = "zh"
+        else:
+            _fam = None
         out.append({
             "start": start,
             "end": max(end, start + 0.5),
-            "text": " ".join(w["text"] for w in line),
+            "text": _join_cjk_words(line, _fam)[0],
             "words": [
                 {"text": w["text"], "start": float(w["start"]), "end": float(w["end"])}
                 for w in line
@@ -1584,8 +1679,9 @@ def _words_to_lines(words):
 
 
 _ASS_BASE_MARGIN_V = 80
-_ASS_LINE_H = 80
-_LATIN_SIZE_OFFSET = 6  # pt added to Latin-script lines vs CJK at same scale
+_ASS_LINE_H = 88
+_RUBY_FS = 30
+_LATIN_SIZE_OFFSET = -4  # pt vs CJK at same scale (Latin-script lines a bit smaller)
 
 
 def _contains_cjk(text):
@@ -1611,11 +1707,16 @@ def _karaoke_current_text(line):
         if first_start - start > 0.01:
             parts.append("{\\kf%d} " % max(1, int(round((first_start - start) * 100))))
         prev_end = first_start
-        for w in words:
+        for wi, w in enumerate(words):
             dur_cs = max(1, int(round((float(w["end"]) - prev_end) * 100)))
+            if wi > 0:
+                prev_t = words[wi - 1]["text"]
+                cur_t = w["text"]
+                sep = "" if (prev_t and cur_t and _is_nospace_char(prev_t[-1]) and _is_nospace_char(cur_t[0])) else " "
+                parts.append(sep)
             parts.append("{\\kf%d}%s" % (dur_cs, _escape_ass_text(w["text"])))
             prev_end = float(w["end"])
-        return " ".join(parts)
+        return "".join(parts)
     return "{\\kf%d}%s" % (
         max(1, int(round((end - start) * 100))), _escape_ass_text(line["text"]))
 
@@ -1634,6 +1735,36 @@ _FONT_FILES = {
 _FONT_FACTOR = {"malgun": 0.75, "han": 0.98, "kana": 0.77, "arial": 1.0}
 _FONT_FAMILY = {"malgun": "Malgun Gothic", "han": "KaiTi", "kana": "Yu Gothic", "arial": "Arial"}
 
+# Downloaded brush-calligraphy fonts (data/preprocess_models/fonts/) only
+# resolvable by mpv once copied into C:\Windows\Fonts (mpv's embedded
+# fontconfig ignores per-user dirs and FONTCONFIG_FILE). When present
+# there they take precedence per script class.
+_BRUSH_FONTS = {
+    "han": ("MaShanZheng-Regular.ttf", "Ma Shan Zheng", 0.76),
+    "kana": ("YujiSyuku-Regular.ttf", "Yuji Syuku", 0.76),
+    "malgun": ("NanumBrushScript-Regular.ttf", "Nanum Brush Script", 0.75),
+}
+_font_spec_cache = {}
+
+
+def _font_spec(cls):
+    """(family, measurement files, render factor) for a script class,
+    preferring installed brush-calligraphy fonts when available."""
+    if cls in _font_spec_cache:
+        return _font_spec_cache[cls]
+    spec = (_FONT_FAMILY[cls], _FONT_FILES[cls], _FONT_FACTOR[cls])
+    brush = _BRUSH_FONTS.get(cls)
+    if brush:
+        fname, family, factor = brush
+        if os.path.exists(os.path.join(r"C:\Windows\Fonts", fname)):
+            local = os.path.join(
+                _REPO_ROOT, "data", "preprocess_models", "fonts", fname
+            )
+            files = (local, os.path.join(r"C:\Windows\Fonts", fname))
+            spec = (family, files, factor)
+    _font_spec_cache[cls] = spec
+    return spec
+
 
 def _char_script(ch):
     o = ord(ch)
@@ -1646,8 +1777,23 @@ def _char_script(ch):
     return "arial"
 
 
-def _line_font_key(text):
-    """Dominant-script font key for a line (event \\fn pinning)."""
+def _line_font_key(text, family=None):
+    """Font key for a line (event \\fn pinning). With a known song script
+    family the whole track uses one CJK font (ja -> Yu Gothic for han and
+    kana alike, ko -> Malgun, zh -> KaiTi for han); without one, fall
+    back to the line's dominant script."""
+    if family == "ja":
+        return "kana"
+    if family == "ko":
+        return "malgun"
+    if family == "zh":
+        for ch in text or "":
+            if _char_script(ch) == "han":
+                return "han"
+        for ch in text or "":
+            if _char_script(ch) == "kana":
+                return "kana"
+        return "arial"
     counts = {}
     for ch in text or "":
         k = _char_script(ch)
@@ -1665,7 +1811,7 @@ def _pil_font(script, size):
         try:
             from PIL import ImageFont
 
-            for cand in _FONT_FILES[script]:
+            for cand in _font_spec(script)[1]:
                 try:
                     font = ImageFont.truetype(cand, size)
                     break
@@ -1688,7 +1834,7 @@ def _text_width(s, size=52, cjk=None, script=None):
         font = _pil_font(script, size)
         if font is not None:
             try:
-                return float(font.getlength(s)) * _FONT_FACTOR[script]
+                return float(font.getlength(s)) * _font_spec(script)[2]
             except Exception:
                 pass
     else:
@@ -1702,14 +1848,14 @@ def _text_width(s, size=52, cjk=None, script=None):
                 if font is None:
                     ok = False
                     break
-                total += float(font.getlength(run)) * _FONT_FACTOR[run_script]
+                total += float(font.getlength(run)) * _font_spec(run_script)[2]
                 run = ""
             run += ch
             run_script = k
         if ok and run:
             font = _pil_font(run_script, size)
             if font is not None:
-                total += float(font.getlength(run)) * _FONT_FACTOR[run_script]
+                total += float(font.getlength(run)) * _font_spec(run_script)[2]
                 return total
     import unicodedata
 
@@ -1728,7 +1874,7 @@ def _text_width(s, size=52, cjk=None, script=None):
 _THIN_SPACE = "\u2009"
 
 
-def _expand_text_for_ruby(text, groups, font_key="han"):
+def _expand_text_for_ruby(text, groups, font_key="han", ruby_key=None):
     """Widen original-script groups with regular spaces (measured in the
     pinned line font — hair/thin spaces have wildly font-dependent
     advances) so each group is (within a small tolerance) as wide as
@@ -1737,6 +1883,7 @@ def _expand_text_for_ruby(text, groups, font_key="han"):
     (expanded_text, [(start, len, reading)] with spans in expanded text)."""
     space_w = _text_width(" ", 52, script=font_key) or 15.0
     parts, spans = [], []
+    ins_before = [0] * (len(text) + 1)
     pos = 0
     out_len = 0
     for _base, reading, cs, clen in groups:
@@ -1746,13 +1893,16 @@ def _expand_text_for_ruby(text, groups, font_key="han"):
         parts.append(head)
         out_len += len(head)
         seg = text[cs:cs + clen]
-        extra = (_text_width(reading, 26, script=font_key) - _text_width(seg)) * 0.92
+        extra = (_text_width(reading, _RUBY_FS, script=ruby_key or font_key) - _text_width(seg, 52, script=font_key)) * 0.92
         if extra <= 0 or clen == 0:
             spans.append((out_len, clen, reading))
             parts.append(seg)
             out_len += clen
         elif clen > 1:
             n = int(round(extra / ((clen - 1) * space_w)))
+            if n > 0:
+                for k in range(1, clen):
+                    ins_before[cs + k] += n
             exp = (" " * n).join(list(seg)) if n > 0 else seg
             spans.append((out_len, len(exp), reading))
             parts.append(exp)
@@ -1760,28 +1910,72 @@ def _expand_text_for_ruby(text, groups, font_key="han"):
         else:
             n = int(round(extra / space_w))
             before = n // 2
+            ins_before[cs] += before
+            ins_before[cs + 1] += n - before
             exp = " " * before + seg + " " * (n - before)
             spans.append((out_len, len(exp), reading))
             parts.append(exp)
             out_len += len(exp)
         pos = cs + clen
     parts.append(text[pos:])
-    return "".join(parts), spans
+    return "".join(parts), spans, ins_before
 
 
-def _expand_line_for_ruby(line):
+def _expand_line_for_ruby(line, family=None):
     """Apply ruby-driven spacing expansion to a structured line.
     Returns (display_line, [(start, len, reading, t_start, t_end)]) with
     spans in display text and each span's sung-time window (word times
     for word-timed lines; char-proportional for plain lines)."""
     from backend.services.romanization import romanize_groups
 
+    mode = family if family in ("ja", "zh") else None
     words = line.get("words") or []
+    if family in ("ja", "zh"):
+        # Unified full-text grouping: ASR fragments rejoin into continuous
+        # script so compounds (e.g. 美しく) romanize as whole words.
+        if words:
+            display_text, ranges = _join_cjk_words(words, family)
+        else:
+            display_text = _despace_cjk_text(line["text"])
+            ranges = []
+        groups = romanize_groups(display_text, mode)
+        fk = _line_font_key(display_text, family)
+        exp_text, espans, ins = _expand_text_for_ruby(
+            display_text, groups, fk, ruby_key=("kana" if fk == "han" else None))
+        pref = [0]
+        for _v in ins:
+            pref.append(pref[-1] + _v)
+
+        def _exp_idx(orig_pos):
+            return orig_pos + pref[orig_pos]
+
+        new_words = [
+            {"text": exp_text[_exp_idx(ws):_exp_idx(we)], "start": w["start"], "end": w["end"]}
+            for (ws, we), w in zip(ranges, words)
+        ]
+        spans = []
+        orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r]
+        total_chars = max(1, len(display_text))
+        ls, le = float(line["start"]), float(line["end"])
+        for (s, l, r), (ocs, oclen) in zip(espans, orig_groups):
+            overlaps = [words[k] for k, (ws, we) in enumerate(ranges) if ws < ocs + oclen and we > ocs]
+            if overlaps:
+                ts, te = float(overlaps[0]["start"]), float(overlaps[-1]["end"])
+            else:
+                ts = ls + (ocs / total_chars) * (le - ls)
+                te = ls + ((ocs + oclen) / total_chars) * (le - ls)
+            spans.append((s, l, r, ts, te))
+        return {
+            "start": line["start"], "end": line["end"], "text": exp_text,
+            "words": new_words or None,
+        }, spans
     if words:
         new_words, spans, offset = [], [], 0
         for w in words:
-            exp_text, wspans = _expand_text_for_ruby(
-                w["text"], romanize_groups(w["text"]), _line_font_key(w["text"]))
+            _fk = _line_font_key(w["text"], family)
+            exp_text, wspans, _ins = _expand_text_for_ruby(
+                w["text"], romanize_groups(w["text"], mode), _fk,
+                ruby_key=("kana" if _fk == "han" else None))
             for s, l, r in wspans:
                 spans.append((offset + s, l, r, float(w["start"]), float(w["end"])))
             new_words.append({"text": exp_text, "start": w["start"], "end": w["end"]})
@@ -1790,9 +1984,10 @@ def _expand_line_for_ruby(line):
             "start": line["start"], "end": line["end"],
             "text": " ".join(w["text"] for w in new_words), "words": new_words,
         }, spans
-    groups = romanize_groups(line["text"])
-    exp_text, espans = _expand_text_for_ruby(
-        line["text"], groups, _line_font_key(line["text"]))
+    groups = romanize_groups(line["text"], mode)
+    _fk = _line_font_key(line["text"], family)
+    exp_text, espans, _ins = _expand_text_for_ruby(
+        line["text"], groups, _fk, ruby_key=("kana" if _fk == "han" else None))
     spans = []
     orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r]
     total_chars = max(1, len(line["text"]))
@@ -1806,12 +2001,12 @@ def _expand_line_for_ruby(line):
     }, spans
 
 
-def _romanize_text(text):
+def _romanize_text(text, mode=None):
     """Replace each romanization group span with its reading (original
     kept where no reading) — the romanization-only display text."""
     from backend.services.romanization import romanize_groups
 
-    groups = romanize_groups(text)
+    groups = romanize_groups(text, mode)
     if not groups:
         return text
     out, pos = [], 0
@@ -1823,11 +2018,25 @@ def _romanize_text(text):
     return "".join(out)
 
 
-def _romanized_line(line):
+def _romanized_line(line, family=None):
+    mode = family if family in ("ja", "zh") else None
     words = line.get("words") or []
+    if words and family == "ja":
+        # ASR fragments (美|しく) romanize wrongly per-fragment; when
+        # full-text grouping disagrees with per-word readings, use the
+        # full-text reading for the whole line (correct text over
+        # per-word karaoke highlight for fragmented ASR lines).
+        _full_text, _ = _join_cjk_words(words, "ja")
+        _full_rom = _romanize_text(_full_text, "ja")
+        _per_word = "".join(_romanize_text(w["text"], "ja") for w in words)
+        if re.sub(r"\s+", "", _per_word) != re.sub(r"\s+", "", _full_rom):
+            return {
+                "start": line["start"], "end": line["end"],
+                "text": _full_rom, "words": None,
+            }
     if words:
         new_words = [
-            {"text": _romanize_text(w["text"]), "start": w["start"], "end": w["end"]}
+            {"text": _romanize_text(w["text"], mode), "start": w["start"], "end": w["end"]}
             for w in words
         ]
         return {
@@ -1836,37 +2045,49 @@ def _romanized_line(line):
         }
     return {
         "start": line["start"], "end": line["end"],
-        "text": _romanize_text(line["text"]), "words": None,
+        "text": _romanize_text(line["text"], mode), "words": None,
     }
 
 
-def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
+def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, script_family=None):
     """Structured lines -> ASS events honoring extension display modes.
 
     Lines are ordered by time (prev top, current middle, next bottom).
-    Slots are static while a line reigns; when the current line leaves
-    (at the next line's start) the whole stack animates up one slot
-    over 350ms: next -> current (growing to full size), current ->
-    prev (mode 3, shrinking/fading). Non-main segments are smaller
-    and semi-transparent. Events: (start, end, text, karaoke, margin_v).
+    Slot Y positions are dynamic per line: each slot clears the visual
+    footprint (wrapped rows + ruby headroom) of the line below it, so
+    wrapping Latin lines and CJK+ruby lines don't collide. When the
+    current line leaves (at the next line's start) the whole stack
+    animates up one slot over 350ms: next -> current (growing to full
+    size), current -> prev (mode 3, shrinking/fading). Non-main
+    segments are smaller and semi-transparent.
+    Events: (start, end, text, karaoke, margin_v).
     """
     events = []
     n = len(lines)
     play_x = int(play_w) // 2
     avail_w = max(200, int(play_w) - 80)
     fs_main = max(10, int(round(52 * scale)))
-    ruby_fs = max(10, int(round(26 * scale)))
+    ruby_fs = max(10, int(round(_RUBY_FS * scale)))
     ruby_dy = int(round(56 * scale))
-    line_h = int(round(_ASS_LINE_H * scale))
-    mv_next = _ASS_BASE_MARGIN_V
-    mv_cur = _ASS_BASE_MARGIN_V + (line_h if mode >= 2 else 0)
-    mv_prev = _ASS_BASE_MARGIN_V + 2 * line_h
-    y_bottom = _ASS_PLAY_Y - mv_next
-    y_mid = _ASS_PLAY_Y - mv_cur
-    y_top = _ASS_PLAY_Y - mv_prev
+    y_bottom = _ASS_PLAY_Y - _ASS_BASE_MARGIN_V
+    slot_gap = max(6, int(round(10 * scale)))
+    # Slot Y positions are dynamic (below, after line_fs): fixed pitch
+    # assumed every line is one row, so wrapped Latin lines grew up
+    # into the slot above and CJK ruby collided with the line above.
     shift_ms = 350
+    if script_family in ("ja", "zh"):
+        # De-space CJK fragments (legacy ASR entries) so display and
+        # romanization grouping see continuous script.
+        _norm = []
+        for _l in lines:
+            if _l.get("words"):
+                _txt, _rg = _join_cjk_words(_l["words"], script_family)
+                _norm.append({**_l, "text": _txt})
+            else:
+                _norm.append({**_l, "text": _despace_cjk_text(_l["text"])})
+        lines = _norm
     if romanize == "only":
-        lines = [_romanized_line(l) for l in lines]
+        lines = [_romanized_line(l, script_family) for l in lines]
     ruby_per_line = None
     if romanize == "above":
         # Fixed-size ruby (26pt); the original script widens (thin spaces)
@@ -1874,7 +2095,7 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
         ruby_per_line = []
         expanded = []
         for l in lines:
-            nl, spans = _expand_line_for_ruby(l)
+            nl, spans = _expand_line_for_ruby(l, script_family)
             expanded.append(nl)
             ruby_per_line.append(spans)
         lines = expanded
@@ -1886,13 +2107,65 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
     line_fs = []
     for _l in lines:
         if _contains_cjk(_l["text"]):
-            _tw = _text_width(_l["text"], fs_main)
+            _tw = _text_width(_l["text"], fs_main, script=_line_font_key(_l["text"], script_family))
             if _tw > avail_w:
                 line_fs.append(max(14, int(fs_main * avail_w / _tw)))
             else:
                 line_fs.append(fs_main)
         else:
-            line_fs.append(fs_main + max(2, int(round(_LATIN_SIZE_OFFSET * scale))))
+            line_fs.append(max(10, fs_main + int(round(_LATIN_SIZE_OFFSET * scale))))
+
+    def _estimate_rows(text, lfs, fk):
+        tw = _text_width(text, lfs, script=fk)
+        if tw <= avail_w:
+            return 1
+        if _contains_cjk(text):
+            return max(1, int(math.ceil(tw / avail_w)))
+        space_w = _text_width(" ", lfs, script=fk) or lfs * 0.3
+        rows, cur = 1, 0.0
+        for word in text.split(" "):
+            if not word:
+                continue
+            ww = _text_width(word, lfs, script=fk)
+            if ww > avail_w:
+                if cur > 0:
+                    rows += 1
+                    cur = 0.0
+                extra = int(ww // avail_w)
+                rows += extra
+                cur = ww - extra * avail_w
+            elif cur == 0.0:
+                cur = ww
+            elif cur + space_w + ww <= avail_w:
+                cur += space_w + ww
+            else:
+                rows += 1
+                cur = ww
+        return rows
+
+    # Per-line footprint: visual height from its bottom baseline up
+    # through wrapped rows, plus ruby headroom when romanization is
+    # above (ruby bottom sits lfs+10 above the baseline). The current
+    # slot must clear the preview line's footprint below it; the
+    # retained slot must clear the current line's footprint.
+    _ruby_h = int(round(ruby_fs * 1.2))
+    footprints = []
+    for _i, _l in enumerate(lines):
+        _fk = _line_font_key(_l["text"], script_family)
+        _rows = _estimate_rows(_l["text"], line_fs[_i], _fk)
+        _main_h = _rows * int(round(line_fs[_i] * 1.25))
+        _extra = 0
+        if ruby_per_line and ruby_per_line[_i]:
+            _extra = max(0, (line_fs[_i] + 10) + _ruby_h - _main_h)
+        footprints.append(_main_h + _extra)
+    mid_y = [y_bottom] * n
+    top_y = [y_bottom] * n
+    if mode >= 2:
+        for _i in range(n - 1):
+            mid_y[_i] = y_bottom - footprints[_i + 1] - slot_gap
+        if mode >= 3:
+            for _i in range(n - 1):
+                top_y[_i] = mid_y[_i + 1] - footprints[_i + 1] - slot_gap
 
     def _ruby_events(i, seg_start, seg_end, y_from, y_to, moving, kind):
         if not ruby_per_line or not ruby_per_line[i]:
@@ -1900,8 +2173,10 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
         text = lines[i]["text"]
         lfs = line_fs[i]
         dy = lfs + 10
-        fk = _line_font_key(text)
-        fam = _FONT_FAMILY[fk]
+        fk = _line_font_key(text, script_family)
+        fam = _font_spec(fk)[0]
+        if script_family == "zh":
+            fam = "Yu Gothic"  # pinyin in the previous sans, Han stays KaiTi
         total_w = _text_width(text, lfs, script=fk)
         out = []
         for cs, clen, reading, ts, te in ruby_per_line[i]:
@@ -1952,7 +2227,9 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
         start = float(line["start"])
         end = float(line["end"])
         body = _escape_ass_text(line["text"])
-        fname = _FONT_FAMILY[_line_font_key(line["text"])]
+        fname = _font_spec(_line_font_key(line["text"], script_family))[0]
+        if romanize == "only" and script_family == "zh":
+            fname = "Yu Gothic"  # romanized display text in the previous sans
         # Preview segment: static in the bottom (next) slot during the
         # previous line (mode >= 2). Absolute \pos, no margins — wrapped
         # lines anchor-grow cleanly from the slot baseline.
@@ -1974,15 +2251,15 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
         cur_text = _karaoke_current_text(line)
         if mode >= 2 and i > 0:
             move = "\\move(%d,%d,%d,%d,0,%d)" % (
-                play_x, y_bottom, play_x, y_mid, shift_ms)
+                play_x, y_bottom, play_x, mid_y[i], shift_ms)
             cur_text = "{%s\\fn%s\\fs%d}%s" % (move, fname, line_fs[i], cur_text)
         else:
-            cur_text = "{\\pos(%d,%d)\\fn%s\\fs%d}%s" % (play_x, y_mid, fname, line_fs[i], cur_text)
+            cur_text = "{\\pos(%d,%d)\\fn%s\\fs%d}%s" % (play_x, mid_y[i], fname, line_fs[i], cur_text)
         events.append((start, seg_end, cur_text, True, 0))
         if mode >= 2 and i > 0:
-            events.extend(_ruby_events(i, start, seg_end, y_bottom, y_mid, True, "current"))
+            events.extend(_ruby_events(i, start, seg_end, y_bottom, mid_y[i], True, "current"))
         else:
-            events.extend(_ruby_events(i, start, seg_end, y_mid, y_mid, False, "current"))
+            events.extend(_ruby_events(i, start, seg_end, mid_y[i], mid_y[i], False, "current"))
         # Retained segment: from the next line's start, scrolls from the
         # current slot to the top slot over 350ms, then sits faded until
         # the following line starts (mode >= 3).
@@ -1991,10 +2268,10 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280):
             re_ = float(lines[i + 2]["start"]) if i + 2 < n else float(lines[i + 1]["end"])
             if re_ > rs + 0.05:
                 move = "\\move(%d,%d,%d,%d,0,%d)" % (
-                    play_x, y_mid, play_x, y_top, shift_ms)
+                    play_x, mid_y[i], play_x, top_y[i], shift_ms)
                 text = "{%s\\fn%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (move, fname, line_fs[i], body)
                 events.append((rs, re_, text, True, 0))
-                events.extend(_ruby_events(i, rs, re_, y_mid, y_top, True, "retained"))
+                events.extend(_ruby_events(i, rs, re_, mid_y[i], top_y[i], True, "retained"))
     events.sort(key=lambda e: e[0])
     return events
 
