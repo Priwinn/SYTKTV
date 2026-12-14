@@ -11,6 +11,11 @@ try:
 except Exception:  # pragma: no cover - preprocess import is stdlib-only
 	youtube_video_id = lambda url: None  # noqa: E731
 
+try:
+	from backend.services.spotify_capture import spotify_track_id
+except Exception:  # pragma: no cover - keep UI alive if capture module unavailable
+	spotify_track_id = lambda uri: None  # noqa: E731
+
 
 def _make_qr_image(url: str, target_px: int = 540):
     """Render a QR code as a PIL image at ~target_px, integer-scaled.
@@ -181,11 +186,16 @@ class Menu:
 				_ready = self.player.preprocess_ready_ids()
 			except Exception:
 				_ready = set()
+			try:
+				_sp_ready = self.player.spotify_capture_ready_ids()
+			except Exception:
+				_sp_ready = set()
 			def _row_cat(t):
 				if getattr(t, "platform", None) == "spotify":
-					return "sp"
+					_sid = spotify_track_id(getattr(t, "uri", None) or getattr(t, "url", "") or "")
+					return "sp_pre" if _sid and _sid in _sp_ready else "sp_raw"
 				_vid = youtube_video_id(getattr(t, "url", "") or "")
-				return "pre" if _vid and _vid in _ready else "raw"
+				return "yt_pre" if _vid and _vid in _ready else "yt_raw"
 			sig = (
 				tuple((t.url or t.title) for t in queue_snapshot),
 				tuple(_row_cat(t) for t in queue_snapshot),
@@ -919,11 +929,88 @@ class Menu:
 			_cache_entry.bind("<Return>", _apply_cache_mb)
 			_cache_entry.pack(side="top", fill="x", pady=2)
 
+			try:
+				_sep_parallel_init = bool(self.player.get_preprocess_sep_parallel())
+			except Exception:
+				_sep_parallel_init = True
+			_sep_mode_var = tk.StringVar(value="Parallel" if _sep_parallel_init else "Sequential")
+
+			def _on_sep_mode(event=None):
+				try:
+					parallel = str(_sep_mode_var.get()).strip().lower() == "parallel"
+					self.player.set_preprocess_sep_parallel(parallel)
+					print(f"Preprocess separator mode: {_sep_mode_var.get()}")
+				except Exception as e:
+					_report("Preprocess separator mode failed", e)
+
+			_sep_sub = _labelled(_row_pre, "Separator", small_font, width_px=_unit_px, height_px=_sub_h3)
+			_sep_sub.pack(side="left", padx=8, pady=3)
+			_sep_combo = ttk.Combobox(_sep_sub, textvariable=_sep_mode_var, values=["Parallel", "Sequential"], state="readonly", width=_combo_w, font=small_font)
+			_sep_combo.bind("<<ComboboxSelected>>", _on_sep_mode)
+			_sep_combo.pack(side="top", fill="x", pady=2)
+
+			try:
+				_sep_batch_init = int(self.player.get_preprocess_sep_batch())
+			except Exception:
+				_sep_batch_init = 1
+			_sep_batch_var = tk.StringVar(value=str(_sep_batch_init))
+
+			def _apply_sep_batch(event=None):
+				try:
+					batch = int(float(_sep_batch_var.get()))
+					self.player.set_preprocess_sep_batch(batch)
+					_sep_batch_var.set(str(int(self.player.get_preprocess_sep_batch())))
+					print(f"Preprocess separator batch: {_sep_batch_var.get()}")
+				except Exception as e:
+					_report("Preprocess separator batch failed", e)
+
+			_sep_batch_sub = _labelled(_row_pre, "Batch", small_font, width_px=_unit_px, height_px=_sub_h3)
+			_sep_batch_sub.pack(side="left", padx=8, pady=3)
+			_sep_batch_entry = tk.Entry(_sep_batch_sub, textvariable=_sep_batch_var, width=_entry_w, font=small_font, bg="#0d131c", fg=_FG, insertbackground=_FG, relief="flat", highlightthickness=1, highlightcolor=_ACCENT, highlightbackground="#4c3a8a")
+			_sep_batch_entry.bind("<FocusOut>", _apply_sep_batch)
+			_sep_batch_entry.bind("<Return>", _apply_sep_batch)
+			_sep_batch_entry.pack(side="top", fill="x", pady=2)
+
+			try:
+				_sp_cap_init = bool(self.player.get_spotify_capture_enabled())
+			except Exception:
+				_sp_cap_init = False
+			_sp_cap_var = tk.StringVar(value="On" if _sp_cap_init else "Off")
+
+			def _on_sp_cap(event=None):
+				try:
+					enabled = str(_sp_cap_var.get()).strip().lower() == "on"
+					self.player.set_spotify_capture_enabled(enabled)
+					print(f"Spotify cable capture: {_sp_cap_var.get()}")
+				except Exception as e:
+					_report("Spotify capture toggle failed", e)
+
+			_sp_cap_sub = _labelled(_row_pre, "Spotify", small_font, width_px=_unit_px, height_px=_sub_h3)
+			_sp_cap_sub.pack(side="left", padx=8, pady=3)
+			_sp_cap_combo = ttk.Combobox(_sp_cap_sub, textvariable=_sp_cap_var, values=["Off", "On"], state="readonly", width=_combo_w, font=small_font)
+			_sp_cap_combo.bind("<<ComboboxSelected>>", _on_sp_cap)
+			_sp_cap_combo.pack(side="top", fill="x", pady=2)
+
+			def _reset_cache():
+				def _do():
+					try:
+						_removed, _failed = self.player.reset_preprocess_cache()
+						print(f"Preprocess cache reset: {_removed} entries removed, {_failed} failed", flush=True)
+					except Exception as e:
+						_report("Reset cache failed", e)
+
+				threading.Thread(target=_do, daemon=True).start()
+
+			b_reset_cache = RoundedButton(_row_pre, text="Reset Cache", command=_reset_cache, font=small_font, width=12, padx=6, pady=max(4, int(round(9 * _ui_scale))))
+			_style_btn(b_reset_cache)
+			b_reset_cache.pack(side="left", padx=8, pady=3)
+
 			tk.Label(_row4, text="Legend", font=small_font, fg=_FG_DIM).pack(side="left", padx=(0, 4), pady=4)
 			for _leg_text, _leg_bg, _leg_fg in (
-				("Spotify", "#175732", "#86efac"),
-				("Preprocessed", "#1e3a5f", "#93c5fd"),
-				("Not processed", "#5b2333", "#fca5a5"),
+				("YouTube unprocessed", "#4a1824", "#fca5a5"),
+				("YouTube processed", "#dc2626", "#ffffff"),
+				("Spotify unprocessed", "#103a2b", "#86efac"),
+				("Spotify processed", "#16a34a", "#ffffff"),
 			):
 				tk.Label(_row4, text=_leg_text, bg=_leg_bg, fg=_leg_fg, font=small_font, padx=8, pady=2).pack(side="left", padx=3, pady=4)
 
@@ -1092,19 +1179,20 @@ class Menu:
 			tree.heading("title", text="Title")
 			tree.heading("artist", text="Artist")
 			tree.heading("adder", text="Adder")
-			# Row colors: Spotify green, preprocessed YouTube blue,
-			# unprocessed YouTube red.
+			# Row colors: YouTube red / Spotify green, with dark = unprocessed
+			# and bright = processed/cached.
 			# Zebra banding per category (_0 even, _1 odd) under the true
 			# 1px row borders drawn by the transparent overlay below.
-			tree.tag_configure("cat_sp", background="#175732", foreground="#86efac")
-			tree.tag_configure("cat_sp_0", background="#175732", foreground="#86efac")
-			tree.tag_configure("cat_sp_1", background="#0c2f22", foreground="#86efac")
-			tree.tag_configure("cat_pre", background="#1e3a5f", foreground="#93c5fd")
-			tree.tag_configure("cat_pre_0", background="#1e3a5f", foreground="#93c5fd")
-			tree.tag_configure("cat_pre_1", background="#12263f", foreground="#93c5fd")
-			tree.tag_configure("cat_raw", background="#5b2333", foreground="#fca5a5")
-			tree.tag_configure("cat_raw_0", background="#5b2333", foreground="#fca5a5")
-			tree.tag_configure("cat_raw_1", background="#3d1824", foreground="#fca5a5")
+			_cat_palette = {
+				"yt_raw": ("#4a1824", "#36121c", "#fca5a5"),
+				"yt_pre": ("#dc2626", "#b91c1c", "#ffffff"),
+				"sp_raw": ("#103a2b", "#0b2a1f", "#86efac"),
+				"sp_pre": ("#16a34a", "#15803d", "#ffffff"),
+			}
+			for _cat, (_c_even, _c_odd, _c_fg) in _cat_palette.items():
+				tree.tag_configure(f"cat_{_cat}", background=_c_even, foreground=_c_fg)
+				tree.tag_configure(f"cat_{_cat}_0", background=_c_even, foreground=_c_fg)
+				tree.tag_configure(f"cat_{_cat}_1", background=_c_odd, foreground=_c_fg)
 			self._reflow_columns(tree, getattr(self.player, "_show_adder_nextup", False))
 
 			vsb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
@@ -1125,16 +1213,14 @@ class Menu:
 			try:
 				_rl_cv = tk.Canvas(frame, highlightthickness=0, bd=0, bg="#10142a")
 				_rl_cv.place(x=0, y=0)
-				_cat_bg = {
-					"sp": ("#175732", "#0c2f22", "#86efac"),
-					"pre": ("#1e3a5f", "#12263f", "#93c5fd"),
-					"raw": ("#5b2333", "#3d1824", "#fca5a5"),
-				}
+				_cat_bg = dict(_cat_palette)
 
 				def _row_colors(iid):
 					for _t in tree.item(iid, "tags") or ():
 						if _t.startswith("cat_"):
-							_base = _t[4:].split("_")[0]
+							_base = _t[4:]
+							if _base.endswith("_0") or _base.endswith("_1"):
+								_base = _base[:-2]
 							if _base in _cat_bg:
 								_even, _odd, _fgc = _cat_bg[_base]
 								return (_odd if _t.endswith("_1") else _even), _fgc
@@ -1305,6 +1391,20 @@ class Menu:
 			_prog_canvas.bind("<ButtonRelease-1>", lambda e: _fwd_prog(e, _on_tree_button_release))
 			_prog_canvas.place_forget()
 
+			# Spotify background recording progress strip (green).
+			_sp_prog_canvas = tk.Canvas(frame, height=12, highlightthickness=0, bd=0, bg=frame.cget("bg"))
+			self._sp_prog_canvas = _sp_prog_canvas
+			self._sp_prog_y = 0
+
+			def _fwd_sp_prog(event, handler):
+				handler(types.SimpleNamespace(y=event.y + getattr(self, "_sp_prog_y", 0)))
+
+			_sp_prog_canvas.bind("<ButtonPress-1>", lambda e: _fwd_sp_prog(e, _on_tree_button_press))
+			_sp_prog_canvas.bind("<B1-Motion>", lambda e: _fwd_sp_prog(e, _on_tree_motion))
+			_sp_prog_canvas.bind("<ButtonRelease-1>", lambda e: _fwd_sp_prog(e, _on_tree_button_release))
+			_sp_prog_canvas.bind("<Double-1>", lambda e: _fwd_sp_prog(e, _on_tree_double_click))
+			_sp_prog_canvas.place_forget()
+
 			def _draw_progress_overlay():
 				try:
 					prog = self.player.preprocess_progress()
@@ -1342,6 +1442,54 @@ class Menu:
 				except Exception:
 					pass
 
+			def _draw_spotify_progress_overlay():
+				try:
+					prog = self.player.spotify_capture_progress()
+					if not prog:
+						_sp_prog_canvas.place_forget()
+						return
+					sid, stage, frac = prog
+					snap = getattr(self, "_last_snapshot", []) or []
+					iid = None
+					for _i, _t in enumerate(snap, start=1):
+						if getattr(_t, "platform", None) != "spotify":
+							continue
+						_tsid = spotify_track_id(
+							getattr(_t, "uri", None) or getattr(_t, "url", "") or ""
+						)
+						if _tsid and _tsid == sid:
+							iid = str(_i)
+							break
+					if iid is None:
+						_sp_prog_canvas.place_forget()
+						return
+					bb = tree.bbox(iid)
+					if not bb:
+						_sp_prog_canvas.place_forget()
+						return
+					_x, _y, _w, _h = bb
+					self._sp_prog_y = _y
+					_width = max(1, tree.winfo_width())
+					_sp_prog_canvas.place(x=0, y=_y, width=_width, height=12)
+					_sp_prog_canvas.delete("all")
+					_sp_prog_canvas.create_rectangle(0, 0, _width, 12, fill="#2a1e4a", outline="")
+					if frac is None:
+						_bw = _width
+						_txt = str(stage)
+					else:
+						_f = max(0.0, min(1.0, float(frac)))
+						_bw = max(0, min(_width, int(_width * _f)))
+						_txt = f"{stage} {int(_f * 100)}%"
+					if _bw > 0:
+						_sp_prog_canvas.create_rectangle(0, 0, _bw, 12, fill="#22c55e", outline="")
+					_sp_prog_canvas.create_text(
+						_width - 4, 6, anchor="e",
+						font=("Bahnschrift", max(8, int(round(10 * _ui_scale))), "bold"), fill="#f0fdf4",
+						text=_txt,
+					)
+				except Exception:
+					pass
+
 			def _sync_offset_label():
 				try:
 					lbl = getattr(self, "_offset_lbl", None)
@@ -1365,11 +1513,22 @@ class Menu:
 					self.schedule_update(q)
 					_sync_offset_label()
 					_draw_progress_overlay()
-					self.root.after(60, _draw_progress_overlay)
+					_draw_spotify_progress_overlay()
 					self.root.after(120, self._draw_row_lines)
 					self.root.after(1000, refresh_loop)
 				except Exception as e:
 					_report("Refresh loop failed", e)
+
+			def _progress_tick():
+				if not self._running.is_set():
+					return
+				try:
+					_draw_progress_overlay()
+					_draw_spotify_progress_overlay()
+				except Exception:
+					pass
+				if self._running.is_set():
+					self.root.after(150, _progress_tick)
 
 			with self.player._playlist_lock:
 				q = list(self.player._queue)
@@ -1377,6 +1536,7 @@ class Menu:
 
 			self.root.protocol("WM_DELETE_WINDOW", self.stop)
 			self.root.after(150, self._draw_row_lines)
+			self.root.after(150, _progress_tick)
 			self.root.after(1000, refresh_loop)
 			self.root.mainloop()
 		except Exception as e:

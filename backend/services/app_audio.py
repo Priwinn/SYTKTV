@@ -1,9 +1,11 @@
 """Per-app audio output routing via NirSoft SoundVolumeView (/SetAppDefault).
 
 Sets the persisted default output device for a process (Windows 11 per-app
-volume mixer equivalent). Existing sessions keep their current device;
-new sessions (new track playback, new tabs) use the routed device, so
-callers should route *before* (re)starting playback in the target app.
+volume mixer equivalent). The change applies when the app opens/reopens its
+audio stream (new track playback, new tabs); some apps keep an existing
+stream on the old device until playback restarts. Use a device's
+"Command-Line Friendly ID" (not its endpoint Item ID GUID) with the
+/SetAppDefault command, and pass "all" roles so apps using any role pick it up.
 """
 
 import os
@@ -153,6 +155,44 @@ def find_cable_input_name(svv: str | None = None, devices=None) -> str | None:
     return None
 
 
+def find_cable_input_friendly_id(svv: str | None = None) -> str | None:
+    """SoundVolumeView Command-Line Friendly ID for CABLE Input (render)."""
+    for r in svv_render_devices(svv):
+        name = r.get("Name", "")
+        if "cable input" in name.lower():
+            fid = (r.get("Command-Line Friendly ID") or "").strip()
+            if fid:
+                return fid
+            return name
+    return None
+
+
+def find_default_output_friendly_id(svv: str | None = None) -> str | None:
+    """Command-Line Friendly ID of the current default render device."""
+    for r in svv_render_devices(svv):
+        if r.get("Default") == "Render":
+            fid = (r.get("Command-Line Friendly ID") or "").strip()
+            if fid:
+                return fid
+            return (r.get("Name") or "").strip() or None
+    return None
+
+
+def find_device_friendly_id_for_endpoint(endpoint_id: str | None, svv: str | None = None) -> str | None:
+    """Map a render endpoint Item ID (or Item ID prefix) to its Friendly ID."""
+    if not endpoint_id:
+        return None
+    needle = endpoint_id.strip().lower()
+    for r in svv_render_devices(svv):
+        item = (r.get("Item ID") or "").strip().lower()
+        if item == needle or item.split("|")[0] == needle:
+            fid = (r.get("Command-Line Friendly ID") or "").strip()
+            if fid:
+                return fid
+            return (r.get("Name") or "").strip() or None
+    return None
+
+
 def current_default_output_name(svv: str | None = None, devices=None, default_index=None) -> str | None:
     for r in svv_render_devices(svv):
         if r.get("Default") == "Render":
@@ -193,14 +233,19 @@ def set_default_device(device_name: str, svv: str | None = None, runner=subproce
 
 
 def set_app_default_output(process_name: str, device_name: str, svv: str | None = None, runner=subprocess.run) -> bool:
-    """Route/resume `process_name` (e.g. 'Spotify.exe') to `device_name`."""
+    """Route/resume `process_name` (e.g. 'Spotify.exe') to `device_name`.
+
+    `device_name` should be a SoundVolumeView Command-Line Friendly ID (or
+    device name / DefaultRenderDevice / DefaultCaptureDevice). Uses type
+    `all` so the app's role (console/multimedia/comms) is covered.
+    """
     exe = svv or find_soundvolumeview()
     if not exe:
         print("[app-audio] SoundVolumeView.exe not found (set SYTKTV_SVV_PATH or place it in tools/); per-app routing skipped")
         return False
     try:
         result = runner(
-            [exe, "/SetAppDefault", device_name, "0", process_name],
+            [exe, "/SetAppDefault", device_name, "all", process_name],
             capture_output=True,
             text=True,
             timeout=15,

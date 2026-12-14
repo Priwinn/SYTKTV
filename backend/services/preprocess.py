@@ -489,6 +489,16 @@ class PreprocessManager:
             self.cache_mb = int(os.getenv("SYTKTV_PREPROCESS_CACHE_MB", "2048") or 2048)
         except ValueError:
             self.cache_mb = 2048
+        # Separator runtime options (editable in Next Up > Preprocess):
+        # parallel = run ensemble members concurrently; batch = windows per
+        # model forward pass (higher = faster/more VRAM).
+        self.sep_parallel = os.getenv("SYTKTV_SEP_PARALLEL", "1").strip().lower() not in (
+            "0", "false", "no", "off", ""
+        )
+        try:
+            self.sep_batch = max(1, min(16, int(os.getenv("SYTKTV_SEP_BATCH", "1") or 1)))
+        except ValueError:
+            self.sep_batch = 1
         self._mu = threading.Lock()
         self._ready = set()
         self._failed = {}  # video_id -> epoch of last failure
@@ -503,6 +513,7 @@ class PreprocessManager:
         self._demucs_model = None
         self._cohere_model = None
         self._cohere_processor = None
+        self._asr_lock = threading.Lock()
         self._llm_cache = {}
         self._progress = None  # (video_id, stage_label, fraction 0..1)
         self._scan_ready()
@@ -548,6 +559,36 @@ class PreprocessManager:
 
     def is_processing(self, vid):
         return self._processing == vid
+
+    def clear_cache(self, protected=frozenset()):
+        """Delete all cache entries (tracks reprocess on demand).
+        Skips protected vids (e.g. currently playing), the in-flight
+        staging dir, and the POT server log. Returns (removed, failed)."""
+        protected = set(protected or ())
+        if self._processing:
+            protected.add(self._processing)
+        with self._mu:
+            self._ready.clear()
+            self._failed.clear()
+        removed = failed = 0
+        try:
+            names = os.listdir(self.root)
+        except Exception:
+            return 0, 0
+        for name in names:
+            if name in protected or name == "pot_server.log" or name.startswith(".tmp-"):
+                continue
+            path = os.path.join(self.root, name)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+                removed += 1
+            except Exception:
+                failed += 1
+        self._wake.set()
+        return removed, failed
 
     # ---------- progress (for GUI overlay bar) ----------
     def progress_snapshot(self):
@@ -625,47 +666,16 @@ class PreprocessManager:
         files (pick_subs) for entries without structured data."""
         if not vid:
             return None
-        entry = self._entry_dir(vid)
-        families = []
-        if source == "lrc":
-            families = [("lines_lrc.json", None)]
-        elif source == "cc":
-            families = [("lines_cc.json", "manual"), ("lines_cc.json", "auto")]
-        elif source == "asr":
-            families = [("lines_asr.json", None)]
-        else:  # auto: dynamic order computed from meta flags (applies to
-            # older entries too): word-LRC(<=1s) > Cohere > manual CC >
-            # LRCLIB > ASR-CC.
-            meta = self._read_meta(vid)
-            families = []
-            if (
-                meta.get("lrclib_word_sync")
-                and meta.get("lrclib_duration_diff") is not None
-                and meta["lrclib_duration_diff"] <= 1.0
-            ):
-                families.append(("lines_lrc.json", None))
-            for fam in (("lines_asr.json", None), ("lines_cc.json", "manual"),
-                        ("lines_lrc.json", None), ("lines_cc.json", "auto")):
-                if fam not in families:
-                    families.append(fam)
-        for filename, subkey in families:
-            data = self._load_lines(vid, filename)
-            if data is None:
-                continue
-            lines = data.get(subkey) if subkey else data
-            if lines:
-                out = os.path.join(entry, "subs_play.ass")
-                _write_ass(
-                    _lines_to_ass_events(
-                        lines, display_lines, romanize, scale,
-                        play_w=self._play_width(vid),
-                        script_family=self._script_family(vid),
-                    ),
-                    out, fontsize=max(10, int(round(52 * scale))),
-                    play_res_x=self._play_width(vid),
-                )
-                return out
-        return self.pick_subs(vid, source)
+        return _render_entry_play_subs(
+            self._entry_dir(vid),
+            self._read_meta(vid),
+            source=source,
+            display_lines=display_lines,
+            romanize=romanize,
+            scale=scale,
+            play_w=self._play_width(vid),
+            script_family=self._script_family(vid),
+        )
 
     def pick_subs(self, vid, source="auto"):
         """Subtitle file for playback per lyrics-source selection.
@@ -677,35 +687,7 @@ class PreprocessManager:
         """
         if not vid:
             return None
-        p = self.entry_paths(vid)
-        base = p["subs"].replace("subs.ass", "")
-        lrc = base + "subs_lrc.ass"
-        legacy = p["subs"]
-        cc_man = base + "subs_cc.ass"
-        cc_auto = base + "subs_asrcc.ass"
-        asr = base + "subs_asr.ass"
-        notice = base + "subs_none.ass"
-        has = lambda f: bool(f) and os.path.exists(f) and os.path.getsize(f) > 0  # noqa: E731
-        if source == "lrc":
-            return lrc if has(lrc) else (legacy if has(legacy) else None)
-        if source == "cc":
-            return cc_man if has(cc_man) else (cc_auto if has(cc_auto) else None)
-        if source == "asr":
-            return asr if has(asr) else None
-        # Auto (dynamic order, applies retroactively): word-LRC(<=1s) >
-        # Cohere ASR > manual CC > LRCLIB > ASR-CC > notice.
-        meta = self._read_meta(vid)
-        if (
-            meta.get("lrclib_word_sync")
-            and meta.get("lrclib_duration_diff") is not None
-            and meta["lrclib_duration_diff"] <= 1.0
-            and has(lrc)
-        ):
-            return lrc
-        for cand in (asr, cc_man, lrc, legacy, cc_auto, notice):
-            if has(cand):
-                return cand
-        return None
+        return _pick_entry_subs(self._entry_dir(vid), self._read_meta(vid), source)
 
     def _entry_size(self, vid):
         d = self._entry_dir(vid)
@@ -813,6 +795,15 @@ class PreprocessManager:
         except Exception:
             return
         self.enforce_limit(protected=protected)
+
+    def set_sep_parallel(self, parallel):
+        self.sep_parallel = bool(parallel)
+
+    def set_sep_batch(self, batch):
+        try:
+            self.sep_batch = max(1, min(16, int(batch)))
+        except Exception:
+            pass
 
     # ---------- worker ----------
     def start(self):
@@ -1099,7 +1090,7 @@ class PreprocessManager:
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         opts = {
             "format": (
-                f"bv*[height<={self.height}]+ba[ext=m4a]/"
+                f"bv*[height<={self.height}]+ba/"
                 f"bv*[height<={self.height}]+ba/best[height<={self.height}]"
             ),
             "merge_output_format": "mp4",
@@ -1157,6 +1148,8 @@ class PreprocessManager:
                 wav,
                 os.path.join(tmp, "vocals.wav"),
                 os.path.join(tmp, "instrumental.wav"),
+                parallel=getattr(self, "sep_parallel", True),
+                batch_size=getattr(self, "sep_batch", 1),
             )
             print("[preprocess] karaoke separation ok", flush=True)
             try:
@@ -1194,17 +1187,21 @@ class PreprocessManager:
         except Exception:
             pass
 
-    def _make_lrc_subs(self, track, tmp, llm, song_base):
+    def _make_lrc_subs(self, track, tmp, llm, song_base, duration_override=None):
         """LRCLIB (extension fetchLrclib port) -> subs_lrc.ass.
 
         Returns the result dict {kind, low} or None. Synced results map
         to timed ASS events; plain-only results become proportional cues.
         """
         try:
-            result = self._fetch_lrclib(track, llm, song_base)
+            result = self._fetch_lrclib(track, llm, song_base, duration_override=duration_override)
             if not result:
                 return None
-            duration = float(getattr(track, "duration", 0) or 0)
+            duration = float(
+                duration_override
+                if duration_override is not None
+                else (getattr(track, "duration", 0) or 0)
+            )
             if result["kind"] == "synced":
                 lines = _lrc_enhanced_lines(result["text"])
                 if lines is None:
@@ -1243,12 +1240,13 @@ class PreprocessManager:
         self._llm_cache[vid] = result
         return result
 
-    def _fetch_lrclib(self, track, llm, song_base):
+    def _fetch_lrclib(self, track, llm, song_base, duration_override=None):
         """Extension fetchLrclib port: candidate pairs (<=4, 350ms spaced,
         429 retry once), duration-first acceptance with title/language
         mismatch guards, best-fallback ranking with lowConfidence flag.
         Returns {kind: synced|plain, text, low} or None."""
-        duration = round(float(track.duration)) if getattr(track, "duration", None) else None
+        dur = duration_override if duration_override is not None else getattr(track, "duration", None)
+        duration = round(float(dur)) if dur else None
         pairs = _lrclib_pairs(track.title or "", track.artist or "", llm)
         best = None  # (key, result_dict)
         for pi, (t_name, a_name) in enumerate(pairs):
@@ -1419,11 +1417,11 @@ class PreprocessManager:
             print(f"[preprocess] CC subs unavailable for {track.title}: {e}", flush=True)
         return has_manual, has_auto
 
-    def _make_asr_subs(self, track, tmp):
+    def _make_asr_subs(self, track, tmp, audio_path=None):
         """Cohere Transcribe 2 (2B) whole-file ASR -> transcript.json +
         karaoke ASS (subs_asr.ass). Non-fatal: (False, []) on failure."""
         try:
-            words = self._transcribe_words(track, tmp)
+            words = self._transcribe_words(track, tmp, audio_path=audio_path)
             if not words:
                 return False, []
             with open(os.path.join(tmp, "transcript.json"), "w", encoding="utf-8") as f:
@@ -1439,12 +1437,16 @@ class PreprocessManager:
             print(f"[preprocess] ASR subs unavailable for {track.title}: {e}", flush=True)
             return False, []
 
-    def _transcribe_words(self, track, tmp):
-        """Whole-file Cohere Transcribe 2 with word timestamps (mixed audio)."""
+    def _transcribe_words(self, track, tmp, audio_path=None):
+        """Whole-file Cohere Transcribe 2 with word timestamps (mixed audio).
+        Uses video.mp4 by default or audio_path for audio-only entries
+        (Spotify cable captures). Serialized by _asr_lock so YouTube and
+        Spotify workers don't run the shared model concurrently."""
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         wav = os.path.join(tmp, "asr.wav")
+        audio_src = audio_path or os.path.join(tmp, "video.mp4")
         subprocess.run(
-            [ffmpeg, "-y", "-v", "error", "-i", os.path.join(tmp, "video.mp4"),
+            [ffmpeg, "-y", "-v", "error", "-i", audio_src,
              "-vn", "-ar", "44100", "-ac", "2", wav],
             check=True,
         )
@@ -1456,30 +1458,31 @@ class PreprocessManager:
                 "HF_HOME", os.path.join(_REPO_ROOT, "data", "hf_cache")
             )
             mid = os.getenv("SYTKTV_COHERE_MODEL", "CohereLabs/cohere-transcribe-2.0")
-            if self._cohere_model is None:
-                print(f"[preprocess] loading Cohere model {mid} (first run downloads weights)", flush=True)
-                self._cohere_processor = AutoProcessor.from_pretrained(mid)
-                self._cohere_model = AutoModelForSpeechSeq2Seq.from_pretrained(
-                    mid, torch_dtype=torch.bfloat16
-                ).eval()
-            model = self._cohere_model
-            proc = self._cohere_processor
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            model = model.to(device)
-            inputs = proc.apply_transcription_request(wav, language=None).to(
-                model.device, dtype=model.dtype
-            )
-            with torch.inference_mode():
-                out = model.generate(**inputs, return_alignment_logits=True)
-            seqs = out.sequences if hasattr(out, "sequences") else out
-            texts = proc.decode(
-                seqs, skip_special_tokens=True,
-                audio_chunk_index=inputs["audio_chunk_index"],
-            )
-            aligned = proc.align_word_timestamps(
-                texts, out.alignment_logits, inputs["attention_mask"],
-                language=None, audio_chunk_index=inputs["audio_chunk_index"],
-            )
+            with self._asr_lock:
+                if self._cohere_model is None:
+                    print(f"[preprocess] loading Cohere model {mid} (first run downloads weights)", flush=True)
+                    self._cohere_processor = AutoProcessor.from_pretrained(mid)
+                    self._cohere_model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                        mid, torch_dtype=torch.bfloat16
+                    ).eval()
+                model = self._cohere_model
+                proc = self._cohere_processor
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                model = model.to(device)
+                inputs = proc.apply_transcription_request(wav, language=None).to(
+                    model.device, dtype=model.dtype
+                )
+                with torch.inference_mode():
+                    out = model.generate(**inputs, return_alignment_logits=True)
+                seqs = out.sequences if hasattr(out, "sequences") else out
+                texts = proc.decode(
+                    seqs, skip_special_tokens=True,
+                    audio_chunk_index=inputs["audio_chunk_index"],
+                )
+                aligned = proc.align_word_timestamps(
+                    texts, out.alignment_logits, inputs["attention_mask"],
+                    language=None, audio_chunk_index=inputs["audio_chunk_index"],
+                )
             item = aligned[0] if isinstance(aligned, list) else aligned
             words = [
                 {
@@ -1496,6 +1499,92 @@ class PreprocessManager:
                 os.remove(wav)
             except Exception:
                 pass
+
+    def build_audio_lyrics(self, track, tmp, audio_path, duration_hint=None):
+        """Audio-only lyrics pipeline (Spotify cable captures), mirroring
+        the YouTube preprocess path: LLM parse + LRCLIB structured lines +
+        Cohere ASR word timing, with the same source precedence (minus
+        YouTube CC) and script-family selection. Writes lines/subs assets
+        into tmp and returns metadata fields for meta.json."""
+        try:
+            duration = None
+            for _cand in (getattr(track, "duration", None), duration_hint):
+                if _cand:
+                    try:
+                        duration = float(_cand)
+                        break
+                    except Exception:
+                        pass
+            llm = self._llm_parse_cached(track) if _gemini_api_key() else None
+            if llm and llm.get("language"):
+                song_prefs = [llm["language"]]
+            else:
+                song_prefs = _detect_song_language(
+                    f"{getattr(track, 'title', '') or ''} {getattr(track, 'artist', '') or ''}"
+                )
+            song_base = _track_base(song_prefs[0]) if song_prefs else ""
+            lrc_result = self._make_lrc_subs(
+                track, tmp, llm, song_base, duration_override=duration
+            )
+            has_asr, asr_words = self._make_asr_subs(track, tmp, audio_path=audio_path)
+            if (
+                lrc_result
+                and lrc_result.get("kind") == "synced"
+                and lrc_result.get("word_sync")
+                and lrc_result.get("duration_diff") is not None
+                and lrc_result["duration_diff"] <= 1.0
+            ):
+                selected_subs, selected_source = "subs_lrc.ass", "lrclib-word"
+            elif has_asr:
+                selected_subs, selected_source = "subs_asr.ass", "cohere"
+            elif lrc_result and not lrc_result.get("low"):
+                selected_subs, selected_source = "subs_lrc.ass", "lrclib"
+            elif lrc_result:
+                selected_subs, selected_source = "subs_lrc.ass", "lrclib-low"
+            else:
+                _write_ass(
+                    [(0.0, float(duration or 30.0), "♪ No lyrics found for this song")],
+                    os.path.join(tmp, "subs_none.ass"),
+                )
+                selected_subs, selected_source = "subs_none.ass", "none"
+            base_lang = _track_base(song_prefs[0]) if song_prefs else ""
+            sample = ""
+            if lrc_result:
+                sample += lrc_result.get("text") or ""
+            if asr_words:
+                sample += " ".join(w["text"] for w in asr_words)
+            if base_lang in ("ja", "ko", "zh"):
+                script_family = base_lang
+            elif any(0x3040 <= ord(c) <= 0x30FF or 0xFF66 <= ord(c) <= 0xFF9D for c in sample):
+                script_family = "ja"
+            elif any(0xAC00 <= ord(c) <= 0xD7A3 for c in sample):
+                script_family = "ko"
+            elif any(0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF for c in sample):
+                script_family = "zh"
+            else:
+                script_family = None
+            return {
+                "cc_manual": False,
+                "cc_asr": False,
+                "selected_subs": selected_subs,
+                "selected_source": selected_source,
+                "song_language": song_prefs[0] if song_prefs else "",
+                "script_family": script_family,
+                "llm": llm,
+                "lrclib_confidence": (
+                    "low" if lrc_result and lrc_result.get("low")
+                    else ("accepted" if lrc_result else None)
+                ),
+                "lrclib_word_sync": bool(lrc_result and lrc_result.get("word_sync")),
+                "lrclib_duration_diff": (
+                    round(float(lrc_result["duration_diff"]), 2)
+                    if lrc_result and lrc_result.get("duration_diff") is not None else None
+                ),
+                "duration": duration,
+            }
+        except Exception as e:
+            print(f"[preprocess] audio lyrics unavailable for {track.title}: {e}", flush=True)
+            return {}
 
 def _lrc_enhanced_lines(text):
     """Enhanced LRC with inline word tags (<mm:ss.xx>word) -> structured
@@ -2459,3 +2548,92 @@ def _write_ass(events, path, fontsize=52, play_res_x=1280):
         )
     with open(path, "w", encoding="utf-8") as f:
         f.writelines(lines)
+
+
+def _load_entry_lines(entry_dir, filename):
+    try:
+        with open(os.path.join(entry_dir, filename), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _pick_entry_subs(entry_dir, meta, source="auto"):
+    """Subtitle file for playback per lyrics-source selection (shared by
+    YouTube preprocess cache and Spotify capture cache). Auto order:
+    word-synced LRCLIB (<=1s), Cohere ASR, manual CC, LRCLIB, auto CC,
+    no-lyrics notice. Explicit lrc/cc/asr restrict to that family."""
+    base = os.path.join(entry_dir, "subs.ass").replace("subs.ass", "")
+    lrc = base + "subs_lrc.ass"
+    legacy = os.path.join(entry_dir, "subs.ass")
+    cc_man = base + "subs_cc.ass"
+    cc_auto = base + "subs_asrcc.ass"
+    asr = base + "subs_asr.ass"
+    notice = base + "subs_none.ass"
+
+    def _has(f):
+        return bool(f) and os.path.exists(f) and os.path.getsize(f) > 0
+
+    if source == "lrc":
+        return lrc if _has(lrc) else (legacy if _has(legacy) else None)
+    if source == "cc":
+        return cc_man if _has(cc_man) else (cc_auto if _has(cc_auto) else None)
+    if source == "asr":
+        return asr if _has(asr) else None
+    meta = meta or {}
+    if (
+        meta.get("lrclib_word_sync")
+        and meta.get("lrclib_duration_diff") is not None
+        and meta["lrclib_duration_diff"] <= 1.0
+        and _has(lrc)
+    ):
+        return lrc
+    for cand in (asr, cc_man, lrc, legacy, cc_auto, notice):
+        if _has(cand):
+            return cand
+    return None
+
+
+def _render_entry_play_subs(
+    entry_dir, meta, source="auto", display_lines=1, romanize="off",
+    scale=1.0, play_w=1280, script_family=None,
+):
+    """Generate subs_play.ass for an entry directory from structured lines;
+    falls back to static subtitle files via _pick_entry_subs."""
+    families = []
+    if source == "lrc":
+        families = [("lines_lrc.json", None)]
+    elif source == "cc":
+        families = [("lines_cc.json", "manual"), ("lines_cc.json", "auto")]
+    elif source == "asr":
+        families = [("lines_asr.json", None)]
+    else:
+        meta = meta or {}
+        if (
+            meta.get("lrclib_word_sync")
+            and meta.get("lrclib_duration_diff") is not None
+            and meta["lrclib_duration_diff"] <= 1.0
+        ):
+            families.append(("lines_lrc.json", None))
+        for fam in (("lines_asr.json", None), ("lines_cc.json", "manual"),
+                    ("lines_lrc.json", None), ("lines_cc.json", "auto")):
+            if fam not in families:
+                families.append(fam)
+    for filename, subkey in families:
+        data = _load_entry_lines(entry_dir, filename)
+        if data is None:
+            continue
+        lines = data.get(subkey) if subkey else data
+        if lines:
+            out = os.path.join(entry_dir, "subs_play.ass")
+            _write_ass(
+                _lines_to_ass_events(
+                    lines, display_lines, romanize, scale,
+                    play_w=play_w, script_family=script_family,
+                ),
+                out,
+                fontsize=max(10, int(round(52 * scale))),
+                play_res_x=play_w,
+            )
+            return out
+    return _pick_entry_subs(entry_dir, meta, source)

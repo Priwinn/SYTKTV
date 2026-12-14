@@ -9,6 +9,7 @@ from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
 from backend.player_core import RandomPlayer as BrowserHybridPlayer
+from backend.services.spotify_capture import spotify_track_id, _pause_spotify_playback
 from models import Track
 
 
@@ -291,6 +292,63 @@ class RandomPlayer(BrowserHybridPlayer):
 			return 1.0
 		return 5.0
 
+	def _spotify_bg_start_uri(self, uri: str) -> bool:
+		"""Start a background-prefetch track via Spotify Web API so the
+		desktop Spotify window is not activated/brought to focus."""
+		sp = self._get_spotify_api()
+		if sp is None:
+			return False
+		device_id = self._ensure_spotify_device(sp)
+		try:
+			if device_id:
+				sp.start_playback(device_id=device_id, uris=[uri])
+			else:
+				sp.start_playback(uris=[uri])
+			return True
+		except SpotifyException as exc:
+			print(f"[spotify-capture] background API start failed: {exc}")
+			return False
+		except Exception as exc:
+			self._mark_spotify_auth_failed(exc)
+			return False
+
+	def _spotify_api_pause(self, sp, context: str = "") -> bool:
+		"""Pause active Spotify playback via Web API. Tries without device_id
+		first (works regardless of Computer-device restriction), then with the
+		cached device_id. Returns False without printing if both fail."""
+		errors = []
+		try:
+			sp.pause_playback()
+			return True
+		except SpotifyException as exc:
+			errors.append(exc)
+		except Exception as exc:
+			self._mark_spotify_auth_failed(exc)
+			return False
+		device_id = self._pick_spotify_device_id(sp)
+		if device_id:
+			try:
+				sp.pause_playback(device_id=device_id)
+				return True
+			except SpotifyException as exc:
+				errors.append(exc)
+			except Exception as exc:
+				self._mark_spotify_auth_failed(exc)
+		if context and errors:
+			print(f"[spotify-capture] {context} API pause failed: {errors[-1]}")
+		return False
+
+	def _spotify_bg_pause(self) -> bool:
+		"""Pause background-prefetch playback via Spotify Web API (no focus);
+		falls back to targeted WM_APPCOMMAND if the API is unavailable."""
+		sp = self._get_spotify_api()
+		if sp is not None and self._spotify_api_pause(sp, "background"):
+			return True
+		paused = _pause_spotify_playback()
+		if not paused:
+			print("[spotify-capture] background pause fallback found no Spotify window")
+		return paused
+
 	def _spotify_start_track(self, track: Track) -> bool:
 		"""Play a specific track via Spotify Web API."""
 		sp = self._get_spotify_api()
@@ -316,24 +374,11 @@ class RandomPlayer(BrowserHybridPlayer):
 			return False
 
 	def _spotify_pause(self) -> bool:
-		"""Pause Spotify playback via API."""
+		"""Pause Spotify playback via API (fallback: targeted window pause)."""
 		sp = self._get_spotify_api()
-		if sp is None:
-			return False
-
-		device_id = self._pick_spotify_device_id(sp)
-		try:
-			if device_id:
-				sp.pause_playback(device_id=device_id)
-			else:
-				sp.pause_playback()
+		if sp is not None and self._spotify_api_pause(sp):
 			return True
-		except SpotifyException as exc:
-			print(f"   [DEBUG] Spotify API pause failed: {exc}")
-			return False
-		except Exception as exc:
-			self._mark_spotify_auth_failed(exc)
-			return False
+		return _pause_spotify_playback()
 
 	def _spotify_toggle_playback(self) -> bool:
 		"""Toggle Spotify playback via API (pause if playing, otherwise resume)."""
@@ -345,15 +390,13 @@ class RandomPlayer(BrowserHybridPlayer):
 		try:
 			playback = sp.current_playback() or {}
 			if playback.get("is_playing"):
-				if device_id:
-					sp.pause_playback(device_id=device_id)
-				else:
-					sp.pause_playback()
+				if self._spotify_api_pause(sp):
+					return True
+				return _pause_spotify_playback()
+			if device_id:
+				sp.start_playback(device_id=device_id)
 			else:
-				if device_id:
-					sp.start_playback(device_id=device_id)
-				else:
-					sp.start_playback()
+				sp.start_playback()
 			return True
 		except SpotifyException as exc:
 			print(f"   [DEBUG] Spotify API play/pause toggle failed: {exc}")
@@ -363,28 +406,69 @@ class RandomPlayer(BrowserHybridPlayer):
 			return False
 
 	def play_track(self, track: Track):
-		"""Play YouTube in browser and Spotify via API (desktop app target)."""
-		if track.platform == "youtube" and (self._spotify_playing or self.current_platform == "spotify"):
-			paused = self._spotify_pause()
-			if not paused:
-				print("   [DEBUG] Failed to stop Spotify via API before switching to YouTube.")
-				return
-			self._spotify_playing = False
-			self.current_platform = None
+		"""Play YouTube in browser and Spotify via cached mpv stems when
+		available, else live Spotify Web API (desktop app target)."""
+		# Starting a new track invalidates any old browser-YouTube watchdog.
+		self._clear_autoplay_bookkeeping()
+		if track.platform == "spotify":
+			sp_id = spotify_track_id(
+				getattr(track, "uri", None) or getattr(track, "url", "") or ""
+			)
+			if (
+				sp_id
+				and getattr(self, "_spotify_capture", None) is not None
+				and self._spotify_capture.is_cached(sp_id)
+			):
+				# Processed track: local mpv+stems+lyrics. Ensure live desktop
+				# Spotify is paused first so it doesn't keep playing alongside.
+				if self._spotify_playing:
+					paused = self._spotify_pause()
+					if not paused:
+						try:
+							_pause_spotify_playback()
+						except Exception:
+							pass
+					self._spotify_playing = False
+				if self.current_platform == "spotify":
+					self.current_platform = None
+				self._stop_spotify_capture("cached playback", process=True)
+				cached_ok = self._try_play_cached_spotify(track, sp_id)
+				if cached_ok:
+					print("\n▶️  Now Playing:")
+					print(f"   Platform: {track.platform.upper()}")
+					print(f"   Title: {track.title}")
+					print(f"   Artist: {track.artist}")
+					self.played_tracks.append(track)
+					key = self._track_key(track)
+					self.play_counts[key] = self.play_counts.get(key, 0) + 1
+					print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
+					self._save_play_counts()
+					return
+				print("[spotify-cache] cache unavailable; falling back to live Spotify")
 
 		if track.platform != "spotify":
+			if getattr(self, "_mpv_player", None) is None and self._spotify_playing:
+				paused = self._spotify_pause()
+				if not paused:
+					print("   [DEBUG] Failed to stop Spotify via API before switching to YouTube.")
+					return
+				self._stop_spotify_capture("switching to YouTube", process=True)
+				self._spotify_playing = False
+				self.current_platform = None
 			return super().play_track(track)
 
+		# Live desktop Spotify branch (uncached or cache fallback).
 		print("\n▶️  Now Playing:")
 		print(f"   Platform: {track.platform.upper()}")
 		print(f"   Title: {track.title}")
 		print(f"   Artist: {track.artist}")
 
-		# Stop mpv synced playback if it was the active YouTube path.
+		# Stop mpv synced playback if it was the active YouTube/cached path.
 		try:
 			self._stop_mpv_player()
 		except Exception:
 			pass
+		self._mpv_last_spid = None
 
 		# Ensure browser YouTube tab is closed before switching to Spotify desktop playback.
 		if self._youtube_playing and self._current_track_title:
@@ -396,6 +480,7 @@ class RandomPlayer(BrowserHybridPlayer):
 		self.current_platform = "spotify"
 		self._current_track_title = track.title
 
+		self._start_spotify_capture(track)
 		api_ok = self._spotify_start_track(track)
 		if api_ok:
 			print("   → Started via Spotify Web API")
@@ -403,6 +488,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._focus_spotify_app()
 		else:
 			print("   [DEBUG] Spotify API play failed. No fallback is enabled.")
+			self._stop_spotify_capture("Spotify API start failed", process=False, discard=True)
 			# Reset playback state so later pause/stop/switch calls don't
 			# act on a track that never started.
 			self._spotify_playing = False
@@ -428,13 +514,17 @@ class RandomPlayer(BrowserHybridPlayer):
 		# No eager lyrics fetch (extension handles display; see player_core).
 
 	def stop_current(self, wait_after: bool = True):
-		"""Stop current track: close browser tab for YouTube, pause app for Spotify."""
-		if self._spotify_playing or self.current_platform == "spotify":
+		"""Stop current track: base handles mpv/cached playback; live desktop
+		Spotify pauses via API and finalizes its capture."""
+		if getattr(self, "_mpv_player", None) is not None:
+			return super().stop_current(wait_after=wait_after)
+		if self._spotify_playing:
 			self._clear_autoplay_bookkeeping()
 			paused = self._spotify_pause()
 			if not paused:
 				print("   [DEBUG] Spotify API stop failed. No fallback is enabled.")
 				return
+			self._stop_spotify_capture("track stop", process=True)
 
 			self._youtube_playing = False
 			self._spotify_playing = False
@@ -449,8 +539,10 @@ class RandomPlayer(BrowserHybridPlayer):
 		return super().stop_current(wait_after=wait_after)
 
 	def pause_playback(self) -> bool:
-		"""Pause/unpause playback with Spotify API for Spotify tracks."""
-		if self._spotify_playing or (self.current_platform == "spotify"):
+		"""Pause/unpause cached mpv via base; live desktop Spotify via API."""
+		if getattr(self, "_mpv_player", None) is not None:
+			return super().pause_playback()
+		if self._spotify_playing:
 			# No timer bookkeeping: API position polling is the source of
 			# truth for pause/seek state (see _spotify_poll_loop).
 			toggled = self._spotify_toggle_playback()

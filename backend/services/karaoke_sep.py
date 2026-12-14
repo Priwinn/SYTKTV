@@ -3,217 +3,319 @@
 Outputs a lead-vocal stem and an instrumental stem that keeps backing
 vocals — the pairing our two-bus voice-mix playback expects.
 
-Backends (SYTKTV_KARAOKE_MODEL, default becruily):
-- becruily/mel-band-roformer-karaoke (MSST MelBandRoformer, vendored
-  code in backend/services/roformer/msst_*.py, MIT; weights publicly
-  posted on HF without a license tag, ~1.7GB auto-downloaded).
-- musetric/mel-band-roformer-duality-kara2-student (Apache-2.0 weights,
-  MIT code vendored in backend/services/roformer/).
-Weights download on first use into data/preprocess_models/.
+Default is a weighted ensemble of three karaoke models (all MSST
+RoFormer implementations, vendored in backend/services/roformer/,
+MIT), weights tuned against MVSEP mt8 references on five tracks:
+- anvuew BS-RoFormer karaoke      0.625  (~200MB)
+- mel-band becruily karaoke       0.250  (~1.7GB)
+- frazer+becruily BS-RoFormer     0.125  (~200MB)
+
+Each model's Vocals (lead) stem is computed and the lead is the
+weighted average; the instrumental is the residual (mix - lead), so
+the two stems reconstruct the mix exactly at unity. By default the
+three models run concurrently in GPU threads (~32s vs ~37s sequential
+for a 3.5-minute track); pass parallel=False for sequential member
+execution and batch_size > 1 to group windows per model forward pass.
+Background separation yields while the live VR streaming separator is
+active so live audio keeps its 250ms/hop deadline. Weights download
+into data/preprocess_models/ on first use. Demucs remains the fallback
+in preprocess when separation itself fails.
 """
 
 import os
 import threading
+import time
 
 import numpy as np
 
-_REPO_ID = "musetric/mel-band-roformer-duality-kara2-student"
-_MODEL_DIR_NAME = "mel-band-roformer-duality-kara2-student"
-_lock = threading.Lock()
-_model = None
-_model_device = None
+_USABLE = {
+    # name: (class, repo, dirname, config file, checkpoint file, env dir override)
+    "bs": (
+        "BSRoformer",
+        "becruily/bs-roformer-karaoke",
+        "bs-roformer-karaoke-becruily",
+        "config.yaml",
+        "bs_roformer_karaoke_frazer_becruily.ckpt",
+        "SYTKTV_KARAOKE_BS_DIR",
+    ),
+    "anvuew": (
+        "BSRoformer",
+        "anvuew/karaoke_bs_roformer",
+        "karaoke-bs-roformer-anvuew",
+        "karaoke_bs_roformer_anvuew.yaml",
+        "karaoke_bs_roformer_anvuew.ckpt",
+        "SYTKTV_KARAOKE_ANVUEW_DIR",
+    ),
+    "mel": (
+        "MelBandRoformer",
+        "becruily/mel-band-roformer-karaoke",
+        "mel-band-roformer-karaoke-becruily",
+        "config.yaml",
+        "mel_band_roformer_karaoke_becruily.ckpt",
+        "SYTKTV_KARAOKE_MEL_DIR",
+    ),
+}
+ENSEMBLE_WEIGHTS = (
+    ("anvuew", 0.625),
+    ("mel", 0.25),
+    ("bs", 0.125),
+)
+
+_models = {}
+_models_lock = threading.Lock()
+_packed_ensemble = None
+
+# Live/background coordination: the live streaming separator runs on the
+# same GPU at 4 hops/s and has a 250ms/hop real-time deadline. A 20s offline
+# separation window on the shared CUDA stream blocks a live hop for
+# ~0.5-1.4s, which causes audible underruns. Background preprocessing is
+# elastic, so it waits while live VR separation is active and resumes after
+# the live stream has been idle for a short grace period.
+_LIVE_ACTIVE_GRACE_SEC = 1.0
+_live_lock = threading.Lock()
+_live_last_call = -1e9
+_background_paused = False
 
 
-def _model_dir():
-    env = os.getenv("SYTKTV_KARAOKE_MODEL_DIR", "").strip()
+def _mark_live_activity():
+    global _live_last_call
+    with _live_lock:
+        _live_last_call = time.monotonic()
+
+
+def _wait_for_live_idle():
+    """Block background separation while the live stream is active."""
+    global _background_paused
+    announced = False
+    while True:
+        with _live_lock:
+            idle_for = time.monotonic() - _live_last_call
+        if idle_for >= _LIVE_ACTIVE_GRACE_SEC:
+            break
+        if not announced:
+            with _live_lock:
+                if not _background_paused:
+                    _background_paused = True
+                    print(
+                        "[karaoke-sep] live VR active; pausing background separation",
+                        flush=True,
+                    )
+            announced = True
+        time.sleep(0.05)
+    if announced:
+        with _live_lock:
+            if _background_paused:
+                _background_paused = False
+                print(
+                    "[karaoke-sep] live VR idle; resuming background separation",
+                    flush=True,
+                )
+
+
+def _model_dir(name):
+    _cls, _repo, dirname, _conf, _ckpt, env_key = _USABLE[name]
+    env = os.getenv(env_key, "").strip()
     if env:
         return env
     root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
-    return os.path.join(root, "data", "preprocess_models", _MODEL_DIR_NAME)
+    return os.path.join(root, "data", "preprocess_models", dirname)
 
 
-def _ensure_weights(d):
-    if os.path.exists(os.path.join(d, "config.yaml")) and os.path.exists(
-        os.path.join(d, "model.safetensors")
+def _ensure_weights(name, d):
+    _cls, repo, _dirname, conf, ckpt, _env_key = _USABLE[name]
+    if os.path.exists(os.path.join(d, conf)) and os.path.exists(
+        os.path.join(d, ckpt)
     ):
         return
     from huggingface_hub import hf_hub_download
 
     os.makedirs(d, exist_ok=True)
-    for fn in ("config.yaml", "model.safetensors"):
-        hf_hub_download(_REPO_ID, fn, local_dir=d)
+    for fn in (conf, ckpt):
+        hf_hub_download(repo, fn, local_dir=d)
 
 
-def _load_model():
-    global _model, _model_device
-    with _lock:
-        if _model is not None:
-            return _model, _model_device
-        import torch
-        import yaml
-        from safetensors.torch import load_file
-
-        from backend.services.roformer.lead_backing_roformer import (
-            LeadBackingRoformer,
-        )
-
-        d = _model_dir()
-        _ensure_weights(d)
-        print(f"[karaoke-sep] loading weights from {d}", flush=True)
-        with open(os.path.join(d, "config.yaml"), encoding="utf-8") as f:
-            cfg = yaml.safe_load(f)
-        mc = dict(cfg["model"])
-        hidden = mc.pop("split_hidden", 768)
-        model = LeadBackingRoformer(**mc, split_hidden=hidden).eval()
-        missing, unexpected = model.load_state_dict(
-            load_file(os.path.join(d, "model.safetensors")), strict=False
-        )
-        if unexpected:
-            raise RuntimeError(f"unexpected weights: {unexpected[:5]}")
-        non_split_missing = [
-            k for k in missing if not k.startswith("split_estimator.")
-        ]
-        if non_split_missing:
-            raise RuntimeError(f"missing weights: {non_split_missing[:5]}")
-        if missing:
-            print("[karaoke-sep] split_estimator missing; random-init (upstream behavior)", flush=True)
-            gen = torch.Generator().manual_seed(0)
-            with torch.no_grad():
-                for param in model.split_estimator.parameters():
-                    param.copy_(torch.randn(param.shape, generator=gen) * 0.02)
-        _model_device = "cuda" if torch.cuda.is_available() else "cpu"
-        _model = model.to(_model_device)
-        print(f"[karaoke-sep] model ready on {_model_device}", flush=True)
-        return _model, _model_device
-
-
-def _separate_file_musetric(wav_path, out_lead_path, out_inst_path):
-    """Musetric Duality/KARA2 student backend (default)."""
-    import soundfile as sf
-    import torch
-
-    model, device = _load_model()
-    data, sr = sf.read(wav_path, always_2d=True, dtype="float32")
-    if sr != 44100:
-        raise ValueError(f"karaoke separator expects 44100 Hz, got {sr}")
-    audio = data.T.copy()
-    if audio.shape[0] == 1:
-        audio = np.repeat(audio, 2, axis=0)
-    audio = audio[:2]
-    n = audio.shape[1]
-    win = 485100  # 11s at 44100 (config chunk_size)
-    overlap = 3 * sr
-    hop = win - overlap
-    lead_acc = np.zeros((2, n), dtype=np.float64)
-    inst_acc = np.zeros((2, n), dtype=np.float64)
-    wsum = np.zeros(n, dtype=np.float64)
-    masks_dtype = torch.float16 if device == "cuda" else None
-    starts = list(range(0, max(1, n), hop)) or [0]
-    for start in starts:
-        seg = audio[:, start:start + win]
-        seg_len = seg.shape[1]
-        if seg_len < win:
-            seg = np.pad(seg, ((0, 0), (0, win - seg_len)))
-        tensor = torch.from_numpy(np.ascontiguousarray(seg))[None].to(device)
-        with torch.no_grad():
-            stems = model.separate(tensor, masks_dtype=masks_dtype)
-        lead = stems["lead"][0].cpu().numpy()[:, :seg_len]
-        inst = stems["instrumental"][0].cpu().numpy()[:, :seg_len]
-        # Raised-cosine weights over the overlap regions.
-        w = np.ones(seg_len, dtype=np.float64)
-        if start > 0:
-            r = min(overlap, seg_len)
-            w[:r] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, r))
-        if start + seg_len < n:
-            r = min(overlap, seg_len)
-            w[-r:] *= 0.5 - 0.5 * np.cos(np.linspace(np.pi, 0, r))
-        lead_acc[:, start:start + seg_len] += lead * w
-        inst_acc[:, start:start + seg_len] += inst * w
-        wsum[start:start + seg_len] += w
-    ok = wsum > 1e-6
-    lead_acc[:, ok] /= wsum[ok]
-    inst_acc[:, ok] /= wsum[ok]
-    sf.write(out_lead_path, lead_acc.T.astype(np.float32), sr)
-    sf.write(out_inst_path, inst_acc.T.astype(np.float32), sr)
-
-
-# ---------- becruily Mel-Band RoFormer karaoke (alternative backend) ----------
-
-_BECRUILY_REPO = "becruily/mel-band-roformer-karaoke"
-_BECRUILY_DIRNAME = "mel-band-roformer-karaoke-becruily"
-_becruily_model = None
-_becruily_device = None
-_becruily_lock = threading.Lock()
-
-
-def _becruily_dir():
-    env = os.getenv("SYTKTV_KARAOKE_BECRUILY_DIR", "").strip()
-    if env:
-        return env
-    root = os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    )
-    return os.path.join(root, "data", "preprocess_models", _BECRUILY_DIRNAME)
-
-
-def _ensure_becruily_weights(d):
-    if os.path.exists(os.path.join(d, "config.yaml")) and os.path.exists(
-        os.path.join(d, "mel_band_roformer_karaoke_becruily.ckpt")
-    ):
-        return
-    from huggingface_hub import hf_hub_download
-
-    os.makedirs(d, exist_ok=True)
-    for fn in ("config.yaml", "mel_band_roformer_karaoke_becruily.ckpt"):
-        hf_hub_download(_BECRUILY_REPO, fn, local_dir=d)
-
-
-def _load_becruily():
-    global _becruily_model, _becruily_device
-    with _becruily_lock:
-        if _becruily_model is not None:
-            return _becruily_model, _becruily_device
+def _load_model(name):
+    with _models_lock:
+        if name in _models:
+            return _models[name]
         import inspect
 
         import torch
         import yaml
 
-        from backend.services.roformer.msst_mel_band_roformer import (
-            MelBandRoformer,
-        )
+        cls_name, _repo, _dirname, conf, ckpt, _env_key = _USABLE[name]
+        if cls_name == "BSRoformer":
+            from backend.services.roformer.msst_bs_roformer import BSRoformer as cls
+        else:
+            from backend.services.roformer.msst_mel_band_roformer import MelBandRoformer as cls
 
-        d = _becruily_dir()
-        _ensure_becruily_weights(d)
-        print(f"[karaoke-sep] loading becruily weights from {d}", flush=True)
-        with open(os.path.join(d, "config.yaml"), encoding="utf-8") as f:
+        d = _model_dir(name)
+        _ensure_weights(name, d)
+        print(f"[karaoke-sep] loading {name} weights from {d}", flush=True)
+        with open(os.path.join(d, conf), encoding="utf-8") as f:
             cfg = yaml.load(f, Loader=yaml.UnsafeLoader)
+        chunk = int((cfg.get("audio") or {}).get("chunk_size") or 352800)
         mc = dict(cfg["model"])
-        params = inspect.signature(MelBandRoformer.__init__).parameters
+        params = inspect.signature(cls.__init__).parameters
         kwargs = {k: v for k, v in mc.items() if k in params}
-        model = MelBandRoformer(**kwargs).eval()
+        model = cls(**kwargs).eval()
         raw = torch.load(
-            os.path.join(d, "mel_band_roformer_karaoke_becruily.ckpt"),
+            os.path.join(d, ckpt),
             map_location="cpu", weights_only=False,
         )
         sd = raw.get("state_dict", raw) if isinstance(raw, dict) else raw
         missing, unexpected = model.load_state_dict(sd, strict=False)
         if missing or unexpected:
             raise RuntimeError(
-                f"becruily load mismatch: missing={len(missing)} unexpected={len(unexpected)}"
+                f"{name} load mismatch: missing={len(missing)} unexpected={len(unexpected)}"
             )
-        _becruily_device = "cuda" if torch.cuda.is_available() else "cpu"
-        _becruily_model = model.to(_becruily_device)
-        print(f"[karaoke-sep] becruily model ready on {_becruily_device}", flush=True)
-        return _becruily_model, _becruily_device
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = model.to(device)
+        _models[name] = (model, device, chunk)
+        print(
+            f"[karaoke-sep] {name} model ready on {device} (chunk {chunk})",
+            flush=True,
+        )
+        return _models[name]
 
 
-def _separate_file_becruily(wav_path, out_lead_path, out_inst_path):
-    import soundfile as sf
+def get_packed_ensemble():
+    """Return a single torch.nn.Module wrapping all ensemble members:
+    forward(x) takes x [B, 2, T] already on GPU and returns the weighted
+    lead [B, 2, T]. The caller pays the CPU->GPU transfer once per window
+    (instead of once per member) and the weighting happens on the GPU."""
+    global _packed_ensemble
+    if _packed_ensemble is not None:
+        return _packed_ensemble
+    import torch
+    from torch import nn
+
+    members = []
+    for name, w in ENSEMBLE_WEIGHTS:
+        m, device, _chunk = _load_model(name)
+        members.append((m, torch.device(device), float(w)))
+
+    class _PackedEnsemble(nn.Module):
+        def __init__(self, entries):
+            super().__init__()
+            self.models = nn.ModuleList([m for m, _d, _w in entries])
+            self.devices = [d for _m, d, _w in entries]
+            self.weights = [w for _m, _d, w in entries]
+            self.wsum = float(sum(self.weights))
+
+        def forward(self, x):
+            T = x.shape[-1]
+            lead = None
+            for m, d, w in zip(self.models, self.devices, self.weights):
+                if x.device != d:
+                    x = x.to(d)
+                out = m(x)
+                if isinstance(out, (tuple, list)):
+                    out = out[0]
+                stem = out[:, 0]
+                if stem.shape[-1] < T:
+                    stem = torch.nn.functional.pad(stem, (0, T - stem.shape[-1]))
+                elif stem.shape[-1] > T:
+                    stem = stem[..., :T]
+                lead = stem * w if lead is None else lead + stem * w
+            return lead / self.wsum
+
+    with _models_lock:
+        if _packed_ensemble is None:
+            _packed_ensemble = _PackedEnsemble(members).eval()
+        return _packed_ensemble
+
+
+def _lead_for_model(audio, model, device, win, batch_size=1):
+    """Chunked inference (50% overlap, cosine crossfade) -> lead [2, n].
+    batch_size > 1 groups that many windows into one model forward pass
+    (GPU throughput; CPU->GPU input transfer per batch)."""
     import torch
 
-    model, device = _load_becruily()
+    ch = audio.shape[0]
+    n = audio.shape[1]
+    hop = max(1, win // 2)
+    starts = []
+    for _start in range(0, max(1, n), hop):
+        starts.append(_start)
+        if _start + min(win, n - _start) >= n:
+            break
+    acc = np.zeros((ch, n), dtype=np.float64)
+    wsum = np.zeros(n, dtype=np.float64)
+    ov = win - hop
+
+    def _forward(group):
+        segs, lens = [], []
+        for start in group:
+            seg = audio[:, start:start + win]
+            sl = seg.shape[1]
+            lens.append(sl)
+            if sl < win:
+                seg = np.pad(seg, ((0, 0), (0, win - sl)))
+            segs.append(seg)
+        tensor = torch.from_numpy(np.ascontiguousarray(np.stack(segs))).to(device)
+        with torch.no_grad(), torch.autocast(
+            "cuda", dtype=torch.float16, enabled=(device == "cuda")
+        ):
+            out = model(tensor)
+        if isinstance(out, (tuple, list)):
+            out = out[0]
+        arr = out.float().cpu().numpy()  # [B, nstems, ch, T]
+        if arr.ndim == 4:
+            return arr[:, 0], lens  # [B, ch, T], stem 0 = vocals
+        if arr.ndim == 3:
+            return arr, lens  # [B, ch, T] (single-stem squeezed)
+        return arr[None], lens
+
+    def _accum(start, lead_seg, seg_len):
+        w = np.ones(seg_len, dtype=np.float64)
+        if start > 0:
+            r = min(ov, seg_len)
+            w[:r] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, r))
+        if start + seg_len < n:
+            r = min(ov, seg_len)
+            w[-r:] *= 0.5 - 0.5 * np.cos(np.linspace(np.pi, 0, r))
+        acc[:, start:start + seg_len] += lead_seg * w
+        wsum[start:start + seg_len] += w
+
+    bsz = max(1, int(batch_size or 1))
+    for b0 in range(0, len(starts), bsz):
+        group = starts[b0:b0 + bsz]
+        _wait_for_live_idle()
+        try:
+            stems, lens = _forward(group)
+            for j, start in enumerate(group):
+                _accum(start, stems[j][:, :lens[j]], lens[j])
+        except RuntimeError as exc:
+            if bsz > 1 and "out of memory" in str(exc).lower():
+                try:
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                print(f"[karaoke-sep] batch OOM (size {len(group)}); retrying one-by-one", flush=True)
+                for start in group:
+                    _wait_for_live_idle()
+                    stems, lens = _forward([start])
+                    _accum(start, stems[0][:, :lens[0]], lens[0])
+            else:
+                raise
+    ok = wsum > 1e-6
+    acc[:, ok] /= wsum[ok]
+    return acc
+
+
+def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1):
+    """Separate a 44.1kHz stereo wav into lead vocals + instrumental
+    (backing vocals kept in the instrumental) using the weighted
+    ensemble of anvuew/mel/bs karaoke models. The lead is the weighted
+    average of the member lead stems; instrumental = mix - lead (exact
+    reconstruction). parallel=False runs the ensemble members one after
+    another; batch_size groups windows per model forward pass.
+    Raises on failure."""
+    import soundfile as sf
+
     data, sr = sf.read(wav_path, always_2d=True, dtype="float32")
     if sr != 44100:
         raise ValueError(f"karaoke separator expects 44100 Hz, got {sr}")
@@ -222,46 +324,194 @@ def _separate_file_becruily(wav_path, out_lead_path, out_inst_path):
         audio = np.repeat(audio, 2, axis=0)
     audio = audio[:2]
     n = audio.shape[1]
-    win = 485100
-    hop = win // 2
-    acc = [np.zeros((2, n), dtype=np.float64), np.zeros((2, n), dtype=np.float64)]
-    wsum = np.zeros(n, dtype=np.float64)
-    for start in range(0, max(1, n), hop):
-        seg = audio[:, start:start + win]
-        seg_len = seg.shape[1]
-        if seg_len < win:
-            seg = np.pad(seg, ((0, 0), (0, win - seg_len)))
-        tensor = torch.from_numpy(np.ascontiguousarray(seg))[None].to(device)
-        with torch.no_grad(), torch.autocast(
-            "cuda", dtype=torch.float16, enabled=(device == "cuda")
-        ):
-            out = model(tensor)
-        out = out[0].float().cpu().numpy()  # [2 stems, 2 ch, T]
-        w = np.ones(seg_len, dtype=np.float64)
-        ov = win - hop
-        if start > 0:
-            r = min(ov, seg_len)
-            w[:r] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, r))
-        if start + seg_len < n:
-            r = min(ov, seg_len)
-            w[-r:] *= 0.5 - 0.5 * np.cos(np.linspace(np.pi, 0, r))
-        for si in (0, 1):
-            acc[si][:, start:start + seg_len] += out[si][:, :seg_len] * w
-        wsum[start:start + seg_len] += w
-        if start + seg_len >= n:
-            break
-    ok = wsum > 1e-6
-    for si in (0, 1):
-        acc[si][:, ok] /= wsum[ok]
-    sf.write(out_lead_path, acc[0].T.astype(np.float32), sr)
-    sf.write(out_inst_path, acc[1].T.astype(np.float32), sr)
 
+    # Load all member models up front (sequential; cached across calls).
+    # Wait for live VR idle first so lazy weight loading / CUDA transfer
+    # doesn't stall a live hop either.
+    _wait_for_live_idle()
+    members = []
+    errors = []
+    for name, weight in ENSEMBLE_WEIGHTS:
+        try:
+            model, device, win = _load_model(name)
+            members.append((name, weight, model, device, win))
+        except Exception as e:
+            errors.append((name, e))
+            print(f"[karaoke-sep] {name} unavailable ({e}); continuing without it", flush=True)
+    if not members:
+        raise RuntimeError(f"all karaoke ensemble members failed: {errors}")
 
-def separate_file(wav_path, out_lead_path, out_inst_path):
-    """Separate a 44.1kHz stereo wav into lead vocals + instrumental
-    (backing vocals kept in the instrumental). Backend selected by
-    SYTKTV_KARAOKE_MODEL (becruily default | musetric). Raises on failure."""
-    if os.getenv("SYTKTV_KARAOKE_MODEL", "becruily").strip().lower() == "musetric":
-        _separate_file_musetric(wav_path, out_lead_path, out_inst_path)
+    try:
+        import torch
+
+        use_parallel = bool(parallel) and bool(torch.cuda.is_available()) and len(members) > 1
+    except Exception:
+        use_parallel = False
+
+    results = {}
+    if use_parallel:
+        def _worker(name, weight, model, device, win):
+            try:
+                results[name] = _lead_for_model(audio, model, device, win, batch_size=batch_size)
+            except Exception as e:
+                results[name] = e
+
+        threads = []
+        for name, weight, model, device, win in members:
+            t = threading.Thread(
+                target=_worker, args=(name, weight, model, device, win),
+                daemon=True, name=f"karaoke-sep-{name}",
+            )
+            threads.append(t)
+            t.start()
+        for t in threads:
+            t.join()
     else:
-        _separate_file_becruily(wav_path, out_lead_path, out_inst_path)
+        for name, weight, model, device, win in members:
+            try:
+                results[name] = _lead_for_model(audio, model, device, win, batch_size=batch_size)
+            except Exception as e:
+                results[name] = e
+
+    lead_acc = np.zeros((audio.shape[0], n), dtype=np.float64)
+    wsum = 0.0
+    for name, weight, *_rest in members:
+        r = results.get(name)
+        if isinstance(r, Exception) or r is None:
+            print(f"[karaoke-sep] {name} inference failed ({r}); continuing without it", flush=True)
+            continue
+        lead_acc += weight * r
+        wsum += weight
+    if wsum <= 0:
+        raise RuntimeError("all karaoke ensemble members failed during inference")
+    lead_acc /= wsum
+    inst_acc = audio.astype(np.float64) - lead_acc
+    # Float32 WAV: the residual instrumental can exceed +-1.0 where the
+    # mix peaks at full scale with negative lead, and PCM_16 would clip it
+    # (breaking lead + inst == mix). Float keeps the reconstruction exact.
+    sf.write(out_lead_path, lead_acc.T.astype(np.float32), sr, subtype="FLOAT")
+    sf.write(out_inst_path, inst_acc.T.astype(np.float32), sr, subtype="FLOAT")
+
+
+class KaraokeStreamSeparator:
+    """Streaming live separator around the karaoke `bs` model (replaces
+    Demucs in the live VR path). Same center-emit streaming protocol as
+    the old DemucsVocalsInstSeparator:
+    - harness blocks are hop-sized at 48 kHz (1.0 s window / 0.25 s hop),
+    - a full window is resampled 48k -> 44.1k for the model,
+    - the model's lead stem is resampled back to 48 kHz,
+    - instrumental = mix - lead (exact unity reconstruction),
+    - only the center hop is emitted; first window prepends half-gain
+      raw filler so the output timeline starts at input sample 0."""
+
+    def __init__(self, model_name="bs", samplerate=48000, window_sec=1.0, hop_sec=0.25):
+        self.model_name = model_name
+        self.samplerate = int(samplerate)
+        self.window_sec = float(window_sec)
+        self.hop_sec = float(hop_sec)
+        self.model, self.device, self._chunk = _load_model(model_name)
+        self._hop_samples = int(round(self.hop_sec * self.samplerate))
+        self._window_samples = int(round(self.window_sec * self.samplerate))
+        self._in_buf = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_v = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_i = np.empty((0, 2), dtype=np.float32)
+        self._primed = False
+
+    def reset_stream(self) -> None:
+        self._in_buf = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_v = np.empty((0, 2), dtype=np.float32)
+        self._out_buf_i = np.empty((0, 2), dtype=np.float32)
+        self._primed = False
+
+    def separate(self, block):
+        # Mark both before and after each hop: the start mark stops
+        # background work while inference runs; the end mark keeps the
+        # grace window fresh even if a cold hop took a while.
+        _mark_live_activity()
+        try:
+            return self._separate(block)
+        finally:
+            _mark_live_activity()
+
+    def _separate(self, block):
+        if block.ndim != 2:
+            raise RuntimeError(f"Expected 2D block [samples, channels], got shape {block.shape}")
+        if self._hop_samples and self._window_samples and len(block) == self._hop_samples:
+            if len(self._in_buf):
+                self._in_buf = np.concatenate([self._in_buf, block])
+            else:
+                self._in_buf = np.array(block, copy=True)
+            hop = self._hop_samples
+            while len(self._in_buf) >= self._window_samples:
+                window = self._in_buf[: self._window_samples]
+                vocals, instrumental = self._separate_window(window)
+                start = (self._window_samples - hop) // 2
+                center_v = vocals[start:start + hop]
+                center_i = instrumental[start:start + hop]
+                if not self._primed:
+                    filler = window[:start].astype(np.float32) * 0.5
+                    self._out_buf_v = np.concatenate([filler, center_v])
+                    self._out_buf_i = np.concatenate([filler.copy(), center_i])
+                    self._primed = True
+                else:
+                    self._out_buf_v = np.concatenate([self._out_buf_v, center_v])
+                    self._out_buf_i = np.concatenate([self._out_buf_i, center_i])
+                self._in_buf = self._in_buf[hop:]
+            if len(self._out_buf_v) >= hop:
+                out_v = np.array(self._out_buf_v[:hop], copy=True)
+                out_i = np.array(self._out_buf_i[:hop], copy=True)
+                self._out_buf_v = self._out_buf_v[hop:]
+                self._out_buf_i = self._out_buf_i[hop:]
+                return out_v, out_i
+            zeros = np.zeros((hop, block.shape[1]), dtype=np.float32)
+            return zeros, zeros.copy()
+        return self._separate_window(block)
+
+    def _separate_window(self, window):
+        import torch
+        from scipy.signal import resample_poly
+
+        x = np.asarray(window, dtype=np.float32)  # [n, 2] at self.samplerate
+        n = x.shape[0]
+        if self.samplerate != 44100:
+            from math import gcd
+
+            g = gcd(44100, self.samplerate)
+            up_in, down_in = 44100 // g, self.samplerate // g
+            x44 = resample_poly(x.astype(np.float64), up_in, down_in, axis=0).astype(np.float32)
+        else:
+            x44 = x
+        t = torch.from_numpy(np.ascontiguousarray(x44.T))[None].to(self.device)
+        with torch.no_grad(), torch.autocast(
+            "cuda", dtype=torch.float16, enabled=(self.device == "cuda")
+        ):
+            out = self.model(t)
+        if isinstance(out, (tuple, list)):
+            out = out[0]
+        arr = out.float().cpu().numpy()  # [1, nstems, ch, T]
+        if arr.ndim == 4:
+            stem = arr[0, 0]  # [ch, T]
+        elif arr.ndim == 3:
+            stem = arr[0]  # [ch, T]
+        else:
+            stem = arr
+        lead44 = stem.T.astype(np.float32)  # [T, 2]
+        T = x44.shape[0]
+        if lead44.shape[0] < T:
+            lead44 = np.pad(lead44, ((0, T - lead44.shape[0]), (0, 0)))
+        elif lead44.shape[0] > T:
+            lead44 = lead44[:T]
+        if self.samplerate != 44100:
+            from math import gcd
+
+            g = gcd(44100, self.samplerate)
+            up_out, down_out = self.samplerate // g, 44100 // g
+            lead = resample_poly(lead44.astype(np.float64), up_out, down_out, axis=0).astype(np.float32)
+        else:
+            lead = lead44
+        if lead.shape[0] < n:
+            lead = np.pad(lead, ((0, n - lead.shape[0]), (0, 0)))
+        elif lead.shape[0] > n:
+            lead = lead[:n]
+        inst = (x - lead).astype(np.float32)
+        return lead.astype(np.float32), inst

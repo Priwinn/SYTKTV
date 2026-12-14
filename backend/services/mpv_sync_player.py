@@ -214,7 +214,12 @@ class StemEngine:
 
 
 class SyncPlayer:
-    """Owns one mpv subprocess + one StemEngine; transport is unified."""
+    """Owns one mpv subprocess + one StemEngine; transport is unified.
+
+    With video_path=None it runs audio-only (cached Spotify stems): no mpv
+    window/subtitles, the StemEngine is the clock and EOF comes from the
+    engine itself.
+    """
 
     def __init__(self, controller, video_path, vocals_path, inst_path,
                  subtitle_path=None, output_device=None, on_eof=None,
@@ -239,25 +244,33 @@ class SyncPlayer:
         self._eof_notified = False
 
     def start(self):
-        exe = find_mpv()
-        if not exe:
-            raise RuntimeError("mpv not found (install mpv to use preprocessed playback)")
-        pipe = rf"\\.\pipe\sytktv-mpv-{os.getpid()}-{threading.get_ident()}"
-        args = [
-            exe, "--no-audio", "--pause", "--keep-open=yes", "--fullscreen=yes",
-            f"--input-ipc-server={pipe}",
-            f"--title={self.title}",
-        ]
-        if self.subtitle_path and os.path.exists(self.subtitle_path):
-            args.append(f"--sub-file={self.subtitle_path}")
-        args.append(self.video_path)
-        self.proc = subprocess.Popen(
-            args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        self.mpv = MpvPipeClient(pipe)
+        if self.video_path:
+            exe = find_mpv()
+            if not exe:
+                raise RuntimeError("mpv not found (install mpv to use preprocessed playback)")
+            pipe = rf"\\.\pipe\sytktv-mpv-{os.getpid()}-{threading.get_ident()}"
+            args = [
+                exe, "--no-audio", "--pause", "--keep-open=yes", "--fullscreen=yes",
+                f"--input-ipc-server={pipe}",
+                f"--title={self.title}",
+            ]
+            if self.subtitle_path and os.path.exists(self.subtitle_path):
+                args.append(f"--sub-file={self.subtitle_path}")
+            args.append(self.video_path)
+            self.proc = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            self.mpv = MpvPipeClient(pipe)
+            try:
+                self.mpv.connect(timeout_sec=20)
+                self.duration = float(self.mpv.get("duration") or 0) or None
+            except Exception:
+                self._cleanup_processes()
+                raise
+        else:
+            self.mpv = None
+            self.proc = None
         try:
-            self.mpv.connect(timeout_sec=20)
-            self.duration = float(self.mpv.get("duration") or 0) or None
             self.engine = StemEngine(
                 self.controller, self.vocals_path, self.inst_path,
                 output_device=self.output_device,
@@ -265,14 +278,27 @@ class SyncPlayer:
                 ref_peak=getattr(self, "ref_peak", None),
             )
             self.engine.start()
+            if self.duration is None:
+                self.duration = float(self.engine.duration) or None
         except Exception:
             self._cleanup_processes()
             raise
         self._sync_thread = threading.Thread(
-            target=self._sync_loop, daemon=True, name="mpv-stem-sync"
+            target=self._sync_loop if self.mpv is not None else self._audio_sync_loop,
+            daemon=True, name="mpv-stem-sync",
         )
         self._sync_thread.start()
         return self
+
+    def _audio_sync_loop(self):
+        while not self._stop.is_set():
+            try:
+                if self.engine is not None and self._desired_playing and self.engine.eof:
+                    self._notify_eof()
+                    break
+            except Exception:
+                pass
+            time.sleep(0.05)
 
     def _sync_loop(self):
         while not self._stop.is_set():
@@ -331,18 +357,24 @@ class SyncPlayer:
         t = max(0.0, float(t))
         if self.duration:
             t = min(t, self.duration - 0.1)
-        self.mpv.command("seek", t, "absolute")
-        self.engine.seek(t)
+        if self.mpv is not None:
+            self.mpv.command("seek", t, "absolute")
+        if self.engine is not None:
+            self.engine.seek(t)
 
     def play(self):
         self._desired_playing = True
-        self.engine.playing = True
-        self.mpv.set("pause", False)
+        if self.engine is not None:
+            self.engine.playing = True
+        if self.mpv is not None:
+            self.mpv.set("pause", False)
 
     def pause(self):
         self._desired_playing = False
-        self.mpv.set("pause", True)
-        self.engine.playing = False
+        if self.mpv is not None:
+            self.mpv.set("pause", True)
+        if self.engine is not None:
+            self.engine.playing = False
 
     @property
     def playing(self):
@@ -350,6 +382,8 @@ class SyncPlayer:
 
     def set_sub_delay(self, sec):
         """Subtitle offset in seconds (extension offset mirror)."""
+        if self.mpv is None:
+            return
         try:
             self.mpv.set("sub-delay", float(sec))
         except Exception:
@@ -357,6 +391,8 @@ class SyncPlayer:
 
     def set_subtitle(self, path):
         """Replace external subtitle tracks with `path` (None = no subs)."""
+        if self.mpv is None:
+            return
         try:
             tracks = self.mpv.get("track-list") or []
             for tr in tracks:

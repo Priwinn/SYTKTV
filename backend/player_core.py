@@ -18,6 +18,11 @@ import pygetwindow as gw
 
 from backend.services import app_audio
 from backend.services.preprocess import youtube_video_id
+from backend.services.spotify_capture import (
+	spotify_track_id,
+	_start_spotify_uri,
+	_pause_spotify_playback,
+)
 from backend.services.spotify_playlist import SpotifyPlaylist
 from backend.services.youtube_playlist import YouTubePlaylist
 from models import Track
@@ -88,11 +93,14 @@ class RandomPlayer:
 		# Vocal mix level to restore when VR is turned back on
 		self._vr_last_mix: Optional[float] = None
 		# Per-app output routing state (SoundVolumeView)
+		self._vr_on: bool = False
+		self._spotify_capture = None
 		self._vr_apps_routed: bool = False
 		self._vr_global_routed: bool = False
 		self._vr_restore_device: Optional[str] = None
 		self._vr_restore_device_id: Optional[str] = None
-		self._vr_restore_app_guids: dict[str, str] = {}
+		self._vr_restore_device_friendly: Optional[str] = None
+		self._vr_restore_app_friendly: dict[str, str] = {}
 		self._vr_restore_output_index: Optional[int] = None
 		self._vr_output_override: Optional[int] = None
 		self._vr_output_device_pref: Optional[str] = os.getenv("SYTKTV_VR_OUTPUT_DEVICE", "").strip() or None
@@ -113,6 +121,7 @@ class RandomPlayer:
 		self._via_browser = False  # True only while a browser tab owns playback
 		self._mpv_generation = 0
 		self._mpv_last_vid = None
+		self._mpv_last_spid = None
 		self._preprocess = None
 		try:
 			from backend.services.preprocess import PreprocessManager
@@ -124,6 +133,29 @@ class RandomPlayer:
 			self._preprocess.start()
 		except Exception as e:
 			print(f"[preprocess] unavailable: {e}")
+		# Spotify-only cable capture + background separation cache (optional;
+		# toggled in Next Up > Preprocess or SYTKTV_SPOTIFY_CAPTURE=1).
+		try:
+			from backend.services.spotify_capture import SpotifyCaptureManager
+
+			_sp_cache_dir = os.getenv("SYTKTV_SPOTIFY_CACHE_DIR", "").strip() or os.path.join(
+				self._project_root(), "data", "spotify_cache"
+			)
+			self._spotify_capture = SpotifyCaptureManager(
+				cache_root=_sp_cache_dir,
+				settings_provider=lambda: (
+					self.get_preprocess_sep_parallel(),
+					self.get_preprocess_sep_batch(),
+				),
+				lyrics_manager=self._preprocess,
+				queue_provider=self._queue_snapshot,
+				busy_provider=self._spotify_background_busy,
+				cache_limit_provider=self._spotify_cache_limit,
+				start_uri_fn=self._spotify_bg_start_uri,
+				pause_fn=self._spotify_bg_pause,
+			)
+		except Exception as e:
+			print(f"[spotify-capture] unavailable: {e}")
 		# Lyrics source (auto/lrc/asr) + per-video subtitle offsets for
 		# preprocessed (mpv) playback, mirroring the extension controls.
 		self._lyrics_source = "auto"
@@ -210,15 +242,147 @@ class RandomPlayer:
 		except Exception:
 			return set()
 
+	def spotify_capture_ready_ids(self):
+		if self._spotify_capture is None:
+			return set()
+		try:
+			return self._spotify_capture.ready_ids()
+		except Exception:
+			return set()
+
+	def spotify_capture_progress(self):
+		"""Live (track_id, stage, fraction_or_None) for the Next Up
+		Spotify progress strip, or None."""
+		if self._spotify_capture is None:
+			return None
+		try:
+			return self._spotify_capture.progress_snapshot()
+		except Exception:
+			return None
+
 	def get_preprocess_height(self):
 		return self._preprocess.height if self._preprocess else 720
 
 	def get_preprocess_cache_mb(self):
 		return self._preprocess.cache_mb if self._preprocess else 2048
 
+	def get_preprocess_sep_parallel(self):
+		if self._preprocess:
+			return bool(getattr(self._preprocess, "sep_parallel", True))
+		return True
+
+	def set_preprocess_sep_parallel(self, parallel):
+		if self._preprocess:
+			self._preprocess.set_sep_parallel(parallel)
+
+	def get_preprocess_sep_batch(self):
+		if self._preprocess:
+			return int(getattr(self._preprocess, "sep_batch", 1))
+		return 1
+
+	def set_preprocess_sep_batch(self, batch):
+		if self._preprocess:
+			self._preprocess.set_sep_batch(batch)
+
+	def get_spotify_capture_enabled(self):
+		if self._spotify_capture is not None:
+			try:
+				return bool(self._spotify_capture.get_enabled())
+			except Exception:
+				pass
+		return False
+
+	def _spotify_background_busy(self):
+		"""True while desktop Spotify is needed for foreground playback or
+		VR live separation: background prefetch must not start/preempt."""
+		if getattr(self, "_vr_on", False):
+			return True
+		if getattr(self, "_spotify_playing", False):
+			return True
+		if (
+			getattr(self, "_via_browser", False)
+			and getattr(self, "current_platform", None) == "spotify"
+		):
+			return True
+		return False
+
+	def _spotify_cache_limit(self):
+		"""Byte cap for background Spotify prefetch (reuses Preprocess Cache MB)."""
+		try:
+			if self._preprocess is not None:
+				return max(0, int(self._preprocess.cache_mb)) * 1024 * 1024
+		except Exception:
+			pass
+		return 0
+
+	def _spotify_bg_start_uri(self, uri: str) -> bool:
+		"""Start background-prefetch playback in desktop Spotify. Base
+		(browser-hybrid) implementation uses the URI handler; the desktop
+		player overrides this with Spotify Web API to avoid focusing the app."""
+		return _start_spotify_uri(uri)
+
+	def _spotify_bg_pause(self) -> bool:
+		"""Pause background-prefetch playback. Base implementation uses
+		targeted WM_APPCOMMAND (no focus change); desktop overrides with API."""
+		return _pause_spotify_playback()
+
+	def set_spotify_capture_enabled(self, enabled):
+		if self._spotify_capture is None:
+			return False
+		val = self._spotify_capture.set_enabled(bool(enabled))
+		print(
+			f"[spotify-capture] {'ON' if val else 'OFF'} "
+			"(live capture + idle background prefetch)"
+		)
+		return val
+
+	def _start_spotify_capture(self, track) -> bool:
+		if self._spotify_capture is None or not self._spotify_capture.get_enabled():
+			return False
+		if getattr(self, "_vr_on", False):
+			print("[spotify-capture] VR ON active; skipping track capture")
+			return False
+		try:
+			return bool(self._spotify_capture.start_track(track))
+		except Exception as exc:
+			print(f"[spotify-capture] start error: {exc}")
+			return False
+
+	def _stop_spotify_capture(self, reason="stop", process=True, discard=False):
+		if self._spotify_capture is None:
+			return None
+		try:
+			return self._spotify_capture.stop_track(
+				reason=reason, process=process, discard=discard
+			)
+		except Exception as exc:
+			print(f"[spotify-capture] stop error: {exc}")
+			return None
+
 	def set_preprocess_height(self, height):
 		if self._preprocess:
 			self._preprocess.set_height(height)
+
+	def reset_preprocess_cache(self):
+		"""Delete all preprocess cache entries (reprocess on demand), plus
+		cached Spotify capture entries. Returns (removed, failed)."""
+		removed = 0
+		failed = 0
+		if self._preprocess is not None:
+			protected = set()
+			if getattr(self, "_mpv_last_vid", None):
+				protected.add(self._mpv_last_vid)
+			r, f = self._preprocess.clear_cache(protected=protected)
+			removed += int(r)
+			failed += int(f)
+		if getattr(self, "_spotify_capture", None) is not None:
+			try:
+				r, f = self._spotify_capture.clear_cache()
+				removed += int(r)
+				failed += int(f)
+			except Exception:
+				pass
+		return (removed, failed)
 
 	def set_preprocess_cache_mb(self, mb):
 		if self._preprocess:
@@ -257,6 +421,35 @@ class RandomPlayer:
 			except Exception:
 				return None
 
+	def _resolve_spotify_subs(self, sp_id):
+		if getattr(self, "_spotify_capture", None) is None or not sp_id:
+			return None
+		try:
+			return self._spotify_capture.render_play_subs(
+				sp_id,
+				source=getattr(self, "_lyrics_source", "auto"),
+				display_lines=int(getattr(self, "_display_lines", 1) or 1),
+				romanize=getattr(self, "_romanization_mode", "above"),
+				scale=float(getattr(self, "_subtitle_scale", 1.0) or 1.0),
+			)
+		except Exception:
+			return None
+
+	def _refresh_current_subs(self):
+		p = getattr(self, "_mpv_player", None)
+		if p is None:
+			return
+		try:
+			vid = getattr(self, "_mpv_last_vid", None)
+			if vid:
+				p.set_subtitle(self._resolve_play_subs(vid))
+				return
+			spid = getattr(self, "_mpv_last_spid", None)
+			if spid:
+				p.set_subtitle(self._resolve_spotify_subs(spid))
+		except Exception:
+			pass
+
 	def get_display_lines(self):
 		return int(getattr(self, "_display_lines", 1) or 1)
 
@@ -268,11 +461,7 @@ class RandomPlayer:
 		if mode not in ("off", "above", "only"):
 			mode = "above"
 		self._romanization_mode = mode
-		if getattr(self, "_mpv_player", None) is not None and getattr(self, "_mpv_last_vid", None):
-			try:
-				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
-			except Exception:
-				pass
+		self._refresh_current_subs()
 
 	def set_display_lines(self, n):
 		try:
@@ -280,29 +469,26 @@ class RandomPlayer:
 		except Exception:
 			return
 		self._display_lines = n
-		if getattr(self, "_mpv_player", None) is not None and getattr(self, "_mpv_last_vid", None):
-			try:
-				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
-			except Exception:
-				pass
+		self._refresh_current_subs()
 
 	def set_lyrics_source(self, src):
 		src = (src or "auto").lower()
 		if src not in ("auto", "lrc", "cc", "asr"):
 			src = "auto"
 		self._lyrics_source = src
-		if (
-			getattr(self, "_mpv_player", None) is not None
-			and getattr(self, "_mpv_last_vid", None)
-			and getattr(self, "_preprocess", None) is not None
-		):
-			try:
-				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
-			except Exception:
-				pass
+		self._refresh_current_subs()
+
+	def _current_subs_key(self):
+		vid = getattr(self, "_mpv_last_vid", None)
+		if vid:
+			return vid
+		spid = getattr(self, "_mpv_last_spid", None)
+		if spid:
+			return f"spotify:{spid}"
+		return None
 
 	def get_offset(self, vid=None):
-		vid = vid or getattr(self, "_mpv_last_vid", None)
+		vid = vid or self._current_subs_key()
 		if not vid:
 			return 0.0
 		try:
@@ -314,11 +500,11 @@ class RandomPlayer:
 		return self.get_offset()
 
 	def adjust_offset(self, delta):
-		vid = getattr(self, "_mpv_last_vid", None)
-		if not vid:
+		key = self._current_subs_key()
+		if not key:
 			return 0.0
-		v = round(max(-60.0, min(60.0, self.get_offset(vid) + float(delta))), 2)
-		self._preprocess_offsets[vid] = v
+		v = round(max(-60.0, min(60.0, self.get_offset(key) + float(delta))), 2)
+		self._preprocess_offsets[key] = v
 		self._save_offsets()
 		if getattr(self, "_mpv_player", None) is not None:
 			try:
@@ -346,11 +532,7 @@ class RandomPlayer:
 		v = round(max(0.5, min(2.5, self.get_subtitle_scale() + float(delta))), 2)
 		self._subtitle_scale = v
 		self._save_offsets()
-		if getattr(self, "_mpv_player", None) is not None and getattr(self, "_mpv_last_vid", None):
-			try:
-				self._mpv_player.set_subtitle(self._resolve_play_subs(self._mpv_last_vid))
-			except Exception:
-				pass
+		self._refresh_current_subs()
 		return v
 
 	def _stem_output_device(self):
@@ -382,6 +564,11 @@ class RandomPlayer:
 			self._stop_mpv_player()
 		except Exception:
 			pass
+		if getattr(self, "_spotify_capture", None) is not None:
+			try:
+				self._spotify_capture.shutdown()
+			except Exception:
+				pass
 		if getattr(self, "_preprocess", None) is not None:
 			try:
 				self._preprocess.stop()
@@ -440,12 +627,15 @@ class RandomPlayer:
 			player.start()
 			self._mpv_player = player
 			self._mpv_last_vid = vid
+			self._mpv_last_spid = None
 			self._current_track_title = track.title
 			self.current_platform = "youtube"
 			self._youtube_playing = True
 			self._via_browser = False  # mpv owns playback; no tab to close
-			if track.duration:
-				self._start_autoplay_timer(track.duration + 30)
+			# Advancement is EOF-driven (SyncPlayer end-file/position ->
+			# _eof -> _on_track_end); no wall-clock watchdog for mpv —
+			# it cannot be paused/seek-synced reliably and only caused
+			# advances during mpv-UI pauses.
 			try:
 				player.set_sub_delay(self.get_offset(vid))
 			except Exception:
@@ -459,25 +649,97 @@ class RandomPlayer:
 			self._mpv_last_vid = None
 			return False
 
+	def _try_play_cached_spotify(self, track, sp_id: str) -> bool:
+		"""Play cached Spotify stems via mpv when a display video/lyrics are
+		available (black video + ASS subtitles, matching preprocessed
+		YouTube), or audio-only if the video is missing. Voice Mix remains
+		live. Returns True on success; failures fall back to live Spotify."""
+		try:
+			from backend.services.mpv_sync_player import SyncPlayer
+
+			if self._spotify_capture is None:
+				return False
+			paths = self._spotify_capture.cache_entry_paths(sp_id)
+			for key in ("vocals", "instrumental"):
+				if not (os.path.exists(paths[key]) and os.path.getsize(paths[key]) > 0):
+					return False
+			video_path = None
+			try:
+				if os.path.exists(paths["video"]) and os.path.getsize(paths["video"]) > 0:
+					video_path = paths["video"]
+			except Exception:
+				video_path = None
+			subs = self._resolve_spotify_subs(sp_id) if video_path else None
+			# Stop any previous source (browser tab / desktop Spotify / old
+			# stem player) so it doesn't overlap the cached playback.
+			if (
+				(self._youtube_playing or self._spotify_playing)
+				and getattr(self, "_via_browser", False)
+				and self._current_track_title
+			):
+				try:
+					self._close_browser_tab(self._current_track_title)
+				except Exception:
+					pass
+			self._stop_mpv_player()
+			gen = self._mpv_generation
+
+			def _eof(gen=gen):
+				if gen == self._mpv_generation and self._mpv_player is not None:
+					self._on_track_end()
+
+			player = SyncPlayer(
+				controller=self.get_demucs_mix_controller(),
+				video_path=video_path,
+				vocals_path=paths["vocals"],
+				inst_path=paths["instrumental"],
+				subtitle_path=subs,
+				output_device=self._stem_output_device(),
+				on_eof=_eof,
+				title=f"SYTKTV — {track.title}",
+				gain_scale=1.0,
+				ref_peak=None,
+			)
+			player.start()
+			self._mpv_player = player
+			self._mpv_last_vid = None  # not a YouTube preprocess entry
+			self._mpv_last_spid = sp_id
+			self._current_track_title = track.title
+			self.current_platform = "spotify"
+			self._youtube_playing = False
+			self._spotify_playing = False
+			self._via_browser = False
+			try:
+				player.set_sub_delay(self.get_offset(f"spotify:{sp_id}"))
+			except Exception:
+				pass
+			player.play()
+			lyr_txt = "lyrics" if subs else "no lyrics"
+			mpv_txt = "mpv+stems" if video_path else "stems audio-only"
+			print(f"   → Cached Spotify playback ({mpv_txt}, {lyr_txt}): {track.title}")
+			return True
+		except Exception as e:
+			print(f"[spotify-cache] cached playback unavailable ({e}); falling back to live Spotify")
+			self._stop_mpv_player()
+			self._mpv_last_vid = None
+			self._mpv_last_spid = None
+			return False
+
 	def prewarm_demucs_model(self):
-		"""Load the Demucs separator (+ one warmup inference) in a background
-		thread so the first VR activation is fast. Called once at startup."""
+		"""Load the live karaoke separator (+ one warmup inference) in a
+		background thread so the first VR activation is fast. Called once
+		at startup. (Live path now uses the karaoke bs model instead of
+		Demucs; method name kept for callers.)"""
 		if self._demucs_sep_prewarm_started:
 			return
 		self._demucs_sep_prewarm_started = True
 
 		def _prewarm():
 			try:
-				from vr import rt_audio_harness_demucs as demucs_live
+				from backend.services.karaoke_sep import KaraokeStreamSeparator
 
-				separator = demucs_live.create_separator(
-					"demucs-vocals-inst",
-					demucs_model="htdemucs",
-					demucs_device="cuda",
-					demucs_segment_sec=demucs_live.parse_demucs_segment_arg("1"),
-					demucs_overlap=0.0,
-					demucs_loudness_match=True,
-					demucs_hop_sec=0.25,
+				separator = KaraokeStreamSeparator(
+					model_name="bs", samplerate=48000, window_sec=1.0, hop_sec=0.25
 				)
 				# Warmup: feed one full window so CUDA kernels are compiled,
 				# then reset streaming state for clean live use.
@@ -489,11 +751,11 @@ class RandomPlayer:
 				if callable(reset_stream):
 					reset_stream()
 				self._prewarmed_separator = separator
-				print("[demucs] separator prewarmed and ready")
+				print("[karaoke-live] separator prewarmed and ready")
 			except Exception as exc:
-				print(f"[demucs] prewarm failed (will load lazily on VR activation): {exc}")
+				print(f"[karaoke-live] prewarm failed (will load lazily on VR activation): {exc}")
 
-		threading.Thread(target=_prewarm, daemon=True, name="demucs-prewarm").start()
+		threading.Thread(target=_prewarm, daemon=True, name="karaoke-prewarm").start()
 
 	def _route_apps_to_cable(self):
 		"""Point Spotify/browsers at the VB-CABLE input so their audio enters
@@ -506,12 +768,14 @@ class RandomPlayer:
 			print("[app-audio] SoundVolumeView.exe not found (set SYTKTV_SVV_PATH or place it in tools/); routing skipped, route audio manually")
 			return
 		cable = app_audio.find_cable_input_name(svv)
+		cable_friendly = app_audio.find_cable_input_friendly_id(svv) or cable
 		if not cable:
 			print("[app-audio] no CABLE Input output device found; routing skipped")
 			return
 		if self._vr_restore_device is None:
 			self._vr_restore_device = app_audio.current_default_output_name(svv)
 			self._vr_restore_device_id = app_audio.current_default_output_id(svv)
+			self._vr_restore_device_friendly = app_audio.find_default_output_friendly_id(svv)
 		if self._vr_restore_output_index is None:
 			# Pin playback to the pre-route default endpoint, resolved by its
 			# endpoint GUID (unambiguous) -> friendly name -> WASAPI index.
@@ -521,14 +785,21 @@ class RandomPlayer:
 			try:
 				import sounddevice as sd
 
-				# Capture per-app restore endpoint GUIDs (prefer the row on
-				# the pre-route default endpoint, else first non-cable row).
+				# Capture per-app restore devices using SoundVolumeView
+				# Command-Line Friendly IDs (what /SetAppDefault actually
+				# accepts). Prefer the row on the pre-route default endpoint,
+				# else first non-cable row.
 				rows = app_audio.svv_all_rows(svv)
+				render = app_audio.svv_render_devices(svv)
+				endpoint_friendly = {}
 				cable_guid = None
-				for r in app_audio.svv_render_devices(svv):
+				for r in render:
+					item = (r.get("Item ID") or "").lower()
+					fid = (r.get("Command-Line Friendly ID") or "").strip()
+					if item and fid:
+						endpoint_friendly[item] = fid
 					if "cable" in (r.get("Name") or "").lower():
-						cable_guid = (r.get("Item ID") or "").lower()
-						break
+						cable_guid = item
 				for proc, app_name in (("Spotify.exe", "Spotify"), ("chrome.exe", "Google Chrome"),
 				                       ("msedge.exe", "Microsoft Edge"), ("firefox.exe", "Firefox")):
 					cands = []
@@ -539,7 +810,12 @@ class RandomPlayer:
 								cands.append(guid)
 					chosen = next((g for g in cands if g == (self._vr_restore_device_id or "").lower()), cands[0] if cands else None)
 					if chosen:
-						self._vr_restore_app_guids[proc] = chosen
+						self._vr_restore_app_friendly[proc] = (
+							endpoint_friendly.get(chosen)
+							or self._vr_restore_device_friendly
+							or self._vr_restore_device
+							or "DefaultRenderDevice"
+						)
 				friendly = app_audio.endpoint_friendly_name(self._vr_restore_device_id)
 				if friendly:
 					hostnames = [h["name"] for h in sd.query_hostapis()]
@@ -553,25 +829,33 @@ class RandomPlayer:
 			if pinned is not None:
 				self._vr_restore_output_index = pinned
 		for proc in ("Spotify.exe", "chrome.exe", "msedge.exe", "firefox.exe"):
-			app_audio.set_app_default_output(proc, cable, svv)
+			app_audio.set_app_default_output(proc, cable_friendly, svv)
 		self._vr_apps_routed = True
-		# Spotify (Electron) does not reopen its audio endpoint for persisted
-		# per-app changes alone; switching the system default forces it.
+		# Spotify/browser existing sessions may keep their current endpoint
+		# for per-app changes alone; switching the system default forces them
+		# to reopen (VR mode routes all system audio through the cable).
 		if os.getenv("SYTKTV_ROUTE_GLOBAL", "1").strip() != "0":
-			if app_audio.set_default_device(cable, svv):
+			if app_audio.set_default_device(cable_friendly, svv):
 				self._vr_global_routed = True
 
 	def _restore_app_routing(self):
 		if not self._vr_apps_routed and not self._vr_global_routed:
 			return
-		target = self._vr_restore_device
+		target = self._vr_restore_device_friendly or self._vr_restore_device
 		svv = app_audio.find_soundvolumeview()
 		if target:
 			for proc in ("Spotify.exe", "chrome.exe", "msedge.exe", "firefox.exe"):
-				guid = self._vr_restore_app_guids.get(proc)
-				app_audio.set_app_default_output(proc, guid or target, svv)
+				friendly = (
+					self._vr_restore_app_friendly.get(proc)
+					or self._vr_restore_device_friendly
+					or target
+				)
+				app_audio.set_app_default_output(proc, friendly, svv)
 			if self._vr_global_routed:
-				app_audio.set_default_device(self._vr_restore_device_id or target, svv)
+				app_audio.set_default_device(
+					self._vr_restore_device_id or self._vr_restore_device_friendly or target,
+					svv,
+				)
 		self._vr_apps_routed = False
 		self._vr_global_routed = False
 
@@ -633,6 +917,15 @@ class RandomPlayer:
 		existing sessions migrate), start Demucs separation restoring the
 		pre-off mix level. No song restart: relies on the default switch
 		migrating the running app sessions."""
+		# Hand off: stop any Spotify capture/monitor and hold background
+		# prefetch so the VR harness owns CABLE Output and the speakers.
+		if self._spotify_capture is not None:
+			try:
+				self._spotify_capture.suspend_background("VR ON")
+			except Exception:
+				pass
+		self._stop_spotify_capture("VR ON", process=False, discard=True)
+		self._vr_on = True
 		self._route_apps_to_cable()
 		self.start_demucs_live_processing()
 		controller = self.get_demucs_mix_controller()
@@ -648,12 +941,24 @@ class RandomPlayer:
 		controller = self._demucs_mix_controller
 		if controller is None:
 			print("[demucs-vr] OFF (was not active)")
+			self._vr_on = False
 			self._restore_app_routing()
+			if self._spotify_capture is not None:
+				try:
+					self._spotify_capture.resume_background("VR ON")
+				except Exception:
+					pass
 			return
 		self._vr_last_mix = controller.get_vocal_mix()
 		controller.set_vocal_mix(1.0)
 		print("[demucs-vr] OFF (passthrough)")
+		self._vr_on = False
 		self._restore_app_routing()
+		if self._spotify_capture is not None:
+			try:
+				self._spotify_capture.resume_background("VR ON")
+			except Exception:
+				pass
 
 	def _build_demucs_live_harness(self):
 		"""Create a configured LiveLoopbackHarness connected to shared mix controller."""
@@ -686,25 +991,20 @@ class RandomPlayer:
 			f"({demucs_live.hostapi_name_for_device(output_index)})"
 		)
 
-		# Latency tuning without shortening the model window (benchmarked on
-		# RTX 3080: ~112ms per 1s Demucs call). The separator runs in
-		# streaming mode: 1s windows, 0.25s hops, center-emit — every sample
-		# keeps full 1s context while output delay is ~0.375s lookahead +
-		# inference instead of a full 1s block plus deep queueing. Queues
-		# are sized in hops (4 hops = 1s max capture depth).
+		# Latency tuning: streaming mode, 1s windows, 0.25s hops, center-emit
+		# (same protocol as before, now with the karaoke bs model instead of
+		# Demucs). Every sample keeps full 1s context; output delay is ~0.375s
+		# lookahead + inference. Queues are sized in hops (4 hops = 1s max
+		# capture depth).
 		segment_sec = 1.0
 		hop_sec = 0.25
 		separator = self._prewarmed_separator
 		self._prewarmed_separator = None
 		if separator is None:
-			separator = demucs_live.create_separator(
-				"demucs-vocals-inst",
-				demucs_model="htdemucs",
-				demucs_device="cuda",
-				demucs_segment_sec=demucs_live.parse_demucs_segment_arg(str(segment_sec)),
-				demucs_overlap=0.0,
-				demucs_loudness_match=True,
-				demucs_hop_sec=hop_sec,
+			from backend.services.karaoke_sep import KaraokeStreamSeparator
+
+			separator = KaraokeStreamSeparator(
+				model_name="bs", samplerate=48000, window_sec=segment_sec, hop_sec=hop_sec
 			)
 
 		return demucs_live.LiveLoopbackHarness(
@@ -1161,9 +1461,12 @@ class RandomPlayer:
 		self._autoplay_duration = None
 		self._autoplay_remaining = None
 		self._autoplay_paused = False
+		# Finalize any active Spotify cable capture (queues separation/cache)
+		self._stop_spotify_capture("track stop", process=True)
 		# Stop mpv synced playback if active; record the play for cache
 		# eviction (entries are deleted after being played once over cap).
 		self._stop_mpv_player()
+		self._mpv_last_spid = None
 		if getattr(self, "_mpv_last_vid", None):
 			_vid = self._mpv_last_vid
 			self._mpv_last_vid = None
@@ -1509,8 +1812,35 @@ class RandomPlayer:
 
 	def play_track(self, track: Track):
 		"""Play a track based on its platform."""
+		# Switching tracks invalidates any previous browser-YouTube watchdog.
+		if self._autoplay_timer:
+			try:
+				self._autoplay_timer.cancel()
+			except Exception:
+				pass
+			self._autoplay_timer = None
+		self._autoplay_start_time = None
+		self._autoplay_duration = None
+		self._autoplay_remaining = None
+		self._autoplay_paused = False
 		if track.platform == "youtube" and not track.duration:
 			track.duration = self._fetch_youtube_duration(track.url)
+		# Cached Spotify stems play locally (audio-only, with Voice Mix);
+		# missing/unusable cache falls back to live Spotify playback.
+		_cached_sp = False
+		if track.platform == "spotify":
+			_sp_id = spotify_track_id(track.uri or track.url)
+			if _sp_id and self._spotify_capture is not None and self._spotify_capture.is_cached(_sp_id):
+				self._stop_spotify_capture("cached playback", process=True)
+				_cached_sp = self._try_play_cached_spotify(track, _sp_id)
+				if not _cached_sp:
+					print("[spotify-cache] cache unavailable; falling back to live Spotify")
+			if not _cached_sp:
+				# Spotify-only cable capture starts before the app opens the
+				# track so per-app routing is already in place.
+				self._start_spotify_capture(track)
+		else:
+			self._stop_spotify_capture("switching track", process=True)
 		# Preprocessed YouTube tracks play via the mpv synced player;
 		# any failure falls back to the browser path below.
 		_preprocessed = False
@@ -1518,8 +1848,9 @@ class RandomPlayer:
 			_vid = youtube_video_id(track.url or "")
 			if _vid and getattr(self, "_preprocess", None) is not None and self._preprocess.is_ready(_vid):
 				_preprocessed = self._try_play_preprocessed(track, _vid)
-		if not _preprocessed:
+		if not _preprocessed and not _cached_sp:
 			self._stop_mpv_player()
+			self._mpv_last_spid = None
 		# For YouTube, try to reuse the existing browser tab instead of closing it.
 		# For Spotify, we handle closing inline to prevent title change issues.
 		if track.platform == "youtube" and not _preprocessed:
@@ -1559,7 +1890,7 @@ class RandomPlayer:
 			if track.duration:
 				self._start_autoplay_timer(track.duration + 30)
 
-		elif track.platform == "spotify":
+		elif track.platform == "spotify" and not _cached_sp:
 			# Try to reuse the existing browser tab (YouTube or Spotify) before closing
 			reused = False
 			if self._current_track_title and getattr(self, "_via_browser", False):
