@@ -1681,6 +1681,7 @@ def _words_to_lines(words):
 _ASS_BASE_MARGIN_V = 80
 _ASS_LINE_H = 88
 _RUBY_FS = 30
+_RUBY_FS_ZH = _RUBY_FS - 6  # Chinese pinyin ruby renders 6pt smaller than romaji (24 vs 30)
 _LATIN_SIZE_OFFSET = -4  # pt vs CJK at same scale (Latin-script lines a bit smaller)
 
 
@@ -1874,7 +1875,7 @@ def _text_width(s, size=52, cjk=None, script=None):
 _THIN_SPACE = "\u2009"
 
 
-def _expand_text_for_ruby(text, groups, font_key="han", ruby_key=None):
+def _expand_text_for_ruby(text, groups, font_key="han", ruby_key=None, ruby_fs=None):
     """Widen original-script groups with regular spaces (measured in the
     pinned line font — hair/thin spaces have wildly font-dependent
     advances) so each group is (within a small tolerance) as wide as
@@ -1893,7 +1894,7 @@ def _expand_text_for_ruby(text, groups, font_key="han", ruby_key=None):
         parts.append(head)
         out_len += len(head)
         seg = text[cs:cs + clen]
-        extra = (_text_width(reading, _RUBY_FS, script=ruby_key or font_key) - _text_width(seg, 52, script=font_key)) * 0.92
+        extra = (_text_width(reading, ruby_fs or _RUBY_FS, script=ruby_key or font_key) - _text_width(seg, 52, script=font_key)) * 0.92
         if extra <= 0 or clen == 0:
             spans.append((out_len, clen, reading))
             parts.append(seg)
@@ -1921,7 +1922,56 @@ def _expand_text_for_ruby(text, groups, font_key="han", ruby_key=None):
     return "".join(parts), spans, ins_before
 
 
-def _expand_line_for_ruby(line, family=None):
+_NUMERAL_KANJI = "零一二三四五六七八九十百千万"
+
+
+def _fix_split_counter_groups(groups, text, prev_text=None, next_text=None):
+    """Fix people-counter readings split across ASR lines (…を二 | 人を…):
+    the trailing numeral group takes the whole counter reading
+    (futari) and the leading 人 group on the next line drops its
+    reading (would otherwise read 'ni' + 'nin')."""
+    if not text:
+        return groups
+    try:
+        from backend.services.romanization import romanize_groups as _rg
+    except Exception:
+        return groups
+    prev_is_split = False
+    if prev_text and text.startswith("人"):
+        for _b, _r, _s, _l in _rg(prev_text, "ja"):
+            if (
+                _r and _s + _l == len(prev_text) and _r.endswith("ni")
+                and _b and all(c in _NUMERAL_KANJI for c in _b)
+            ):
+                prev_is_split = True
+                break
+    out = []
+    for base, reading, start, length in groups:
+        if reading and prev_is_split and start == 0 and base.startswith("人"):
+            suffix = base[1:]
+            if suffix:
+                srom = reading[3:] if reading.startswith("nin") else reading
+                if suffix == "を" and srom == "wo":
+                    srom = "o"
+                elif suffix == "は" and srom == "ha":
+                    srom = "wa"
+                elif suffix == "へ" and srom == "he":
+                    srom = "e"
+                out.append((suffix, srom or None, 1, len(suffix)))
+            continue
+        if (
+            reading and next_text and next_text.startswith("人")
+            and start + length == len(text) and reading.endswith("ni")
+            and base and all(c in _NUMERAL_KANJI for c in base)
+        ):
+            _r = "".join(_rr or _bb for _bb, _rr, _s2, _l2 in _rg(base + "人", "ja"))
+            if _r:
+                reading = _r
+        out.append((base, reading, start, length))
+    return out
+
+
+def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
     """Apply ruby-driven spacing expansion to a structured line.
     Returns (display_line, [(start, len, reading, t_start, t_end)]) with
     spans in display text and each span's sung-time window (word times
@@ -1939,9 +1989,12 @@ def _expand_line_for_ruby(line, family=None):
             display_text = _despace_cjk_text(line["text"])
             ranges = []
         groups = romanize_groups(display_text, mode)
+        if family == "ja":
+            groups = _fix_split_counter_groups(groups, display_text, prev_text, next_text)
         fk = _line_font_key(display_text, family)
         exp_text, espans, ins = _expand_text_for_ruby(
-            display_text, groups, fk, ruby_key=("kana" if fk == "han" else None))
+            display_text, groups, fk, ruby_key=("kana" if fk == "han" else None),
+            ruby_fs=(_RUBY_FS_ZH if family == "zh" else _RUBY_FS))
         pref = [0]
         for _v in ins:
             pref.append(pref[-1] + _v)
@@ -1975,7 +2028,8 @@ def _expand_line_for_ruby(line, family=None):
             _fk = _line_font_key(w["text"], family)
             exp_text, wspans, _ins = _expand_text_for_ruby(
                 w["text"], romanize_groups(w["text"], mode), _fk,
-                ruby_key=("kana" if _fk == "han" else None))
+                ruby_key=("kana" if _fk == "han" else None),
+                ruby_fs=(_RUBY_FS_ZH if family == "zh" else _RUBY_FS))
             for s, l, r in wspans:
                 spans.append((offset + s, l, r, float(w["start"]), float(w["end"])))
             new_words.append({"text": exp_text, "start": w["start"], "end": w["end"]})
@@ -1987,7 +2041,8 @@ def _expand_line_for_ruby(line, family=None):
     groups = romanize_groups(line["text"], mode)
     _fk = _line_font_key(line["text"], family)
     exp_text, espans, _ins = _expand_text_for_ruby(
-        line["text"], groups, _fk, ruby_key=("kana" if _fk == "han" else None))
+        line["text"], groups, _fk, ruby_key=("kana" if _fk == "han" else None),
+        ruby_fs=(_RUBY_FS_ZH if family == "zh" else _RUBY_FS))
     spans = []
     orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r]
     total_chars = max(1, len(line["text"]))
@@ -2001,12 +2056,14 @@ def _expand_line_for_ruby(line, family=None):
     }, spans
 
 
-def _romanize_text(text, mode=None):
+def _romanize_text(text, mode=None, prev_text=None, next_text=None):
     """Replace each romanization group span with its reading (original
     kept where no reading) — the romanization-only display text."""
     from backend.services.romanization import romanize_groups
 
     groups = romanize_groups(text, mode)
+    if mode == "ja":
+        groups = _fix_split_counter_groups(groups, text, prev_text, next_text)
     if not groups:
         return text
     out, pos = [], 0
@@ -2018,7 +2075,7 @@ def _romanize_text(text, mode=None):
     return "".join(out)
 
 
-def _romanized_line(line, family=None):
+def _romanized_line(line, family=None, prev_text=None, next_text=None):
     mode = family if family in ("ja", "zh") else None
     words = line.get("words") or []
     if words and family == "ja":
@@ -2028,11 +2085,15 @@ def _romanized_line(line, family=None):
         # per-word karaoke highlight for fragmented ASR lines).
         _full_text, _ = _join_cjk_words(words, "ja")
         _full_rom = _romanize_text(_full_text, "ja")
+        _full_rom_ctx = _romanize_text(_full_text, "ja", prev_text, next_text)
         _per_word = "".join(_romanize_text(w["text"], "ja") for w in words)
-        if re.sub(r"\s+", "", _per_word) != re.sub(r"\s+", "", _full_rom):
+        if (
+            _full_rom_ctx != _full_rom
+            or re.sub(r"\s+", "", _per_word) != re.sub(r"\s+", "", _full_rom)
+        ):
             return {
                 "start": line["start"], "end": line["end"],
-                "text": _full_rom, "words": None,
+                "text": _full_rom_ctx, "words": None,
             }
     if words:
         new_words = [
@@ -2045,7 +2106,7 @@ def _romanized_line(line, family=None):
         }
     return {
         "start": line["start"], "end": line["end"],
-        "text": _romanize_text(line["text"], mode), "words": None,
+        "text": _romanize_text(line["text"], mode, prev_text, next_text), "words": None,
     }
 
 
@@ -2067,7 +2128,7 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
     play_x = int(play_w) // 2
     avail_w = max(200, int(play_w) - 80)
     fs_main = max(10, int(round(52 * scale)))
-    ruby_fs = max(10, int(round(_RUBY_FS * scale)))
+    ruby_fs = max(10, int(round((_RUBY_FS_ZH if script_family == "zh" else _RUBY_FS) * scale)))
     ruby_dy = int(round(56 * scale))
     y_bottom = _ASS_PLAY_Y - _ASS_BASE_MARGIN_V
     slot_gap = max(6, int(round(10 * scale)))
@@ -2087,15 +2148,27 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
                 _norm.append({**_l, "text": _despace_cjk_text(_l["text"])})
         lines = _norm
     if romanize == "only":
-        lines = [_romanized_line(l, script_family) for l in lines]
+        _ctx_texts = [(_l.get("words") and _join_cjk_words(_l["words"], script_family)[0]) or _l.get("text", "") for _l in lines]
+        lines = [
+            _romanized_line(
+                l, script_family,
+                prev_text=_ctx_texts[_i - 1] if _i > 0 else None,
+                next_text=_ctx_texts[_i + 1] if _i + 1 < len(lines) else None,
+            )
+            for _i, l in enumerate(lines)
+        ]
     ruby_per_line = None
     if romanize == "above":
         # Fixed-size ruby (26pt); the original script widens (thin spaces)
         # to fit the reading instead of shrinking the reading to fit.
         ruby_per_line = []
         expanded = []
-        for l in lines:
-            nl, spans = _expand_line_for_ruby(l, script_family)
+        for _i, l in enumerate(lines):
+            nl, spans = _expand_line_for_ruby(
+                l, script_family,
+                prev_text=lines[_i - 1]["text"] if _i > 0 else None,
+                next_text=lines[_i + 1]["text"] if _i + 1 < len(lines) else None,
+            )
             expanded.append(nl)
             ruby_per_line.append(spans)
         lines = expanded

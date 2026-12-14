@@ -310,6 +310,83 @@ def _hira_to_romaji(hira, tables, last_vowel):
     return "".join(out).replace("oo", "ou"), last_vowel
 
 
+# People counter (人) readings for digit+人 forms, which pykakasi
+# segments as digits + にん (2人 -> '2 nin' instead of futari).
+_PEOPLE_COUNTERS = {
+    1: "hitori", 2: "futari", 3: "sannin", 4: "yonin", 5: "gonin",
+    6: "rokunin", 7: "shichinin", 8: "hachinin", 9: "kyuunin", 10: "juunin",
+}
+_KANJI_DIGITS = "零一二三四五六七八九"
+
+
+def _to_kanji_numeral(n):
+    """Arabic int -> kanji numeral (only <10000; '' otherwise)."""
+    if n == 0:
+        return "零"
+    if not (0 < n < 10000):
+        return ""
+    out = ""
+    rem = n
+    for val, unit_ch in ((1000, "千"), (100, "百"), (10, "十")):
+        d, rem = divmod(rem, val)
+        if d:
+            out += unit_ch if d == 1 else _KANJI_DIGITS[d] + unit_ch
+    if rem:
+        out += _KANJI_DIGITS[rem]
+    return out
+
+
+def _people_counter_reading(n, tables):
+    if n in _PEOPLE_COUNTERS:
+        return _PEOPLE_COUNTERS[n]
+    kakasi = _get_pykakasi()
+    if kakasi is None:
+        return None
+    kanji = _to_kanji_numeral(n)
+    if not kanji:
+        return None
+    try:
+        hira = "".join(p["hira"] for p in kakasi.convert(kanji + "人"))
+        rom, _v = _hira_to_romaji(hira, tables, "")
+        return rom or None
+    except Exception:
+        return None
+
+
+def _fix_digit_people_groups(groups, tables):
+    """Merge adjacent [digits][人...] groups into digit+人 counter
+    readings (2人 -> futari) in both the pykakasi and fallback paths."""
+    out = []
+    i = 0
+    while i < len(groups):
+        base, reading, start, length = groups[i]
+        if reading and base.isdigit() and i + 1 < len(groups):
+            nb, nr, ns, nl = groups[i + 1]
+            if ns == start + length and nb.startswith("人") and nr and nr.startswith("nin"):
+                try:
+                    n_val = int(base)
+                except Exception:
+                    n_val = None
+                rom = _people_counter_reading(n_val, tables) if n_val is not None else None
+                if rom:
+                    out.append((base + "人", rom, start, length + 1))
+                    suffix = nb[1:]
+                    if suffix:
+                        srom = nr[3:]
+                        if suffix == "を" and srom == "wo":
+                            srom = "o"
+                        elif suffix == "は" and srom == "ha":
+                            srom = "wa"
+                        elif suffix == "へ" and srom == "he":
+                            srom = "e"
+                        out.append((suffix, srom or None, ns + 1, len(suffix)))
+                    i += 2
+                    continue
+        out.append(groups[i])
+        i += 1
+    return out
+
+
 def _ja_groups_pykakasi(text, tables):
     """Japanese groups via pykakasi morphological segmentation:
     one ruby group per segment with context-correct readings."""
@@ -410,7 +487,7 @@ def _ja_groups_pykakasi(text, tables):
         orig = p["orig"]
         groups.append((orig, rom or None, pos, len(orig)))
         pos += len(orig)
-    return groups
+    return _fix_digit_people_groups(groups, tables)
 
 
 def romanize_groups(text, mode=None):
@@ -538,7 +615,15 @@ def romanize_groups(text, mode=None):
                 flush_buffer()
             i += 1
             continue
+        if has_kana and ch.isdigit():
+            flush_buffer()
+            j = i
+            while j < len(chars) and chars[j].isdigit():
+                j += 1
+            groups.append(("".join(chars[i:j]), "".join(chars[i:j]), i, j - i))
+            i = j
+            continue
         flush_buffer()
         i += 1
     flush_buffer()
-    return groups
+    return _fix_digit_people_groups(groups, tables)
