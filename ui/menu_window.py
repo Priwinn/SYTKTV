@@ -3,6 +3,7 @@
 import ctypes
 import sys
 import threading
+import time
 import types
 from typing import Optional
 
@@ -147,6 +148,11 @@ class Menu:
 		self._running = threading.Event()
 		self._top_lbl = None
 		self._listbox = None
+		self._tree_row_tracks = {}
+		self._row_delete_hits = {}
+		self._hover_row_iid = None
+		self._hover_cross_iid = None
+		self._suppress_tree_double_until = 0.0
 
 	def start(self):
 		if self._thread and self._thread.is_alive():
@@ -249,6 +255,10 @@ class Menu:
 							tree.delete(ch)
 					elif listbox is not None:
 						listbox.delete(0, "end")
+					self._tree_row_tracks = {}
+					self._row_delete_hits = {}
+					self._hover_row_iid = None
+					self._hover_cross_iid = None
 					return
 
 				first = queue_snapshot[0]
@@ -320,6 +330,7 @@ class Menu:
 					self._reflow_columns(getattr(self, "_tree", None), show_adder)
 
 					# Insert rows into tree; rest already contains formatted lines but we also insert structured values if available
+					_row_tracks = {}
 					for i, t in enumerate(queue_snapshot, start=1):
 						row_title, row_artist = (
 							displays[i - 1] if i - 1 < len(displays)
@@ -333,11 +344,17 @@ class Menu:
 							ab_short = (ab[:18]) if isinstance(ab, str) else str(ab)
 
 						try:
-							tree.insert("", "end", iid=str(i), values=(i, title_short, artist_short, ab_short), tags=(f"cat_{_row_cat(t)}", f"cat_{_row_cat(t)}_{i % 2}"))
+							iid = tree.insert("", "end", iid=str(i), values=(i, title_short, artist_short, ab_short), tags=(f"cat_{_row_cat(t)}", f"cat_{_row_cat(t)}_{i % 2}"))
 						except Exception:
-							tree.insert("", "end", values=(i, title_short, artist_short, ab_short), tags=(f"cat_{_row_cat(t)}", f"cat_{_row_cat(t)}_{i % 2}"))
+							iid = tree.insert("", "end", values=(i, title_short, artist_short, ab_short), tags=(f"cat_{_row_cat(t)}", f"cat_{_row_cat(t)}_{i % 2}"))
+						_row_tracks[str(iid)] = t
+					self._tree_row_tracks = _row_tracks
+					self._row_delete_hits = {}
+					self._hover_row_iid = None
+					self._hover_cross_iid = None
 				else:
 					# Listbox fallback: fixed-width lines (only built here)
+					self._tree_row_tracks = {}
 					listbox.delete(0, "end")
 					for idx, t in enumerate(queue_snapshot, start=1):
 						row_title, row_artist = (
@@ -1297,6 +1314,17 @@ class Menu:
 								return (_odd if _t.endswith("_1") else _even), _fgc
 					return "#10142a", "#eef2ff"
 
+				def _row_is_cached(iid):
+					for _t in tree.item(iid, "tags") or ():
+						if not _t.startswith("cat_"):
+							continue
+						_base = _t[4:]
+						if _base.endswith("_0") or _base.endswith("_1"):
+							_base = _base[:-2]
+						if _base in ("yt_pre", "sp_pre"):
+							return True
+					return False
+
 				def _draw_row_lines():
 					try:
 						_w = tree.winfo_width()
@@ -1305,6 +1333,9 @@ class Menu:
 							return
 						_rl_cv.place(x=0, y=0, width=_w, height=_h)
 						_rl_cv.delete("all")
+						self._row_delete_hits = {}
+						_hover_iid = getattr(self, "_hover_row_iid", None)
+						_hover_cross = getattr(self, "_hover_cross_iid", None)
 						_sel = set(tree.selection())
 						_first_y = None
 						_col_geom = {}
@@ -1333,6 +1364,21 @@ class Menu:
 								else:
 									_rl_cv.create_text(_cb[0] + 4, _y + _rh / 2, anchor="w", text=str(_vals[_ci]), font=list_font, fill=_fgc)
 							_rl_cv.create_line(0, _y + _rh - 1, _w, _y + _rh - 1, fill="#a78bfa", width=2)
+							if _row_is_cached(_iid):
+								_cx = _w - max(14, int(round(18 * _ui_scale)))
+								_cy = _y + _rh / 2.0
+								_cr = max(7, int(round(9 * _ui_scale)))
+								self._row_delete_hits[_iid] = (_cx, _cy, _cr + 2)
+								if _hover_iid == _iid:
+									_active = _hover_cross == _iid
+									_rl_cv.create_oval(
+										_cx - _cr, _cy - _cr, _cx + _cr, _cy + _cr,
+										fill=("#dc2626" if _active else "#7f1d1d"),
+										outline=("#ffffff" if _active else "#fca5a5"), width=1,
+									)
+									_d = _cr * 0.42
+									_rl_cv.create_line(_cx - _d, _cy - _d, _cx + _d, _cy + _d, fill="#ffffff", width=2)
+									_rl_cv.create_line(_cx - _d, _cy + _d, _cx + _d, _cy - _d, fill="#ffffff", width=2)
 						_hy = _first_y or 28
 						_rl_cv.create_rectangle(0, 0, _w, _hy, fill="#221b4d", outline="")
 						_rl_cv.create_line(0, _hy - 1, _w, _hy - 1, fill="#a78bfa", width=2)
@@ -1356,10 +1402,46 @@ class Menu:
 					finally:
 						self.root.after_idle(_draw_row_lines)
 
-				_rl_cv.bind("<ButtonPress-1>", lambda e: (tree.focus_set(), _fwd(e, _on_tree_button_press)))
+				def _on_row_hover(event):
+					try:
+						_iid = tree.identify_row(event.y)
+						_geom = self._row_delete_hits.get(_iid) if _iid else None
+						_hit = None
+						if _geom:
+							_cx, _cy, _rad = _geom
+							if abs(event.x - _cx) <= _rad and abs(event.y - _cy) <= _rad:
+								_hit = _iid
+						_new_hover = _iid if _geom else None
+						if (
+							getattr(self, "_hover_row_iid", None) != _new_hover
+							or getattr(self, "_hover_cross_iid", None) != _hit
+						):
+							self._hover_row_iid = _new_hover
+							self._hover_cross_iid = _hit
+							_draw_row_lines()
+						_rl_cv.config(cursor="hand2" if _hit else "")
+					except Exception:
+						pass
+
+				def _on_row_leave(event):
+					try:
+						if (
+							getattr(self, "_hover_row_iid", None) is not None
+							or getattr(self, "_hover_cross_iid", None) is not None
+						):
+							self._hover_row_iid = None
+							self._hover_cross_iid = None
+							_rl_cv.config(cursor="")
+							_draw_row_lines()
+					except Exception:
+						pass
+
+				_rl_cv.bind("<ButtonPress-1>", lambda e: _on_row_canvas_press(e))
 				_rl_cv.bind("<B1-Motion>", lambda e: _fwd(e, _on_tree_motion))
 				_rl_cv.bind("<ButtonRelease-1>", lambda e: _fwd(e, _on_tree_button_release))
 				_rl_cv.bind("<Double-1>", lambda e: _fwd(e, _on_tree_double_click))
+				_rl_cv.bind("<Motion>", _on_row_hover)
+				_rl_cv.bind("<Leave>", _on_row_leave)
 				_rl_cv.bind("<MouseWheel>", lambda e: (tree.yview_scroll(int(-e.delta / 120) if e.delta else 0, "units"), self.root.after_idle(_draw_row_lines)))
 				_draw_row_lines()
 
@@ -1421,10 +1503,78 @@ class Menu:
 				except Exception as e:
 					_report("Tree drag release handler failed", e)
 
+			def _delete_cached_row(iid):
+				try:
+					track = getattr(self, "_tree_row_tracks", {}).get(iid)
+					if track is None:
+						try:
+							idx = int(iid) - 1
+							snap = getattr(self, "_last_snapshot", []) or []
+							if 0 <= idx < len(snap):
+								track = snap[idx]
+						except Exception:
+							track = None
+					if track is None:
+						return
+					key = (
+						getattr(track, "platform", ""),
+						getattr(track, "url", "") or getattr(track, "title", ""),
+					)
+					busy = getattr(self, "_cache_delete_busy", None)
+					if busy is None:
+						busy = set()
+						self._cache_delete_busy = busy
+					if key in busy:
+						return
+					busy.add(key)
+					title = getattr(track, "title", "") or ""
+					def _do():
+						try:
+							r, f = self.player.delete_track_cache(track)
+							print(f"Deleted cache for '{title}': {r} removed, {f} failed", flush=True)
+						except Exception as e:
+							_report("Delete track cache failed", e)
+						finally:
+							busy.discard(key)
+							try:
+								self.player.update_menu_file()
+							except Exception:
+								pass
+					threading.Thread(target=_do, daemon=True).start()
+				except Exception as e:
+					_report("Delete track cache failed", e)
+
+			def _on_row_canvas_press(event):
+				try:
+					iid = tree.identify_row(event.y)
+					if iid:
+						geom = getattr(self, "_row_delete_hits", {}).get(iid)
+						if geom:
+							cx, cy, rad = geom
+							if abs(event.x - cx) <= rad and abs(event.y - cy) <= rad:
+								self._dragging = False
+								self._drag_iid = None
+								self._suppress_tree_double_until = time.time() + 0.5
+								_delete_cached_row(iid)
+								self._hover_row_iid = None
+								self._hover_cross_iid = None
+								try:
+									_rl_cv.config(cursor="")
+								except Exception:
+									pass
+								self.root.after_idle(self._draw_row_lines)
+								return
+					tree.focus_set()
+					_fwd(event, _on_tree_button_press)
+				except Exception as e:
+					_report("Tree row press handler failed", e)
+
 			def _on_tree_double_click(event):
 				# Move the clicked track to the front: it becomes the next
 				# track to play (does not interrupt the current one).
 				try:
+					if time.time() < getattr(self, "_suppress_tree_double_until", 0.0):
+						return
 					item = tree.identify_row(event.y)
 					if not item:
 						return

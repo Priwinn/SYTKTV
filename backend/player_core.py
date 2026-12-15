@@ -409,6 +409,44 @@ class RandomPlayer:
 		if self._preprocess:
 			self._preprocess.set_height(height)
 
+	def delete_track_cache(self, track):
+		"""Delete the cached preprocess entry for a single track (YouTube
+		preprocess cache or Spotify capture cache). Returns (removed, failed)."""
+		removed = failed = 0
+		platform = getattr(track, "platform", None)
+		if platform == "youtube":
+			vid = youtube_video_id(getattr(track, "url", "") or "")
+			if vid and self._preprocess is not None:
+				protected = set()
+				if getattr(self, "_mpv_last_vid", None) == vid:
+					protected.add(vid)
+				try:
+					r, f = self._preprocess.clear_entry(vid, protected=protected)
+					removed += int(r)
+					failed += int(f)
+				except Exception:
+					failed += 1
+		elif platform == "spotify":
+			sid = spotify_track_id(
+				getattr(track, "uri", None) or getattr(track, "url", "") or ""
+			)
+			if (
+				sid
+				and self._spotify_capture is not None
+				and getattr(self, "_mpv_last_spid", None) != sid
+			):
+				try:
+					r, f = self._spotify_capture.clear_entry(sid)
+					removed += int(r)
+					failed += int(f)
+				except Exception:
+					failed += 1
+		try:
+			self.update_menu_file()
+		except Exception:
+			pass
+		return (removed, failed)
+
 	def reset_preprocess_cache(self):
 		"""Delete all preprocess cache entries (reprocess on demand), plus
 		cached Spotify capture entries. Returns (removed, failed)."""

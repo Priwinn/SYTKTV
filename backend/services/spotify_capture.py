@@ -1473,8 +1473,40 @@ class SpotifyCaptureManager:
             f"lyrics={meta.get('selected_source', 'none')} -> {final_dir}"
         )
 
+    def clear_entry(self, track_id: str) -> tuple[int, int]:
+        """Remove one cached Spotify capture entry (Next Up row delete).
+        Skips the currently active / background-capturing track."""
+        sid = str(track_id or "")
+        if not sid:
+            return (0, 0)
+        with self._lock:
+            active_id = self._active.get("track_id") if self._active else None
+            bg_id = self._bg_active.get("track_id") if self._bg_active else None
+            if sid == str(active_id or "") or sid == str(bg_id or ""):
+                return (0, 0)
+            partial = self._bg_partials.pop(sid, None)
+        removed = failed = 0
+        path = self.cache_dir(sid)
+        if os.path.isdir(path):
+            try:
+                shutil.rmtree(path)
+                removed += 1
+            except Exception:
+                failed += 1
+        if partial and partial.get("tmpdir"):
+            try:
+                if os.path.isdir(partial["tmpdir"]):
+                    shutil.rmtree(partial["tmpdir"], ignore_errors=True)
+            except Exception:
+                pass
+        with self._lock:
+            self._bg_failed.pop(sid, None)
+        return removed, failed
+
     def clear_cache(self) -> tuple[int, int]:
-        """Remove cached Spotify stem entries. Returns (removed, failed)."""
+        """Remove cached Spotify stem entries and partial captures.
+        Returns (removed, failed)."""
+        self._cleanup_all_partials()
         removed = 0
         failed = 0
         with self._lock:

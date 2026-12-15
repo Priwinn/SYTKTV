@@ -1149,6 +1149,34 @@ class PreprocessManager:
     def is_processing(self, vid):
         return self._processing == vid
 
+    def clear_entry(self, vid, protected=frozenset()):
+        """Delete one cached entry (for the Next Up per-row delete).
+        Returns (removed, failed)."""
+        vid = str(vid or "")
+        if not vid:
+            return (0, 0)
+        if vid in set(protected or ()) or vid == self._processing:
+            return (0, 0)
+        dest = self._entry_dir(vid)
+        if not os.path.exists(dest):
+            return (0, 0)
+        removed = failed = 0
+        try:
+            if os.path.isdir(dest):
+                shutil.rmtree(dest)
+            else:
+                os.remove(dest)
+            removed = 1
+        except Exception:
+            failed = 1
+        if removed:
+            with self._mu:
+                self._ready.discard(vid)
+                self._failed.pop(vid, None)
+                self._llm_meta_cache.pop(vid, None)
+            self._wake.set()
+        return removed, failed
+
     def clear_cache(self, protected=frozenset()):
         """Delete all cache entries (tracks reprocess on demand).
         Skips protected vids (e.g. currently playing), the in-flight
