@@ -1515,6 +1515,17 @@ class RandomPlayer:
 			return track.url
 		return f"{track.platform}:{track.title} - {track.artist}"
 
+	def _insert_track_by_tier(self, track: Track, count: int):
+		"""Insert track at the end of its play-count tier (least played first).
+
+		Caller must hold self._playlist_lock."""
+		insert_at = len(self._queue)
+		for i, queued in enumerate(self._queue):
+			if self.play_counts.get(self._track_key(queued), 0) > count:
+				insert_at = i
+				break
+		self._queue.insert(insert_at, track)
+
 	def _fill_queue(self, platform: Optional[str] = None):
 		"""Fill the queue ordered by play-count tier (least played first).
 
@@ -1830,14 +1841,25 @@ class RandomPlayer:
 		self.update_menu_file()
 
 	def _play_next_from_queue(self):
-		"""Play the next track from the queue, refilling if necessary."""
+		"""Play the next track from the queue, keeping it in the queue.
+
+		The played song stays visible in Next Up, reinserted at the end of
+		its post-play play-count tier (least-played songs stay ahead)."""
 		if not self._queue:
 			self._fill_queue()
-		if self._queue:
-			track = self._queue.pop(0)
-			self.play_track(track)
-		else:
+		if not self._queue:
 			print("No tracks in queue!")
+			return
+		with self._playlist_lock:
+			track = self._queue.pop(0)
+			key = self._track_key(track)
+			# play_track() increments the count; reserve the new tier now so
+			# the treeview keeps showing this song in its updated position.
+			self._insert_track_by_tier(
+				track, self.play_counts.get(key, 0) + 1
+			)
+		self.update_menu_file()
+		self.play_track(track)
 
 	def load_playlists(
 		self,
