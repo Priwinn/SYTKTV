@@ -1344,6 +1344,39 @@ class SpotifyCaptureManager:
         except Exception:
             pass
 
+        # Lyrics phase 1: LLM metadata + Cohere ASR run BEFORE separation;
+        # optional LLM ASR correction then continues on a background thread
+        # while the separator runs.
+        lyrics_state = None
+        if self._lyrics_manager is not None:
+            try:
+                from models import Track
+
+                _dur = None
+                try:
+                    if job.get("duration"):
+                        _dur = float(job["duration"])
+                except Exception:
+                    _dur = None
+                lyr_track = Track(
+                    title=job.get("title", "") or title,
+                    artist=job.get("artist", "") or "",
+                    platform="spotify",
+                    url=job.get("url", "") or "",
+                    uri=job.get("uri", "") or "",
+                    duration=_dur or float(seconds44),
+                )
+                self.log(f"[spotify-capture] lyrics: LRC + Cohere ASR for '{title}'")
+                self._set_progress(job["track_id"], "Cohere ASR", None)
+                lyrics_state = self._lyrics_manager.prepare_audio_lyrics(
+                    lyr_track, tmpdir, raw_path, duration_hint=seconds44
+                )
+            except Exception as exc:
+                self.log(f"[spotify-capture] lyrics prep failed for '{title}': {exc}")
+                lyrics_state = None
+        else:
+            self.log("[spotify-capture] lyrics manager unavailable; caching without lyrics")
+
         try:
             parallel, batch = self._settings_provider()
             parallel = bool(parallel)
@@ -1375,36 +1408,17 @@ class SpotifyCaptureManager:
         video_path = os.path.join(tmpdir, "video.mp4")
         video_ok = self._make_black_video(video_path, seconds44)
 
-        # Lyrics assets: same LRCLIB + Cohere ASR pipeline/precedence as
-        # YouTube preprocess (audio source = raw.wav, no YouTube CC).
+        # Lyrics phase 2: collect optional LLM correction (usually already
+        # finished during separation), fetch LRCLIB, select/write assets.
         lyrics_meta = {}
-        if self._lyrics_manager is not None:
+        if lyrics_state is not None:
             try:
-                from models import Track
-
-                _dur = None
-                try:
-                    if job.get("duration"):
-                        _dur = float(job["duration"])
-                except Exception:
-                    _dur = None
-                lyr_track = Track(
-                    title=job.get("title", "") or title,
-                    artist=job.get("artist", "") or "",
-                    platform="spotify",
-                    url=job.get("url", "") or "",
-                    uri=job.get("uri", "") or "",
-                    duration=_dur or float(seconds44),
-                )
-                self.log(f"[spotify-capture] lyrics: LRC + Cohere ASR for '{title}'")
-                self._set_progress(job["track_id"], "Cohere ASR", None)
-                lyrics_meta = self._lyrics_manager.build_audio_lyrics(
-                    lyr_track, tmpdir, raw_path, duration_hint=seconds44
+                self._set_progress(job["track_id"], "Lyrics", None)
+                lyrics_meta = self._lyrics_manager.finish_audio_lyrics(
+                    lyrics_state
                 ) or {}
             except Exception as exc:
                 self.log(f"[spotify-capture] lyrics failed for '{title}': {exc}")
-        else:
-            self.log("[spotify-capture] lyrics manager unavailable; caching without lyrics")
 
         peak_amp = float(np.max(np.abs(data44))) if data44.size else 0.0
         meta = {

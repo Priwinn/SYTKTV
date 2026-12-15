@@ -309,11 +309,19 @@ def _lead_for_model(audio, model, device, win, batch_size=1):
 def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1):
     """Separate a 44.1kHz stereo wav into lead vocals + instrumental
     (backing vocals kept in the instrumental) using the weighted
-    ensemble of anvuew/mel/bs karaoke models. The lead is the weighted
-    average of the member lead stems; instrumental = mix - lead (exact
-    reconstruction). parallel=False runs the ensemble members one after
-    another; batch_size groups windows per model forward pass.
-    Raises on failure."""
+    ensemble of anvuew/mel/bs karaoke models. Serialized through the
+    process-wide single GPU queue so Spotify/YouTube workers never run
+    model inference concurrently."""
+    from backend.services.gpu_queue import gpu_slot
+
+    with gpu_slot("sep"):
+        return _separate_file_impl(
+            wav_path, out_lead_path, out_inst_path,
+            parallel=parallel, batch_size=batch_size,
+        )
+
+
+def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1):
     import soundfile as sf
 
     data, sr = sf.read(wav_path, always_2d=True, dtype="float32")

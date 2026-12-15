@@ -17,7 +17,7 @@ import pyautogui
 import pygetwindow as gw
 
 from backend.services import app_audio
-from backend.services.preprocess import youtube_video_id
+from backend.services.preprocess import youtube_video_id, _llm_asr_correction_enabled
 from backend.services.spotify_capture import (
 	spotify_track_id,
 	_start_spotify_uri,
@@ -283,6 +283,15 @@ class RandomPlayer:
 	def set_preprocess_sep_batch(self, batch):
 		if self._preprocess:
 			self._preprocess.set_sep_batch(batch)
+
+	def get_preprocess_llm_asr_correct(self):
+		if self._preprocess:
+			return bool(getattr(self._preprocess, "llm_asr_correct", True))
+		return bool(_llm_asr_correction_enabled())
+
+	def set_preprocess_llm_asr_correct(self, enabled):
+		if self._preprocess:
+			self._preprocess.set_llm_asr_correct(bool(enabled))
 
 	def get_spotify_capture_enabled(self):
 		if self._spotify_capture is not None:

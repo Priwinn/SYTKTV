@@ -991,6 +991,26 @@ class Menu:
 			_sp_cap_combo.bind("<<ComboboxSelected>>", _on_sp_cap)
 			_sp_cap_combo.pack(side="top", fill="x", pady=2)
 
+			try:
+				_llm_fix_init = bool(self.player.get_preprocess_llm_asr_correct())
+			except Exception:
+				_llm_fix_init = True
+			_llm_fix_var = tk.StringVar(value="On" if _llm_fix_init else "Off")
+
+			def _on_llm_fix(event=None):
+				try:
+					enabled = str(_llm_fix_var.get()).strip().lower() == "on"
+					self.player.set_preprocess_llm_asr_correct(enabled)
+					print(f"Preprocess LLM ASR correction: {_llm_fix_var.get()}")
+				except Exception as e:
+					_report("Preprocess LLM ASR correction failed", e)
+
+			_llm_fix_sub = _labelled(_row_pre, "LLM ASR", small_font, width_px=_unit_px, height_px=_sub_h3)
+			_llm_fix_sub.pack(side="left", padx=8, pady=3)
+			_llm_fix_combo = ttk.Combobox(_llm_fix_sub, textvariable=_llm_fix_var, values=["Off", "On"], state="readonly", width=_combo_w, font=small_font)
+			_llm_fix_combo.bind("<<ComboboxSelected>>", _on_llm_fix)
+			_llm_fix_combo.pack(side="top", fill="x", pady=2)
+
 			def _reset_cache():
 				def _do():
 					try:
