@@ -429,7 +429,8 @@ class Menu:
 
 			# Controls
 			btn_font = tkfont.Font(family="Arial Rounded MT Bold", size=max(8, int(round(14 * _ui_scale))))
-			_unit_px = int(10 * btn_font.measure("0") + 20)  # one grid unit = button width incl. internal padding
+			_btn_w = 10.2  # main button width in characters (slight bump)
+			_unit_px = int(round(_btn_w * btn_font.measure("0") + 20))  # one grid unit = button width incl. internal padding
 			_btn_pady = max(6, int(round(22 * _ui_scale)))
 			btn_frame = tk.Frame(self.root)
 			btn_frame.pack(fill="x", padx=8, pady=(4, 4))
@@ -441,20 +442,115 @@ class Menu:
 			btn_frame_pre.pack(fill="x", padx=8, pady=(0, 8))
 			btn_frame4 = tk.Frame(self.root)
 			btn_frame4.pack(fill="x", padx=8, pady=(0, 8))
+
+			class WrapRow(tk.Frame):
+				"""Centered row of controls that wraps onto new lines when the
+				available width is too small. Trailing spacer cells are shown
+				only while the full row still fits on one line."""
+
+				def __init__(self, parent, **kw):
+					kw.setdefault("bg", _PANEL)
+					super().__init__(parent, **kw)
+					self._items = []
+					self._last_w = -1
+					self._pending = False
+					self.bind("<Configure>", self._on_configure)
+					self.bind("<Map>", self._on_map)
+
+				def add(self, widget, padx=8, pady=4, spacer=False):
+					self._items.append((widget, padx, pady, bool(spacer)))
+					self._schedule_reflow()
+					return widget
+
+				def _on_configure(self, event):
+					if event.width > 1 and event.width != self._last_w:
+						self._reflow(event.width)
+
+				def _on_map(self, event=None):
+					self._schedule_reflow()
+
+				def _schedule_reflow(self):
+					if self._pending:
+						return
+					self._pending = True
+					self.after_idle(self._scheduled_reflow)
+
+				def _scheduled_reflow(self):
+					self._pending = False
+					self._reflow(force=True)
+
+				def _reflow(self, width=None, force=False):
+					try:
+						if width is None or width <= 1:
+							width = self.winfo_width()
+						if width <= 1:
+							return
+						if not force and width == self._last_w:
+							return
+						self._last_w = width
+						if not self._items:
+							self.configure(height=1)
+							return
+
+						def _item_w(it):
+							return it[0].winfo_reqwidth() + 2 * it[1]
+
+						def _item_h(it):
+							return it[0].winfo_reqheight() + 2 * it[2]
+
+						real = [it for it in self._items if not it[3]]
+						full_w = sum(_item_w(it) for it in self._items)
+						if full_w <= width:
+							lines = [self._items]
+						else:
+							lines = []
+							line = []
+							line_w = 0
+							for it in real:
+								iw = _item_w(it)
+								if line and line_w + iw > width:
+									lines.append(line)
+									line = []
+									line_w = 0
+								line.append(it)
+								line_w += iw
+							if line:
+								lines.append(line)
+							if not lines:
+								lines = [[self._items[-1]]]
+
+						for widget, _px, _py, _sp in self._items:
+							widget.place_forget()
+						y = 0
+						for line in lines:
+							line_w = sum(_item_w(it) for it in line)
+							line_h = max(_item_h(it) for it in line)
+							x = max(0, (width - line_w) // 2)
+							for widget, px, _py, _sp in line:
+								iw = widget.winfo_reqwidth()
+								ih = widget.winfo_reqheight()
+								widget.place(x=x + px, y=y + (line_h - ih) // 2)
+								x += iw + 2 * px
+							y += line_h
+						self.configure(height=max(1, y))
+					except Exception:
+						pass
+
 			# Centered inner rows on a common one-button-per-cell grid
 			# (slider spans two cells; spacer cells pad rows to 7 units
-			# so columns align across rows).
-			_row2 = tk.Frame(btn_frame2)
-			_row2.pack(anchor="center")
-			_row3 = tk.Frame(btn_frame3)
-			_row3.pack(anchor="center")
+			# so columns align across rows). WrapRow flows controls onto
+			# new centered lines when the window is narrower than the grid.
+			_row2 = WrapRow(btn_frame2)
+			_row2.pack(fill="x")
+			_row3 = WrapRow(btn_frame3)
+			_row3.pack(fill="x")
 			_pre_head = tk.Frame(btn_frame_pre)
 			_pre_head.pack(anchor="center")
-			_row_pre = tk.Frame(btn_frame_pre)  # packed only when expanded
+			_row_pre = WrapRow(btn_frame_pre)  # packed only when expanded
 			_row4 = tk.Frame(btn_frame4)
 			_row4.pack(anchor="center")
-			_row1 = tk.Frame(btn_frame)
-			_row1.pack(anchor="center")
+			_row1 = WrapRow(btn_frame)
+			_row1.pack(fill="x")
 
 			frame = tk.Frame(self.root)
 			frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -586,7 +682,7 @@ class Menu:
 					_tw = max((font.measure(_ln) for _ln in text.split("\n")), default=0) if font is not None else 0
 					_cw = font.measure("0") if font is not None else 7
 					_lh = font.metrics("linespace") if font is not None else 20
-					self._w_px = max(_tw, int(width) * _cw) + 2 * padx
+					self._w_px = max(_tw, int(round(float(width) * _cw))) + 2 * padx
 					self._h_px = _lh + 2 * pady
 					super().__init__(parent, width=self._w_px, height=self._h_px, highlightthickness=0, bd=0, cursor="hand2", bg=_PANEL)
 					self.bind("<ButtonPress-1>", self._press)
@@ -662,7 +758,119 @@ class Menu:
 				_bg, _fg, _active, _hover = _cfgs[kind]
 				w._set_style(_bg, _fg, _active, _hover)
 
-			def _labelled(parent, text, font, width_px=None, height_px=None):
+			tip_font = tkfont.Font(family="Segoe UI", size=max(8, int(round(11 * _ui_scale))))
+			_tip_state = {"job": None, "win": None, "label": None}
+
+			def _hide_tip():
+				job = _tip_state.get("job")
+				if job is not None:
+					try:
+						self.root.after_cancel(job)
+					except Exception:
+						pass
+					_tip_state["job"] = None
+				win = _tip_state.get("win")
+				if win is not None:
+					try:
+						win.withdraw()
+					except Exception:
+						pass
+
+			def _show_tip(widget, text):
+				_tip_state["job"] = None
+				try:
+					if not widget.winfo_exists():
+						return
+					win = _tip_state.get("win")
+					if win is None:
+						win = tk.Toplevel(self.root)
+						win.withdraw()
+						win.overrideredirect(True)
+						try:
+							win.wm_attributes("-topmost", True)
+						except Exception:
+							pass
+						lbl = tk.Label(
+							win, text="", justify="left", anchor="w",
+							bg="#1e1b3a", fg=_FG, font=tip_font,
+							relief="solid", bd=1,
+							padx=max(6, int(round(9 * _ui_scale))),
+							pady=max(4, int(round(5 * _ui_scale))),
+						)
+						lbl.pack()
+						_tip_state["win"] = win
+						_tip_state["label"] = lbl
+					lbl = _tip_state["label"]
+					lbl.configure(
+						text=text,
+						wraplength=max(180, int(round(320 * _ui_scale))),
+					)
+					win.update_idletasks()
+					tw = win.winfo_reqwidth()
+					th = win.winfo_reqheight()
+					tx = widget.winfo_rootx()
+					ty = widget.winfo_rooty()
+					ww = widget.winfo_width()
+					wh = widget.winfo_height()
+					rx = self.root.winfo_rootx()
+					ry = self.root.winfo_rooty()
+					rw = self.root.winfo_width()
+					rh = self.root.winfo_height()
+					x = tx + (ww - tw) // 2
+					y = ty + wh + 6
+					if y + th > ry + rh - 4:
+						y = ty - th - 6
+					# Keep the tooltip within the app window's monitor.
+					x = max(rx + 4, min(x, rx + rw - tw - 4))
+					y = max(ry + 4, min(y, ry + rh - th - 4))
+					if x >= 0 and y >= 0:
+						win.geometry(f"+{int(x)}+{int(y)}")
+					else:
+						# Tk interprets negative geometry offsets as distances
+						# from the right/bottom edge, which puts the tooltip on
+						# the wrong monitor. Use absolute Win32 coordinates
+						# after mapping for monitors left of/above the primary.
+						win.geometry(f"+{max(0, int(x))}+{max(0, int(y))}")
+					win.deiconify()
+					win.lift()
+					if x < 0 or y < 0:
+						try:
+							import ctypes
+
+							win.update_idletasks()
+							hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+							ctypes.windll.user32.SetWindowPos(
+								hwnd, 0, int(x), int(y), 0, 0,
+								0x0001 | 0x0004 | 0x0010,  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+							)
+							win.update_idletasks()
+						except Exception:
+							pass
+				except Exception:
+					pass
+
+			def _bind_tip(widget, text, delay=450):
+				if widget is None or not text:
+					return widget
+
+				def _enter(_e=None):
+					_hide_tip()
+					try:
+						_tip_state["job"] = widget.after(
+							delay, lambda: _show_tip(widget, text)
+						)
+					except Exception:
+						pass
+
+				def _leave(_e=None):
+					_hide_tip()
+
+				widget.bind("<Enter>", _enter, add="+")
+				widget.bind("<Leave>", _leave, add="+")
+				widget.bind("<ButtonPress>", _leave, add="+")
+				return widget
+
+			def _labelled(parent, text, font, width_px=None, height_px=None, tip=None):
 				"""Sub-frame with its caption on top; the caller packs
 				the control inside and packs the sub-frame itself at
 				the desired position in the parent row. width/height_px
@@ -671,22 +879,35 @@ class Menu:
 				sub = tk.Frame(parent, width=width_px or 0, height=height_px or 0)
 				if width_px:
 					sub.pack_propagate(False)
-				tk.Label(sub, text=text, font=font, anchor="center").pack(side="top", fill="x")
+				caption = tk.Label(sub, text=text, font=font, anchor="center")
+				caption.pack(side="top", fill="x")
+				_bind_tip(caption, tip)
 				return sub
 
-			b_shuffle = RoundedButton(_row1, text="Shuffle", command=_shuffle_queue, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_next = RoundedButton(_row1, text="Next", command=_next_track, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_reset = RoundedButton(_row1, text="Reset\nCounts", command=_reset_counts, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_vron = RoundedButton(_row2, text="VR ON", command=_vr_on, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_vroff = RoundedButton(_row2, text="VR OFF", command=_vroff, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_adder = RoundedButton(_row1, text="Adder", command=_toggle_adder, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_qr = RoundedButton(_row1, text="QR", command=_toggle_qr_display, font=btn_font, width=10, padx=10, pady=_btn_pady)
-			b_quit = RoundedButton(_row1, text="Quit", command=_quit_app, font=btn_font, width=10, padx=10, pady=_btn_pady)
+			b_shuffle = RoundedButton(_row1, text="Shuffle", command=_shuffle_queue, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_next = RoundedButton(_row1, text="Next", command=_next_track, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_reset = RoundedButton(_row1, text="Reset\nCounts", command=_reset_counts, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_vron = RoundedButton(_row2, text="VR ON", command=_vr_on, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_vroff = RoundedButton(_row2, text="VR OFF", command=_vroff, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_adder = RoundedButton(_row1, text="Adder", command=_toggle_adder, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_qr = RoundedButton(_row1, text="QR", command=_toggle_qr_display, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
+			b_quit = RoundedButton(_row1, text="Quit", command=_quit_app, font=btn_font, width=_btn_w, padx=10, pady=_btn_pady)
 			_style_btn(b_next, "accent")
 			_style_btn(b_vron, "go")
 			_style_btn(b_quit, "danger")
 			for _b in (b_shuffle, b_reset, b_vroff, b_adder, b_qr):
 				_style_btn(_b)
+			for _b, _tip in (
+				(b_shuffle, "Mix up the songs coming up next."),
+				(b_next, "Skip to the next song."),
+				(b_reset, "Set every song's play count to zero."),
+				(b_vron, "Turn vocal removal on using your saved voice mix."),
+				(b_vroff, "Turn vocal removal off and restore normal sound."),
+				(b_adder, "Show or hide who added each song."),
+				(b_qr, "Show or hide scannable codes for the playlists."),
+				(b_quit, "Stop music and close the app."),
+			):
+				_bind_tip(_b, _tip)
 
 			# VR playback (monitor) output selector
 			try:
@@ -722,18 +943,23 @@ class Menu:
 			_out_h = _tmp_oc.winfo_reqheight()
 			_tmp_oc.destroy()
 			_out_w = max(4, int(round((_unit_px - _out_over) / btn_font.measure("0"))))
-			_out_sub = _labelled(_row2, "Output", btn_font, width_px=_unit_px, height_px=btn_font.metrics("linespace") + _out_h + 4)
+			_out_sub = _labelled(
+				_row2, "Output", btn_font,
+				width_px=_unit_px,
+				height_px=btn_font.metrics("linespace") + _out_h + 4,
+				tip="Audio output for vocal-removal playback. 'Default' uses your current output.",
+			)
 			vr_out_combo = ttk.Combobox(_out_sub, textvariable=vr_out_var, values=["Default"] + [_n for _i, _n in _vr_devices], state="readonly", width=_out_w, font=btn_font)
 			vr_out_combo.bind("<<ComboboxSelected>>", _on_vr_out_selected)
 
 			# Row 1 (transport): sequential one-unit grid cells + spacer
 			# to the common 7-unit row width (columns align across rows).
 			for _b in (b_next, b_shuffle, b_reset, b_adder, b_qr, b_quit):
-				_b.pack(side="left", padx=8, pady=4)
-			tk.Frame(_row1, width=_unit_px, height=2).pack(side="left", padx=8, pady=4)
+				_row1.add(_b, padx=8, pady=4)
+			_row1.add(tk.Frame(_row1, width=_unit_px, height=2), padx=8, pady=4, spacer=True)
 			# Row 2 (VR): on/off, then Voice Mix + output selector below.
-			b_vron.pack(side="left", padx=8, pady=4)
-			b_vroff.pack(side="left", padx=8, pady=4)
+			_row2.add(b_vron, padx=8, pady=4)
+			_row2.add(b_vroff, padx=8, pady=4)
 
 			# Embedded Voice Mix slider (same shared StemMixController the
 			# standalone MixSliderUI popup drives; 0 = instrumental only,
@@ -750,10 +976,12 @@ class Menu:
 				_scale_over, _scale_h = 6, _scale_w + 8
 			_mix_sub = tk.Frame(_row2, width=2 * _unit_px + 16, height=btn_font.metrics("linespace") + _scale_h + 4)
 			_mix_sub.pack_propagate(False)
-			_mix_sub.pack(side="left", padx=8, pady=3)
+			_row2.add(_mix_sub, padx=8, pady=3)
 			_mix_top = tk.Frame(_mix_sub)
 			_mix_top.pack(side="top", fill="x")
-			tk.Label(_mix_top, text="Voice Mix", font=btn_font, anchor="w").pack(side="left")
+			_mix_lbl = tk.Label(_mix_top, text="Voice Mix", font=btn_font, anchor="w")
+			_mix_lbl.pack(side="left")
+			_bind_tip(_mix_lbl, "How loud the singer is: 0% = instrumental only, 100% = full vocals.")
 			self._vr_mix_value_lbl = tk.Label(_mix_top, text="", font=btn_font, width=4, anchor="e")
 			self._vr_mix_value_lbl.pack(side="right", padx=2)
 			try:
@@ -789,10 +1017,10 @@ class Menu:
 				_report("Embedded voice mix slider failed", e)
 				self._vr_mix_scale = None
 
-			_out_sub.pack(side="left", padx=8, pady=3)
+			_row2.add(_out_sub, padx=8, pady=3)
 			vr_out_combo.pack(side="top", fill="x", pady=2)
 			for _ in range(2):
-				tk.Frame(_row2, width=_unit_px, height=2).pack(side="left", padx=8, pady=4)
+				_row2.add(tk.Frame(_row2, width=_unit_px, height=2), padx=8, pady=4, spacer=True)
 
 			# Preprocess quality selector + cache-size limit + row legend.
 			small_font = tkfont.Font(family="Bahnschrift SemiBold", size=max(8, int(round(13 * _ui_scale))))
@@ -836,16 +1064,21 @@ class Menu:
 					_pre_expanded["v"] = False
 					_pre_head_lbl.config(text="▸ Preprocess")
 				else:
-					_row_pre.pack(anchor="center")
+					_row_pre.pack(fill="x")
 					_pre_expanded["v"] = True
 					_pre_head_lbl.config(text="▾ Preprocess")
 
 			_pre_head_lbl.bind("<ButtonPress-1>", _toggle_pre)
 			_pre_head_lbl.bind("<Enter>", lambda e: _pre_head_lbl.config(fg=_FG))
 			_pre_head_lbl.bind("<Leave>", lambda e: _pre_head_lbl.config(fg=_FG_DIM))
+			_bind_tip(_pre_head_lbl, "Show or hide saving and processing settings.")
 
-			_q_sub = _labelled(_row_pre, "Quality", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_q_sub.pack(side="left", padx=8, pady=3)
+			_q_sub = _labelled(
+				_row_pre, "Quality", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Video quality for downloaded YouTube songs.",
+			)
+			_row_pre.add(_q_sub, padx=8, pady=3)
 			_pre_q_combo = ttk.Combobox(_q_sub, textvariable=_pre_q_var, values=["360p", "480p", "720p", "1080p"], state="readonly", width=_combo_w, font=small_font)
 			_pre_q_combo.bind("<<ComboboxSelected>>", _on_pre_quality)
 			_pre_q_combo.pack(side="top", fill="x", pady=2)
@@ -865,8 +1098,12 @@ class Menu:
 				except Exception as e:
 					_report("Preprocess cache limit failed", e)
 
-			_cache_sub = _labelled(_row_pre, "Cache MB", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_cache_sub.pack(side="left", padx=8, pady=3)
+			_cache_sub = _labelled(
+				_row_pre, "Cache MB", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Storage limit for saved songs; songs played longest ago are removed first.",
+			)
+			_row_pre.add(_cache_sub, padx=8, pady=3)
 			_cache_entry = tk.Entry(_cache_sub, textvariable=_cache_var, width=_entry_w, font=small_font, bg="#0d131c", fg=_FG, insertbackground=_FG, relief="flat", highlightthickness=1, highlightcolor=_ACCENT, highlightbackground="#4c3a8a")
 			_cache_entry.bind("<FocusOut>", _apply_cache_mb)
 			_cache_entry.bind("<Return>", _apply_cache_mb)
@@ -886,8 +1123,12 @@ class Menu:
 				except Exception as e:
 					_report("Preprocess separator mode failed", e)
 
-			_sep_sub = _labelled(_row_pre, "Separator", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_sep_sub.pack(side="left", padx=8, pady=3)
+			_sep_sub = _labelled(
+				_row_pre, "Separator", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Vocal-removal mode: Parallel is faster; Sequential uses less memory.",
+			)
+			_row_pre.add(_sep_sub, padx=8, pady=3)
 			_sep_combo = ttk.Combobox(_sep_sub, textvariable=_sep_mode_var, values=["Parallel", "Sequential"], state="readonly", width=_combo_w, font=small_font)
 			_sep_combo.bind("<<ComboboxSelected>>", _on_sep_mode)
 			_sep_combo.pack(side="top", fill="x", pady=2)
@@ -907,8 +1148,12 @@ class Menu:
 				except Exception as e:
 					_report("Preprocess separator batch failed", e)
 
-			_sep_batch_sub = _labelled(_row_pre, "Batch", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_sep_batch_sub.pack(side="left", padx=8, pady=3)
+			_sep_batch_sub = _labelled(
+				_row_pre, "Batch", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Parts processed at once; higher is faster but uses more memory.",
+			)
+			_row_pre.add(_sep_batch_sub, padx=8, pady=3)
 			_sep_batch_entry = tk.Entry(_sep_batch_sub, textvariable=_sep_batch_var, width=_entry_w, font=small_font, bg="#0d131c", fg=_FG, insertbackground=_FG, relief="flat", highlightthickness=1, highlightcolor=_ACCENT, highlightbackground="#4c3a8a")
 			_sep_batch_entry.bind("<FocusOut>", _apply_sep_batch)
 			_sep_batch_entry.bind("<Return>", _apply_sep_batch)
@@ -928,8 +1173,12 @@ class Menu:
 				except Exception as e:
 					_report("Spotify capture toggle failed", e)
 
-			_sp_cap_sub = _labelled(_row_pre, "Spotify", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_sp_cap_sub.pack(side="left", padx=8, pady=3)
+			_sp_cap_sub = _labelled(
+				_row_pre, "Spotify", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Save Spotify songs automatically for lyrics and vocal removal.",
+			)
+			_row_pre.add(_sp_cap_sub, padx=8, pady=3)
 			_sp_cap_combo = ttk.Combobox(_sp_cap_sub, textvariable=_sp_cap_var, values=["Off", "On"], state="readonly", width=_combo_w, font=small_font)
 			_sp_cap_combo.bind("<<ComboboxSelected>>", _on_sp_cap)
 			_sp_cap_combo.pack(side="top", fill="x", pady=2)
@@ -948,8 +1197,12 @@ class Menu:
 				except Exception as e:
 					_report("Preprocess LLM ASR correction failed", e)
 
-			_llm_fix_sub = _labelled(_row_pre, "LLM ASR", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_llm_fix_sub.pack(side="left", padx=8, pady=3)
+			_llm_fix_sub = _labelled(
+				_row_pre, "LLM ASR", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Use AI to fix automatic lyrics before saving.",
+			)
+			_row_pre.add(_llm_fix_sub, padx=8, pady=3)
 			_llm_fix_combo = ttk.Combobox(_llm_fix_sub, textvariable=_llm_fix_var, values=["Off", "On"], state="readonly", width=_combo_w, font=small_font)
 			_llm_fix_combo.bind("<<ComboboxSelected>>", _on_llm_fix)
 			_llm_fix_combo.pack(side="top", fill="x", pady=2)
@@ -964,18 +1217,23 @@ class Menu:
 
 				threading.Thread(target=_do, daemon=True).start()
 
-			b_reset_cache = RoundedButton(_row_pre, text="Reset Cache", command=_reset_cache, font=small_font, width=12, padx=6, pady=max(4, int(round(9 * _ui_scale))))
+			b_reset_cache = RoundedButton(_row_pre, text="Reset Cache", command=_reset_cache, font=small_font, width=12.2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
 			_style_btn(b_reset_cache)
-			b_reset_cache.pack(side="left", padx=8, pady=3)
+			_bind_tip(b_reset_cache, "Delete all saved YouTube songs and lyrics.")
+			_row_pre.add(b_reset_cache, padx=8, pady=3)
 
-			tk.Label(_row4, text="Legend", font=small_font, fg=_FG_DIM).pack(side="left", padx=(0, 4), pady=4)
-			for _leg_text, _leg_bg, _leg_fg in (
-				("YouTube unprocessed", "#4a1824", "#fca5a5"),
-				("YouTube processed", "#dc2626", "#ffffff"),
-				("Spotify unprocessed", "#103a2b", "#86efac"),
-				("Spotify processed", "#16a34a", "#ffffff"),
+			_leg_head = tk.Label(_row4, text="Legend", font=small_font, fg=_FG_DIM)
+			_leg_head.pack(side="left", padx=(0, 4), pady=4)
+			_bind_tip(_leg_head, "Bright rows are saved and ready; dark rows are not saved yet.")
+			for _leg_text, _leg_bg, _leg_fg, _leg_tip in (
+				("YouTube unprocessed", "#4a1824", "#fca5a5", "YouTube song not saved yet; plays in your browser."),
+				("YouTube processed", "#dc2626", "#ffffff", "Saved YouTube song; ready with lyrics and vocal removal."),
+				("Spotify unprocessed", "#103a2b", "#86efac", "Spotify song not saved yet; plays in the Spotify app."),
+				("Spotify processed", "#16a34a", "#ffffff", "Saved Spotify song; ready with lyrics and vocal removal."),
 			):
-				tk.Label(_row4, text=_leg_text, bg=_leg_bg, fg=_leg_fg, font=small_font, padx=8, pady=2).pack(side="left", padx=3, pady=4)
+				_leg_lbl = tk.Label(_row4, text=_leg_text, bg=_leg_bg, fg=_leg_fg, font=small_font, padx=8, pady=2)
+				_leg_lbl.pack(side="left", padx=3, pady=4)
+				_bind_tip(_leg_lbl, _leg_tip)
 
 			# Lyrics source + subtitle offset (mirror of extension controls;
 			# applies to preprocessed mpv playback).
@@ -994,8 +1252,12 @@ class Menu:
 				except Exception as e:
 					_report("Lyrics source failed", e)
 
-			_lyr_sub = _labelled(_row3, "Lyrics", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_lyr_sub.pack(side="left", padx=8, pady=3)
+			_lyr_sub = _labelled(
+				_row3, "Lyrics", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Auto picks best. LRC = timed lyrics, CC = video captions, ASR = audio transcript.",
+			)
+			_row3.add(_lyr_sub, padx=8, pady=3)
 			_lyr_combo = ttk.Combobox(_lyr_sub, textvariable=_lyr_var, values=["Auto", "LRC", "CC", "ASR"], state="readonly", width=_combo_w, font=small_font)
 			_lyr_combo.bind("<<ComboboxSelected>>", _on_lyr_selected)
 			_lyr_combo.pack(side="top", fill="x", pady=2)
@@ -1016,8 +1278,12 @@ class Menu:
 				except Exception as e:
 					_report("Display lines failed", e)
 
-			_lines_sub = _labelled(_row3, "Lines", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_lines_sub.pack(side="left", padx=8, pady=3)
+			_lines_sub = _labelled(
+				_row3, "Lines", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Lyric lines shown on screen at once.",
+			)
+			_row3.add(_lines_sub, padx=8, pady=3)
 			_lines_combo = ttk.Combobox(_lines_sub, textvariable=_lines_var, values=["1", "2", "3"], state="readonly", width=_combo_w, font=small_font)
 			_lines_combo.bind("<<ComboboxSelected>>", _on_lines_selected)
 			_lines_combo.pack(side="top", fill="x", pady=2)
@@ -1038,14 +1304,22 @@ class Menu:
 				except Exception as e:
 					_report("Romanization mode failed", e)
 
-			_rom_sub = _labelled(_row3, "Romaji", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_rom_sub.pack(side="left", padx=8, pady=3)
+			_rom_sub = _labelled(
+				_row3, "Romaji", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Off hides pronunciation; Above puts it over lyrics; Only shows just the pronunciation.",
+			)
+			_row3.add(_rom_sub, padx=8, pady=3)
 			_rom_combo = ttk.Combobox(_rom_sub, textvariable=_rom_var, values=["Off", "Above", "Only"], state="readonly", width=_combo_w, font=small_font)
 			_rom_combo.bind("<<ComboboxSelected>>", _on_rom_selected)
 			_rom_combo.pack(side="top", fill="x", pady=2)
 
-			_off_sub = _labelled(_row3, "Offset", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_off_sub.pack(side="left", padx=8, pady=3)
+			_off_sub = _labelled(
+				_row3, "Offset", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Sync lyrics in 0.5-second steps. Hold - or + to repeat.",
+			)
+			_row3.add(_off_sub, padx=8, pady=3)
 			self._offset_lbl = tk.Label(_off_sub, text="+0.0s", font=small_font, width=6, anchor="center")
 			_off_minus = RoundedButton(_off_sub, text="-", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
 			_off_plus = RoundedButton(_off_sub, text="+", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
@@ -1080,6 +1354,8 @@ class Menu:
 			_off_plus.bind("<ButtonPress-1>", lambda e: _offset_press(0.5))
 			for _b in (_off_minus, _off_plus):
 				_b.bind("<ButtonRelease-1>", _offset_release)
+			_bind_tip(_off_minus, "Lyrics 0.5 seconds earlier (hold to repeat).")
+			_bind_tip(_off_plus, "Lyrics 0.5 seconds later (hold to repeat).")
 			_off_minus.pack(side="left", padx=2, pady=2)
 			self._offset_lbl.pack(side="left", padx=2, pady=2)
 			_off_plus.pack(side="left", padx=2, pady=2)
@@ -1089,8 +1365,12 @@ class Menu:
 				_font_init = float(self.player.get_subtitle_scale())
 			except Exception:
 				_font_init = 1.0
-			_font_sub = _labelled(_row3, "Font", small_font, width_px=_unit_px, height_px=_sub_h3)
-			_font_sub.pack(side="left", padx=8, pady=3)
+			_font_sub = _labelled(
+				_row3, "Font", small_font,
+				width_px=_unit_px, height_px=_sub_h3,
+				tip="Change lyric text size. Hold - or + to repeat.",
+			)
+			_row3.add(_font_sub, padx=8, pady=3)
 			self._font_lbl = tk.Label(_font_sub, text=f"{int(round(_font_init * 100))}%", font=small_font, width=6, anchor="center")
 			_fs_minus = RoundedButton(_font_sub, text="-", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
 			_fs_plus = RoundedButton(_font_sub, text="+", font=small_font, width=2, padx=6, pady=max(4, int(round(9 * _ui_scale))))
@@ -1125,11 +1405,13 @@ class Menu:
 			_fs_plus.bind("<ButtonPress-1>", lambda e: _font_press(0.1))
 			for _b in (_fs_minus, _fs_plus):
 				_b.bind("<ButtonRelease-1>", _font_release)
+			_bind_tip(_fs_minus, "Lyric text 10% smaller (hold to repeat).")
+			_bind_tip(_fs_plus, "Lyric text 10% bigger (hold to repeat).")
 			_fs_minus.pack(side="left", padx=2, pady=2)
 			self._font_lbl.pack(side="left", padx=2, pady=2)
 			_fs_plus.pack(side="left", padx=2, pady=2)
 			for _ in range(2):
-				tk.Frame(_row3, width=_unit_px, height=2).pack(side="left", padx=8, pady=4)
+				_row3.add(tk.Frame(_row3, width=_unit_px, height=2), padx=8, pady=4, spacer=True)
 
 			# Scrolling table for the rest (Treeview for columns). Reuse
 			# the palette _style: creating a fresh ttk.Style() here would
@@ -1670,4 +1952,3 @@ class Menu:
 		except Exception as e:
 			print(f"[Menu] UI thread crashed: {e}")
 			return
-
