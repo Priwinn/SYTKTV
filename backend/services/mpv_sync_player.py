@@ -312,6 +312,22 @@ class SyncPlayer:
                     continue
                 mpv_t = float(mpv_t)
                 paused = bool(self.mpv.get("pause"))
+                if paused:
+                    # mpv --keep-open=yes pauses at end-of-file. The stem
+                    # engine may be a hair behind, so EOF must be detected
+                    # from mpv's eof-reached flag; otherwise the paused
+                    # branch parks the engine just short of its end and the
+                    # next queued track never advances.
+                    eof_reached = False
+                    try:
+                        eof_reached = bool(self.mpv.get("eof-reached"))
+                    except Exception:
+                        eof_reached = False
+                    if eof_reached and self._desired_playing:
+                        self._notify_eof()
+                        if self._stop.is_set():
+                            break
+                        continue
                 stem_t = self.engine.time()
                 drift = mpv_t - stem_t
                 if paused:
