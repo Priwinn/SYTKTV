@@ -1103,6 +1103,7 @@ class PreprocessManager:
         self._cohere_processor = None
         self._asr_lock = threading.Lock()
         self._llm_cache = {}
+        self._llm_meta_cache = {}
         self._progress = None  # (video_id, stage_label, fraction 0..1)
         self._scan_ready()
 
@@ -1158,6 +1159,7 @@ class PreprocessManager:
         with self._mu:
             self._ready.clear()
             self._failed.clear()
+            self._llm_meta_cache.clear()
         removed = failed = 0
         try:
             names = os.listdir(self.root)
@@ -1301,6 +1303,38 @@ class PreprocessManager:
                 return json.load(f)
         except Exception:
             return {}
+
+    def llm_display_meta(self, vid):
+        """(title, artist) identified by the LLM parse for a YouTube video,
+        or (None, None) when unavailable. Uses the in-memory parse cache
+        first, then the stored entry meta so cached entries work after
+        restart."""
+        vid = str(vid or "")
+        if not vid:
+            return None, None
+        with self._mu:
+            if vid in self._llm_cache:
+                llm = self._llm_cache[vid]
+                if isinstance(llm, dict):
+                    title = str(llm.get("title") or "").strip() or None
+                    artist = str(llm.get("artist") or "").strip() or None
+                    if title or artist:
+                        return title, artist
+            if vid in self._llm_meta_cache:
+                return self._llm_meta_cache[vid]
+        meta = self._read_meta(vid)
+        llm = meta.get("llm") if isinstance(meta, dict) else None
+        if isinstance(llm, dict):
+            title = str(llm.get("title") or "").strip() or None
+            artist = str(llm.get("artist") or "").strip() or None
+        else:
+            title = artist = None
+        out = (title, artist)
+        with self._mu:
+            if len(self._llm_meta_cache) >= 500:
+                self._llm_meta_cache.clear()
+            self._llm_meta_cache[vid] = out
+        return out
 
     def mark_played(self, vid):
         if not vid or not self.is_ready(vid):

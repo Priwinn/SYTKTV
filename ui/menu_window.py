@@ -196,8 +196,27 @@ class Menu:
 					return "sp_pre" if _sid and _sid in _sp_ready else "sp_raw"
 				_vid = youtube_video_id(getattr(t, "url", "") or "")
 				return "yt_pre" if _vid and _vid in _ready else "yt_raw"
+
+			def _display(t):
+				try:
+					fn = getattr(self.player, "display_title_artist", None)
+					if callable(fn):
+						dt, da = fn(t)
+						return (
+							dt or getattr(t, "title", "") or "",
+							da or getattr(t, "artist", "") or "",
+						)
+				except Exception:
+					pass
+				return (
+					getattr(t, "title", "") or "",
+					getattr(t, "artist", "") or "",
+				)
+
+			displays = [_display(t) for t in queue_snapshot]
 			sig = (
 				tuple((t.url or t.title) for t in queue_snapshot),
+				tuple(displays),
 				tuple(_row_cat(t) for t in queue_snapshot),
 				bool(getattr(self.player, "_show_adder_nextup", False)),
 			)
@@ -233,8 +252,12 @@ class Menu:
 					return
 
 				first = queue_snapshot[0]
-				title_short = (first.title[:30]) if first.title else ""
-				artist_short = (first.artist[:20]) if first.artist else ""
+				first_title, first_artist = displays[0] if displays else (
+					getattr(first, "title", "") or "",
+					getattr(first, "artist", "") or "",
+				)
+				title_short = (first_title[:30]) if first_title else ""
+				artist_short = (first_artist[:20]) if first_artist else ""
 
 				# Support both Label and Text widgets for the top area.
 				# Build top text; if adder display is enabled, add second line with adder
@@ -298,8 +321,12 @@ class Menu:
 
 					# Insert rows into tree; rest already contains formatted lines but we also insert structured values if available
 					for i, t in enumerate(queue_snapshot, start=1):
-						title_short = (t.title[:48]) if t.title else ""
-						artist_short = (t.artist[:32]) if t.artist else ""
+						row_title, row_artist = (
+							displays[i - 1] if i - 1 < len(displays)
+							else (getattr(t, "title", "") or "", getattr(t, "artist", "") or "")
+						)
+						title_short = (row_title[:48]) if row_title else ""
+						artist_short = (row_artist[:32]) if row_artist else ""
 						ab = getattr(t, "added_by_name", None) or getattr(t, "added_by_id", None)
 						ab_short = ""
 						if getattr(self.player, "_show_adder_nextup", False) and ab:
@@ -313,8 +340,12 @@ class Menu:
 					# Listbox fallback: fixed-width lines (only built here)
 					listbox.delete(0, "end")
 					for idx, t in enumerate(queue_snapshot, start=1):
-						t_title = t.title[:30] if t.title else ""
-						t_artist = t.artist[:20] if t.artist else ""
+						row_title, row_artist = (
+							displays[idx - 1] if idx - 1 < len(displays)
+							else (getattr(t, "title", "") or "", getattr(t, "artist", "") or "")
+						)
+						t_title = row_title[:30] if row_title else ""
+						t_artist = row_artist[:20] if row_artist else ""
 						prefix = f"{idx:>3}. "
 						if getattr(self.player, "_show_adder_nextup", False):
 							ab = getattr(t, "added_by_name", None) or getattr(t, "added_by_id", None)

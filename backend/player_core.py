@@ -242,6 +242,26 @@ class RandomPlayer:
 		except Exception:
 			return set()
 
+	def display_title_artist(self, track):
+		"""Title/artist for Next Up display. YouTube rows prefer the
+		LLM-identified title/artist when available, falling back to the
+		raw YouTube metadata per field."""
+		title = getattr(track, "title", "") or ""
+		artist = getattr(track, "artist", "") or ""
+		if getattr(track, "platform", None) != "youtube" or self._preprocess is None:
+			return title, artist
+		try:
+			vid = youtube_video_id(getattr(track, "url", "") or "")
+			if vid:
+				llm_title, llm_artist = self._preprocess.llm_display_meta(vid)
+				if llm_title:
+					title = llm_title
+				if llm_artist:
+					artist = llm_artist
+		except Exception:
+			pass
+		return title, artist
+
 	def spotify_capture_ready_ids(self):
 		if self._spotify_capture is None:
 			return set()
