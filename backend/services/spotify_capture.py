@@ -7,10 +7,12 @@ to 44.1 kHz and runs the karaoke separator, LRCLIB + Cohere ASR lyrics
 and a black mpv display video in a background worker. The finished
 stems/raw/lyrics/video/meta are cached under data/spotify_cache/<track_id>/.
 
-When enabled, a background prefetch worker also picks uncached Spotify tracks
-from the queue and captures them silently through desktop Spotify (routes
-Spotify to CABLE with monitor off, pauses Spotify via WM_APPCOMMAND, restores
-routing) only while the Spotify player is not busy with foreground playback/VR.
+When enabled, a background prefetch worker picks uncached Spotify tracks from
+the queue (including while SYTKTV is idle) and captures them silently through
+desktop Spotify only when the desktop player is not busy with foreground
+playback/VR/external play. Spotify.exe stays routed per-app to CABLE Input with
+monitor off while prefetch is enabled, so desktop playback is never audible on
+the speakers; routing is restored when capture is disabled or the app exits.
 YouTube tracks are untouched: other apps keep playing to the speakers.
 """
 
@@ -557,6 +559,10 @@ class SpotifyCaptureManager:
         self._bg_idle.set()
         self._bg_failed: dict[str, float] = {}
         self._pending_tracks: set[str] = set()
+        self._bg_pause_unknown = False
+        self._bg_playback_owned = False
+        self._pause_lock = threading.Lock()
+        self._bg_partials: dict[str, dict] = {}
         self._progress_lock = threading.Lock()
         self._progress: Optional[tuple[str, str, Optional[float]]] = None
         self._bg_thread = threading.Thread(
@@ -585,6 +591,19 @@ class SpotifyCaptureManager:
             self.wait_background_idle(timeout=3.0)
             if has_active:
                 self.stop_track(reason="disabled", process=True)
+            # Leave CABLE routing in place if we couldn't verify desktop
+            # Spotify stopped, so disabling never leaks playback to speakers.
+            if self._routed:
+                if not self._bg_pause_unknown:
+                    try:
+                        self._restore_spotify()
+                    except Exception:
+                        pass
+                else:
+                    self.log(
+                        "[spotify-capture] capture OFF: Spotify pause unverified; "
+                        "keeping CABLE routing (silent)"
+                    )
         return enabled
 
     # ---------- background prefetch coordination ----------
@@ -627,6 +646,7 @@ class SpotifyCaptureManager:
         if bg and bg.get("session") is not None:
             track_id = str(bg.get("track_id") or "")
             expected = bg.get("expected_duration")
+            base = float(bg.get("progress_base_sec", 0.0) or 0.0)
             try:
                 act = bg["session"].activity()
             except Exception:
@@ -634,10 +654,10 @@ class SpotifyCaptureManager:
             frac = 0.0
             try:
                 if expected and float(expected) > 0:
-                    if act.get("audio_started"):
-                        frac = float(act.get("elapsed_since_start", 0.0) or 0.0) / float(expected)
+                    if act.get("audio_started") or base > 0:
+                        frac = (base + float(act.get("elapsed_since_start", 0.0) or 0.0)) / float(expected)
                 else:
-                    frac = float(act.get("seconds", 0.0) or 0.0) / 180.0
+                    frac = (base + float(act.get("seconds", 0.0) or 0.0)) / 180.0
             except Exception:
                 frac = 0.0
             frac = max(0.0, min(0.999, frac))
@@ -1075,6 +1095,68 @@ class SpotifyCaptureManager:
                     self._bg_active = None
                 self._bg_idle.set()
 
+    def _part_active_seconds(self, path: str) -> float:
+        """Duration of non-silent audio in a captured part (seconds)."""
+        try:
+            d, sr = sf.read(path, always_2d=True, dtype="float32")
+            if sr != CAPTURE_SR or not len(d):
+                return 0.0
+            if d.shape[1] == 1:
+                d = np.repeat(d, 2, axis=1)
+            else:
+                d = d[:, :2]
+            peak = float(np.max(np.abs(d)))
+            if peak <= 1e-5:
+                return 0.0
+            thr = max(1e-5, peak * 0.001)
+            mag = np.max(np.abs(d), axis=1)
+            idx = np.where(mag > thr)[0]
+            if not len(idx):
+                return 0.0
+            return (int(idx[-1]) - int(idx[0]) + 1) / float(CAPTURE_SR)
+        except Exception:
+            return 0.0
+
+    def _trim_part_audio(self, data: np.ndarray) -> np.ndarray:
+        if not data.size:
+            return data[:0]
+        peak = float(np.max(np.abs(data)))
+        if peak <= 1e-5:
+            return data[:0]
+        thr = max(1e-5, peak * 0.001)
+        mag = np.max(np.abs(data), axis=1)
+        idx = np.where(mag > thr)[0]
+        if not len(idx):
+            return data[:0]
+        return data[int(idx[0]):int(idx[-1]) + 1]
+
+    def _discard_partial(self, sid: str, remove_dir: bool = True) -> None:
+        with self._lock:
+            p = self._bg_partials.pop(sid, None)
+        if remove_dir and p:
+            try:
+                shutil.rmtree(p.get("tmpdir", ""), ignore_errors=True)
+            except Exception:
+                pass
+
+    def _cleanup_all_partials(self) -> None:
+        with self._lock:
+            partials = list(self._bg_partials.values())
+            self._bg_partials.clear()
+        for p in partials:
+            try:
+                shutil.rmtree(p.get("tmpdir", ""), ignore_errors=True)
+            except Exception:
+                pass
+
+    def _start_uri_at(self, uri: str, start_pos_ms: int = 0) -> bool:
+        try:
+            return bool(self._start_uri_fn(uri, int(start_pos_ms)))
+        except TypeError:
+            if start_pos_ms:
+                return False
+            return bool(self._start_uri_fn(uri))
+
     def _ensure_spotify_stopped(self, session) -> bool:
         """Pause Spotify and confirm the capture stream actually goes quiet.
         Retries once if the first pause didn't take. Checking silence (rather
@@ -1082,7 +1164,8 @@ class SpotifyCaptureManager:
         while desktop playback is still running."""
         for _attempt in range(2):
             try:
-                self._pause_fn()
+                with self._pause_lock:
+                    self._pause_fn()
             except Exception as exc:
                 self.log(f"[spotify-capture] pause attempt error: {exc}")
             deadline = time.monotonic() + 2.0
@@ -1102,7 +1185,7 @@ class SpotifyCaptureManager:
         except Exception:
             return False
 
-    def _run_background_capture(self, track, sid: str) -> None:
+    def _run_background_capture(self, track, sid: str, _allow_restart_fallback: bool = True) -> None:
         title = getattr(track, "title", "") or sid
         artist = getattr(track, "artist", "") or ""
         uri = getattr(track, "uri", None) or f"spotify:track:{sid}"
@@ -1114,10 +1197,38 @@ class SpotifyCaptureManager:
             expected = None
         if self._should_yield_background():
             return
-        tmpdir = os.path.join(
-            self.cache_root, f".tmp-{sid}-bg-{int(time.time() * 1000)}-{os.getpid()}"
-        )
-        raw48 = os.path.join(tmpdir, "raw48.wav")
+
+        # Resume a partial recording left by a previous preemption (VR ON,
+        # foreground Spotify capture, etc.) instead of restarting the track.
+        partial = None
+        with self._lock:
+            partial = self._bg_partials.get(sid)
+        if partial is not None:
+            p_parts = list(partial.get("parts") or [])
+            if not p_parts or not all(os.path.exists(p) for p in p_parts):
+                self._discard_partial(sid, remove_dir=True)
+                partial = None
+            elif expected is None and partial.get("expected_duration"):
+                try:
+                    expected = float(partial["expected_duration"])
+                except Exception:
+                    pass
+        if partial is not None:
+            tmpdir = partial["tmpdir"]
+            parts = list(partial.get("parts") or [])
+            start_offset = float(partial.get("resume_sec", 0.0) or 0.0)
+            if expected:
+                start_offset = min(start_offset, max(0.0, expected - 0.05))
+            resuming = start_offset > 0.05
+        else:
+            tmpdir = os.path.join(
+                self.cache_root, f".tmp-{sid}-bg-{int(time.time() * 1000)}-{os.getpid()}"
+            )
+            parts = []
+            start_offset = 0.0
+            resuming = False
+        part_name = "raw48.wav" if not parts else f"raw48_p{len(parts) + 1}.wav"
+        raw48 = os.path.join(tmpdir, part_name)
         session = None
         playback_started = False
         prev_fg = _foreground_window()
@@ -1146,19 +1257,50 @@ class SpotifyCaptureManager:
                 if self._bg_active is not None:
                     self._bg_active["session"] = session
                     self._bg_active["expected_duration"] = expected
-            if not self._start_uri_fn(uri):
+                    self._bg_active["progress_base_sec"] = start_offset
+            start_ms = int(round(max(0.0, start_offset) * 1000.0))
+            started_ok = self._start_uri_at(uri, start_ms)
+            if not started_ok and resuming and _allow_restart_fallback:
+                # Playback callback can't seek (e.g. browser-hybrid fallback):
+                # discard the partial and restart cleanly from the beginning.
+                self.log(
+                    f"[spotify-capture] could not resume '{title}' at {start_offset:.1f}s; "
+                    "restarting from beginning"
+                )
+                if session is not None:
+                    try:
+                        session.stop()
+                    except Exception:
+                        pass
+                    session = None
+                with self._lock:
+                    if self._bg_active is not None:
+                        self._bg_active["session"] = None
+                    self._bg_partials.pop(sid, None)
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                self._clear_progress(sid)
+                _restore_foreground(prev_fg)
+                self._run_background_capture(track, sid, _allow_restart_fallback=False)
+                return
+            if not started_ok:
                 raise RuntimeError("could not start Spotify playback")
             playback_started = True
-            self.log(
-                f"[spotify-capture] background capturing '{title}' — {artist} "
-                f"(silent via CABLE; monitor off)"
-            )
+            with self._lock:
+                self._bg_playback_owned = True
+            if resuming:
+                self.log(
+                    f"[spotify-capture] background resuming '{title}' at {start_offset:.1f}s "
+                    f"(silent via CABLE; monitor off)"
+                )
+            else:
+                self.log(
+                    f"[spotify-capture] background capturing '{title}' — {artist} "
+                    f"(silent via CABLE; monitor off)"
+                )
             # Wait for actual audio onset (Spotify startup/loading latency).
             onset_deadline = time.monotonic() + 15.0
             started = False
             while time.monotonic() < onset_deadline:
-                # os.startfile activates Spotify briefly; put the user's
-                # previous window back immediately while waiting.
                 _restore_foreground(prev_fg)
                 if self._should_yield_background():
                     raise _BackgroundYield()
@@ -1169,8 +1311,10 @@ class SpotifyCaptureManager:
             _restore_foreground(prev_fg)
             if not started:
                 raise RuntimeError("no audio detected from Spotify playback")
+            remaining = max(0.25, expected - start_offset) if expected else None
+            target = max(0.25, remaining - 0.15) if remaining is not None else None
             wait_start = time.monotonic()
-            hard_timeout = (expected + 30.0) if expected else 180.0
+            hard_timeout = ((remaining or 180.0) + 30.0) if expected else 180.0
             while True:
                 if self._should_yield_background():
                     raise _BackgroundYield()
@@ -1178,9 +1322,7 @@ class SpotifyCaptureManager:
                 act = session.activity()
                 elapsed = float(act.get("elapsed_since_start", 0.0) or 0.0)
                 if expected:
-                    # Pause slightly before the end to avoid Spotify autoplay
-                    # rolling into the next recommendation track.
-                    if elapsed >= max(0.5, expected - 0.15):
+                    if elapsed >= target:
                         break
                 else:
                     age = act.get("last_audio_age")
@@ -1197,26 +1339,42 @@ class SpotifyCaptureManager:
                     self._bg_active["session"] = None
             _restore_foreground(prev_fg)
             if stopped:
-                try:
-                    self._restore_spotify()
-                except Exception as exc:
-                    self.log(f"[spotify-capture] restore routing error: {exc}")
+                self._bg_pause_unknown = False
+                with self._lock:
+                    self._bg_playback_owned = False
             else:
-                # Safety: never restore speakers while Spotify is still audible.
+                self._bg_pause_unknown = True
                 self.log(
                     "[spotify-capture] WARNING: desktop Spotify did not pause; "
-                    "keeping it routed to CABLE (silent)"
+                    "staying on CABLE (silent)"
                 )
+            # Keep Spotify routed to CABLE while background prefetch is
+            # enabled: even if desktop Spotify resumes/advances, it stays
+            # silent on the virtual cable rather than leaking to speakers.
             seconds = float(stats.get("seconds", 0.0) or 0.0)
             peak = float(stats.get("peak", 0.0) or 0.0)
-            if seconds < MIN_RECORD_SEC or peak < MIN_PEAK:
+            cur_active = self._part_active_seconds(raw48) if os.path.exists(raw48) else 0.0
+            all_parts = list(parts)
+            if cur_active >= 0.25 and os.path.exists(raw48):
+                all_parts.append(raw48)
+            else:
+                try:
+                    os.remove(raw48)
+                except Exception:
+                    pass
+            total_active = start_offset + cur_active
+            if not all_parts or total_active < MIN_RECORD_SEC or peak < MIN_PEAK:
+                with self._lock:
+                    self._bg_partials.pop(sid, None)
                 shutil.rmtree(tmpdir, ignore_errors=True)
                 self._bg_failed[sid] = time.time()
                 self.log(
                     f"[spotify-capture] background skipped '{title}': "
-                    f"{seconds:.1f}s peak={peak:.4f}"
+                    f"{total_active:.1f}s peak={peak:.4f}"
                 )
                 return
+            with self._lock:
+                self._bg_partials.pop(sid, None)
             job = {
                 "track_id": sid,
                 "title": title,
@@ -1227,13 +1385,16 @@ class SpotifyCaptureManager:
                 "expected_duration": expected,
                 "background": True,
                 "tmpdir": tmpdir,
-                "raw48": raw48,
+                "raw48": all_parts[-1],
+                "raw48_parts": all_parts,
                 "stats": {
                     "seconds": seconds,
                     "peak": peak,
                     "write_drops": stats.get("write_drops", 0),
                     "monitor_underflows": 0,
                     "write_error": stats.get("write_error"),
+                    "parts": len(all_parts),
+                    "resumed_from": round(start_offset, 3) if resuming else 0.0,
                 },
                 "reason": "background prefetch",
             }
@@ -1243,7 +1404,7 @@ class SpotifyCaptureManager:
             self._jobs.put(job)
             self.log(
                 f"[spotify-capture] background pulled '{title}': "
-                f"{seconds:.1f}s — queued for separation"
+                f"{total_active:.1f}s ({len(all_parts)} part(s)) — queued for separation"
             )
         except _BackgroundYield:
             stopped = True
@@ -1262,19 +1423,56 @@ class SpotifyCaptureManager:
                 if self._bg_active is not None:
                     self._bg_active["session"] = None
             self._clear_progress(sid)
-            if stopped:
-                try:
-                    self._restore_spotify()
-                except Exception:
-                    pass
-            else:
+            if not stopped:
+                self._bg_pause_unknown = True
                 self.log(
                     "[spotify-capture] WARNING: desktop Spotify did not pause on yield; "
-                    "keeping it routed to CABLE (silent)"
+                    "staying on CABLE (silent)"
                 )
+            else:
+                with self._lock:
+                    self._bg_playback_owned = False
             _restore_foreground(prev_fg)
-            shutil.rmtree(tmpdir, ignore_errors=True)
-            self.log(f"[spotify-capture] background yielded '{title}'")
+            resumable = self._enabled and not self._shutdown_flag.is_set()
+            saved = False
+            if resumable:
+                cur_sec = self._part_active_seconds(raw48) if os.path.exists(raw48) else 0.0
+                new_parts = list(parts)
+                if cur_sec >= 0.25 and os.path.exists(raw48):
+                    new_parts.append(raw48)
+                    new_resume = start_offset + cur_sec
+                else:
+                    try:
+                        os.remove(raw48)
+                    except Exception:
+                        pass
+                    new_resume = start_offset
+                if new_parts and new_resume >= 0.05:
+                    if expected:
+                        new_resume = min(new_resume, max(0.0, expected - 0.05))
+                    info = {
+                        "tmpdir": tmpdir,
+                        "parts": new_parts,
+                        "resume_sec": new_resume,
+                        "expected_duration": expected,
+                        "title": title,
+                        "artist": artist,
+                        "uri": uri,
+                        "url": getattr(track, "url", "") or "",
+                        "duration": getattr(track, "duration", None),
+                    }
+                    with self._lock:
+                        self._bg_partials[sid] = info
+                    saved = True
+                    self.log(
+                        f"[spotify-capture] background yielded '{title}' "
+                        f"(saved {new_resume:.1f}s for resume)"
+                    )
+            if not saved:
+                with self._lock:
+                    self._bg_partials.pop(sid, None)
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                self.log(f"[spotify-capture] background yielded '{title}'")
         except Exception as exc:
             stopped = True
             if session is not None and playback_started:
@@ -1292,17 +1490,18 @@ class SpotifyCaptureManager:
                 if self._bg_active is not None:
                     self._bg_active["session"] = None
             self._clear_progress(sid)
-            if stopped:
-                try:
-                    self._restore_spotify()
-                except Exception:
-                    pass
-            else:
+            if not stopped:
+                self._bg_pause_unknown = True
                 self.log(
                     "[spotify-capture] WARNING: desktop Spotify did not pause after error; "
-                    "keeping it routed to CABLE (silent)"
+                    "staying on CABLE (silent)"
                 )
+            else:
+                with self._lock:
+                    self._bg_playback_owned = False
             _restore_foreground(prev_fg)
+            with self._lock:
+                self._bg_partials.pop(sid, None)
             shutil.rmtree(tmpdir, ignore_errors=True)
             self._bg_failed[sid] = time.time()
             self.log(f"[spotify-capture] background capture failed for '{title}': {exc}")
@@ -1335,18 +1534,40 @@ class SpotifyCaptureManager:
 
     def _finalize_job(self, job: dict) -> None:
         tmpdir = job["tmpdir"]
-        raw48 = job["raw48"]
         title = job.get("title") or job["track_id"]
-        if not os.path.exists(raw48):
+        part_paths = list(job.get("raw48_parts") or ([job["raw48"]] if job.get("raw48") else []))
+        part_paths = [p for p in part_paths if p and os.path.exists(p)]
+        if not part_paths:
             shutil.rmtree(tmpdir, ignore_errors=True)
-            raise RuntimeError(f"recording file missing: {raw48}")
-        data, sr = sf.read(raw48, always_2d=True, dtype="float32")
-        if data.shape[1] == 1:
-            data = np.repeat(data, 2, axis=1)
-        else:
-            data = data[:, :2]
-        if sr != CAPTURE_SR:
-            raise RuntimeError(f"unexpected capture sample rate {sr}")
+            raise RuntimeError("recording parts missing")
+        pieces = []
+        recorded_frames = 0
+        for pp in part_paths:
+            d, sr_p = sf.read(pp, always_2d=True, dtype="float32")
+            if sr_p != CAPTURE_SR:
+                raise RuntimeError(f"unexpected capture sample rate {sr_p}")
+            if d.shape[1] == 1:
+                d = np.repeat(d, 2, axis=1)
+            else:
+                d = d[:, :2]
+            recorded_frames += len(d)
+            trimmed = self._trim_part_audio(d)
+            if len(trimmed):
+                pieces.append(trimmed)
+        if not pieces:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            raise RuntimeError("no audio in recording parts")
+        # Stitch resume segments with a short crossfade at the seams.
+        seam = int(CAPTURE_SR * 0.015)
+        data = pieces[0]
+        for piece in pieces[1:]:
+            if len(data) > seam and len(piece) > seam:
+                ramp = np.linspace(0.0, 1.0, seam, dtype=np.float32)[:, None]
+                mixed = data[-seam:] * (1.0 - ramp) + piece[:seam] * ramp
+                data = np.concatenate([data[:-seam], mixed, piece[seam:]], axis=0)
+            else:
+                data = np.concatenate([data, piece], axis=0)
+        sr = CAPTURE_SR
 
         # Trim digital silence / capture pre-roll (relative threshold, 0.1s pad).
         peak = float(np.max(np.abs(data))) if data.size else 0.0
@@ -1379,10 +1600,11 @@ class SpotifyCaptureManager:
 
         raw_path = os.path.join(tmpdir, "raw.wav")
         sf.write(raw_path, data44, MODEL_SR, subtype="FLOAT")
-        try:
-            os.remove(raw48)
-        except Exception:
-            pass
+        for pp in part_paths:
+            try:
+                os.remove(pp)
+            except Exception:
+                pass
 
         # Lyrics phase 1: LLM metadata + Cohere ASR run BEFORE separation;
         # optional LLM ASR correction then continues on a background thread
@@ -1461,6 +1683,8 @@ class SpotifyCaptureManager:
                 self.log(f"[spotify-capture] lyrics failed for '{title}': {exc}")
 
         peak_amp = float(np.max(np.abs(data44))) if data44.size else 0.0
+        capture_stats = dict(job.get("stats", {}) or {})
+        capture_stats["seconds"] = round(recorded_frames / float(CAPTURE_SR), 3)
         meta = {
             "source": "spotify_cable_capture",
             "track_id": job["track_id"],
@@ -1469,17 +1693,18 @@ class SpotifyCaptureManager:
             "uri": job.get("uri", ""),
             "url": job.get("url", ""),
             "duration": job.get("duration"),
-            "recorded_seconds": round(float(job["stats"].get("seconds", 0.0)), 3),
+            "recorded_seconds": round(recorded_frames / float(CAPTURE_SR), 3),
             "trimmed_seconds": round(float(seconds44), 3),
             "sample_rate": MODEL_SR,
             "channels": 2,
             "width": 1280,
             "video_height": 720,
             "video_available": bool(video_ok),
-            "peak": round(float(job["stats"].get("peak", 0.0)), 5),
+            "peak": round(float(capture_stats.get("peak", 0.0)), 5),
             "peak_amplitude": peak_amp,
             "separator": {"parallel": parallel, "batch_size": batch},
-            "capture_stats": job.get("stats", {}),
+            "capture_stats": capture_stats,
+            "capture_parts": len(part_paths),
             "processed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "cache_version": 2,
         }
@@ -1507,6 +1732,15 @@ class SpotifyCaptureManager:
             raise
         if old_dir:
             shutil.rmtree(old_dir, ignore_errors=True)
+        stale_partial = None
+        with self._lock:
+            stale_partial = self._bg_partials.pop(job["track_id"], None)
+        if stale_partial and stale_partial.get("tmpdir"):
+            try:
+                if os.path.abspath(stale_partial["tmpdir"]) != os.path.abspath(tmpdir):
+                    shutil.rmtree(stale_partial["tmpdir"], ignore_errors=True)
+            except Exception:
+                pass
         self.log(
             f"[spotify-capture] cached '{title}': {seconds44:.1f}s "
             f"raw+vocals+instrumental+video={bool(video_ok)} "
@@ -1590,9 +1824,37 @@ class SpotifyCaptureManager:
         self._shutdown_flag.set()
         self._bg_preempt.set()
         self._bg_wake.set()
-        self.wait_background_idle(timeout=3.0)
+        # Give the background worker time to yield and pause desktop Spotify
+        # itself (the silence check can take a few seconds).
+        self.wait_background_idle(timeout=6.0)
         if self._bg_thread and self._bg_thread.is_alive():
-            self._bg_thread.join(timeout=3.0)
+            self._bg_thread.join(timeout=4.0)
+        # Last-resort stop of a background desktop track that we started
+        # but could not confirm paused (e.g., worker was still in API retry).
+        with self._pause_lock:
+            with self._lock:
+                still_owned = bool(self._bg_playback_owned) or bool(self._bg_pause_unknown)
+            if still_owned:
+                for _attempt in range(2):
+                    try:
+                        paused = bool(self._pause_fn())
+                    except Exception:
+                        paused = False
+                    if paused:
+                        with self._lock:
+                            self._bg_playback_owned = False
+                            self._bg_pause_unknown = False
+                        break
+                    time.sleep(0.2)
+                else:
+                    with self._lock:
+                        self._bg_pause_unknown = True
+        self._cleanup_all_partials()
+        if self._routed and not self._bg_pause_unknown:
+            try:
+                self._restore_spotify()
+            except Exception:
+                pass
         try:
             self._jobs.put(None)
         except Exception:

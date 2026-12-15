@@ -363,10 +363,13 @@ class RandomPlayer:
 			pass
 		return 0
 
-	def _spotify_bg_start_uri(self, uri: str) -> bool:
+	def _spotify_bg_start_uri(self, uri: str, start_pos_ms: int = 0) -> bool:
 		"""Start background-prefetch playback in desktop Spotify. Base
-		(browser-hybrid) implementation uses the URI handler; the desktop
-		player overrides this with Spotify Web API to avoid focusing the app."""
+		(browser-hybrid) implementation uses the URI handler and cannot seek
+		to a resume position; the desktop player overrides this with Spotify
+		Web API to avoid focusing the app and support resume positions."""
+		if start_pos_ms and int(start_pos_ms) > 0:
+			return False
 		return _start_spotify_uri(uri)
 
 	def _spotify_bg_pause(self) -> bool:
@@ -380,7 +383,7 @@ class RandomPlayer:
 		val = self._spotify_capture.set_enabled(bool(enabled))
 		print(
 			f"[spotify-capture] {'ON' if val else 'OFF'} "
-			"(live capture + idle background prefetch)"
+			"(live capture + silent background prefetch)"
 		)
 		return val
 

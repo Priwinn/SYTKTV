@@ -292,18 +292,21 @@ class RandomPlayer(BrowserHybridPlayer):
 			return 1.0
 		return 5.0
 
-	def _spotify_bg_start_uri(self, uri: str) -> bool:
+	def _spotify_bg_start_uri(self, uri: str, start_pos_ms: int = 0) -> bool:
 		"""Start a background-prefetch track via Spotify Web API so the
-		desktop Spotify window is not activated/brought to focus."""
+		desktop Spotify window is not activated/brought to focus; supports
+		resuming at position_ms after an interruption."""
 		sp = self._get_spotify_api()
 		if sp is None:
 			return False
 		device_id = self._ensure_spotify_device(sp)
 		try:
+			kwargs = {"uris": [uri]}
 			if device_id:
-				sp.start_playback(device_id=device_id, uris=[uri])
-			else:
-				sp.start_playback(uris=[uri])
+				kwargs["device_id"] = device_id
+			if start_pos_ms and int(start_pos_ms) > 0:
+				kwargs["position_ms"] = int(start_pos_ms)
+			sp.start_playback(**kwargs)
 			return True
 		except SpotifyException as exc:
 			print(f"[spotify-capture] background API start failed: {exc}")
@@ -342,8 +345,15 @@ class RandomPlayer(BrowserHybridPlayer):
 		"""Pause background-prefetch playback via Spotify Web API (no focus);
 		falls back to targeted WM_APPCOMMAND if the API is unavailable."""
 		sp = self._get_spotify_api()
-		if sp is not None and self._spotify_api_pause(sp, "background"):
-			return True
+		if sp is not None:
+			try:
+				pb = sp.current_playback()
+				if pb is not None and not pb.get("is_playing"):
+					return True
+			except Exception:
+				pass
+			if self._spotify_api_pause(sp, "background"):
+				return True
 		paused = _pause_spotify_playback()
 		if not paused:
 			print("[spotify-capture] background pause fallback found no Spotify window")
