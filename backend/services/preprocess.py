@@ -2496,9 +2496,11 @@ def _karaoke_current_text(line):
         for wi, w in enumerate(words):
             dur_cs = max(1, int(round((float(w["end"]) - prev_end) * 100)))
             if wi > 0:
-                prev_t = words[wi - 1]["text"]
-                cur_t = w["text"]
-                sep = "" if (prev_t and cur_t and _is_nospace_char(prev_t[-1]) and _is_nospace_char(cur_t[0])) else " "
+                sep = w.get("sep")
+                if sep is None:
+                    prev_t = words[wi - 1]["text"]
+                    cur_t = w["text"]
+                    sep = "" if (prev_t and cur_t and _is_nospace_char(prev_t[-1]) and _is_nospace_char(cur_t[0])) else " "
                 parts.append(sep)
             parts.append("{\\kf%d}%s" % (dur_cs, _escape_ass_text(w["text"])))
             prev_end = float(w["end"])
@@ -2660,6 +2662,83 @@ def _text_width(s, size=52, cjk=None, script=None):
 _THIN_SPACE = "\u2009"
 
 
+def _expand_text_for_ruby_korean(text, groups, font_key="malgun", ruby_key=None, ruby_fs=None, word_ranges=None):
+    """Korean ruby expansion: never insert spaces inside words. Instead,
+    put the spaces needed to accommodate wider romanizations into the
+    spaces between words (regular spaces measured in the pinned font).
+    Returns (expanded_text, [(start, len, reading)] in expanded text,
+    char_pos mapping each original char index to its expanded index)."""
+    text = text or ""
+    space_w = _text_width(" ", 52, script=font_key) or 15.0
+    word_ranges = [(ws, we) for ws, we in (word_ranges or []) if we > ws]
+    gaps = []
+    for m in re.finditer(r"[ \t]+", text):
+        gs, ge = m.start(), m.end()
+        if gs <= 0 or ge >= len(text):
+            continue
+        # When word timings are available, only spaces between words count;
+        # never widen whitespace inside a timed word.
+        if any(ws < ge and we > gs for ws, we in word_ranges):
+            continue
+        gaps.append((gs, ge))
+    gap_add = [0] * len(gaps)
+    if gaps:
+        for _base, reading, cs, clen in groups:
+            if not reading or clen <= 0:
+                continue
+            seg = text[cs:cs + clen]
+            extra = (
+                _text_width(reading, ruby_fs or _RUBY_FS, script=ruby_key or font_key)
+                - _text_width(seg, 52, script=font_key)
+            ) * 0.92
+            if extra <= 0:
+                continue
+            n = int(round(extra / space_w))
+            if n <= 0:
+                continue
+            prev_i = next_i = None
+            for gi, (gs, ge) in enumerate(gaps):
+                if ge <= cs:
+                    prev_i = gi
+                elif gs >= cs + clen:
+                    next_i = gi
+                    break
+            if prev_i is not None and gaps[prev_i][1] > cs:
+                prev_i = None
+            if next_i is not None and gaps[next_i][0] < cs + clen:
+                next_i = None
+            if prev_i is not None and next_i is not None:
+                before = n // 2
+                gap_add[prev_i] += before
+                gap_add[next_i] += n - before
+            elif prev_i is not None:
+                gap_add[prev_i] += n
+            elif next_i is not None:
+                gap_add[next_i] += n
+    add_before = {}
+    for gi, (_gs, ge) in enumerate(gaps):
+        if gap_add[gi] > 0:
+            add_before[ge] = add_before.get(ge, 0) + gap_add[gi]
+    out = []
+    char_pos = [0] * len(text)
+    out_len = 0
+    for ci, ch in enumerate(text):
+        add = add_before.get(ci, 0)
+        if add:
+            out.append(" " * add)
+            out_len += add
+        char_pos[ci] = out_len
+        out.append(ch)
+        out_len += 1
+    exp_text = "".join(out)
+    spans = []
+    for _base, reading, cs, clen in groups:
+        if not reading or clen <= 0:
+            continue
+        spans.append((char_pos[cs], clen, reading))
+    return exp_text, spans, char_pos
+
+
 def _expand_text_for_ruby(text, groups, font_key="han", ruby_key=None, ruby_fs=None):
     """Widen original-script groups with regular spaces (measured in the
     pinned line font — hair/thin spaces have wildly font-dependent
@@ -2765,6 +2844,69 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
 
     mode = family if family in ("ja", "zh") else None
     words = line.get("words") or []
+    if family == "ko":
+        if words:
+            display_text, ranges = _join_cjk_words(words, "ko")
+            groups = romanize_groups(display_text, None)
+            fk = _line_font_key(display_text, family)
+            exp_text, espans, char_pos = _expand_text_for_ruby_korean(
+                display_text, groups, fk,
+                ruby_key=("kana" if fk == "han" else None),
+                ruby_fs=_RUBY_FS, word_ranges=ranges)
+            new_words = []
+            for wi, ((ws, we), w) in enumerate(zip(ranges, words)):
+                if we > ws and ws < len(char_pos):
+                    wtext = exp_text[char_pos[ws]:char_pos[we - 1] + 1]
+                else:
+                    wtext = ""
+                nw = {"text": wtext, "start": w["start"], "end": w["end"]}
+                if wi > 0:
+                    pws, pwe = ranges[wi - 1]
+                    prev_end = (
+                        char_pos[pwe - 1] + 1
+                        if pwe > pws and pwe - 1 < len(char_pos) else 0
+                    )
+                    cur_start = char_pos[ws] if ws < len(char_pos) else len(exp_text)
+                    if cur_start >= prev_end:
+                        nw["sep"] = exp_text[prev_end:cur_start]
+                new_words.append(nw)
+            spans = []
+            orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r and clen > 0]
+            total_chars = max(1, len(display_text))
+            ls, le = float(line["start"]), float(line["end"])
+            for (s, l, r), (ocs, oclen) in zip(espans, orig_groups):
+                overlaps = [
+                    words[k] for k, (ws, we) in enumerate(ranges)
+                    if ws < ocs + oclen and we > ocs
+                ]
+                if overlaps:
+                    ts, te = float(overlaps[0]["start"]), float(overlaps[-1]["end"])
+                else:
+                    ts = ls + (ocs / total_chars) * (le - ls)
+                    te = ls + ((ocs + oclen) / total_chars) * (le - ls)
+                spans.append((s, l, r, ts, te))
+            return {
+                "start": line["start"], "end": line["end"], "text": exp_text,
+                "words": new_words,
+            }, spans
+        display_text = line["text"]
+        groups = romanize_groups(display_text, None)
+        fk = _line_font_key(display_text, family)
+        exp_text, espans, _char_pos = _expand_text_for_ruby_korean(
+            display_text, groups, fk,
+            ruby_key=("kana" if fk == "han" else None),
+            ruby_fs=_RUBY_FS)
+        spans = []
+        orig_groups = [(cs, clen) for _b, r, cs, clen in groups if r and clen > 0]
+        total_chars = max(1, len(display_text))
+        ls, le = float(line["start"]), float(line["end"])
+        for (s, l, r), (ocs, oclen) in zip(espans, orig_groups):
+            ts = ls + (ocs / total_chars) * (le - ls)
+            te = ls + ((ocs + oclen) / total_chars) * (le - ls)
+            spans.append((s, l, r, ts, te))
+        return {
+            "start": line["start"], "end": line["end"], "text": exp_text, "words": None,
+        }, spans
     if family in ("ja", "zh"):
         # Unified full-text grouping: ASR fragments rejoin into continuous
         # script so compounds (e.g. 美しく) romanize as whole words.
