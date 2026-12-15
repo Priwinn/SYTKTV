@@ -443,6 +443,7 @@ class RandomPlayer(BrowserHybridPlayer):
 					self.play_counts[key] = self.play_counts.get(key, 0) + 1
 					print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
 					self._save_play_counts()
+					self._sync_vr_runtime()
 					return
 				print("[spotify-cache] cache unavailable; falling back to live Spotify")
 
@@ -497,6 +498,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			self.current_platform = None
 			self._current_track_title = None
 			self._current_track = None
+			self._sync_vr_runtime()
 			return
 
 		# Advancement is API-poll driven (see _spotify_poll_loop): the
@@ -513,6 +515,7 @@ class RandomPlayer(BrowserHybridPlayer):
 		self.play_counts[key] = self.play_counts.get(key, 0) + 1
 		print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
 		self._save_play_counts()
+		self._sync_vr_runtime()
 		# No eager lyrics fetch (extension handles display; see player_core).
 
 	def stop_current(self, wait_after: bool = True):

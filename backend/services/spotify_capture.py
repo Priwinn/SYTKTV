@@ -290,6 +290,13 @@ class SpotifyCaptureSession:
             "last_audio_age": (now - last) if last > 0 else None,
         }
 
+    def set_monitor(self, enabled: bool) -> None:
+        """Enable/disable live monitor passthrough without stopping capture."""
+        with self._monitor_lock:
+            self.monitor = bool(enabled and self.output_device is not None)
+            if not self.monitor:
+                self._monitor_q.clear()
+
     # ---------- lifecycle ----------
     def start(self) -> None:
         self._sf = sf.SoundFile(
@@ -809,6 +816,39 @@ class SpotifyCaptureManager:
         )
         self.resume_background("foreground")
         return stats
+
+    def set_active_monitor(self, enabled: bool) -> bool:
+        """Turn foreground-capture monitoring on/off while leaving the
+        recording session running (used during VR live output)."""
+        with self._lock:
+            active = self._active
+        session = active.get("session") if active else None
+        if session is None:
+            return False
+        try:
+            session.set_monitor(bool(enabled))
+            return True
+        except Exception:
+            return False
+
+    def resume_active_after_vr(self, monitor: bool = True) -> bool:
+        """After VR routing restore, re-assert CABLE routing + monitor for a
+        foreground capture that stayed active through VR ON."""
+        with self._lock:
+            active = self._active
+        if active is None:
+            return False
+        try:
+            self._route_spotify_to_cable()
+        except Exception:
+            pass
+        session = active.get("session")
+        if session is not None:
+            try:
+                session.set_monitor(bool(monitor))
+            except Exception:
+                pass
+        return True
 
     # ---------- cache paths ----------
     def cache_dir(self, track_id: str) -> str:

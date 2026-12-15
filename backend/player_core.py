@@ -95,6 +95,7 @@ class RandomPlayer:
 		self._vr_last_mix: Optional[float] = None
 		# Per-app output routing state (SoundVolumeView)
 		self._vr_on: bool = False
+		self._vr_live_active: bool = False
 		self._spotify_capture = None
 		self._vr_apps_routed: bool = False
 		self._vr_global_routed: bool = False
@@ -324,8 +325,9 @@ class RandomPlayer:
 
 	def _spotify_background_busy(self):
 		"""True while desktop Spotify is needed for foreground playback or
-		VR live separation: background prefetch must not start/preempt."""
-		if getattr(self, "_vr_on", False):
+		VR live separation. Idle prefetch is allowed; its audio always stays
+		on CABLE Input (monitor off) and never reaches the speakers."""
+		if getattr(self, "_vr_live_active", False):
 			return True
 		if getattr(self, "_spotify_playing", False):
 			return True
@@ -998,53 +1000,91 @@ class RandomPlayer:
 				return idx, dev_name
 		return None
 
-	def activate_demucs_vr(self):
-		"""VR ON: route app audio to the cable (incl. the system default so
-		existing sessions migrate), start Demucs separation restoring the
-		pre-off mix level. No song restart: relies on the default switch
-		migrating the running app sessions."""
-		# Hand off: stop any Spotify capture/monitor and hold background
-		# prefetch so the VR harness owns CABLE Output and the speakers.
-		if self._spotify_capture is not None:
-			try:
-				self._spotify_capture.suspend_background("VR ON")
-			except Exception:
-				pass
-		self._stop_spotify_capture("VR ON", process=False, discard=True)
-		self._vr_on = True
-		self._route_apps_to_cable()
-		self.start_demucs_live_processing()
-		controller = self.get_demucs_mix_controller()
-		if self._vr_last_mix is not None:
-			controller.set_vocal_mix(self._vr_last_mix)
-		print(f"[demucs-vr] ON (vocal mix {controller.get_vocal_mix():.2f})")
+	def _vr_playback_needs_live(self):
+		"""True only for unprocessed external playback (browser YouTube/
+		Spotify or live desktop Spotify). Cached mpv+stems playback is
+		already separated and uses the Voice Mix directly."""
+		if getattr(self, "_mpv_player", None) is not None:
+			return False
+		return bool(
+			getattr(self, "_youtube_playing", False)
+			or getattr(self, "_spotify_playing", False)
+		)
 
-	def deactivate_demucs_vr(self):
-		"""VR OFF: set passthrough mix 1.0 and restore per-app routing.
-		The pipeline keeps running (passthrough = original audio through the
-		unified alignment delay). No song restart and no pipeline stop: the
-		default switch migrates sessions back to the speakers."""
-		controller = self._demucs_mix_controller
-		if controller is None:
-			print("[demucs-vr] OFF (was not active)")
-			self._vr_on = False
+	def _sync_vr_runtime(self):
+		"""Start/stop live VR routing+stream+gating based on VR toggle and
+		current playback type."""
+		want_live = bool(getattr(self, "_vr_on", False)) and self._vr_playback_needs_live()
+		if want_live:
+			if getattr(self, "_vr_live_active", False):
+				return
+			self._vr_live_active = True
+			# Hand off: hold background prefetch so the VR harness owns
+			# CABLE Output/speakers. Keep foreground Spotify capture running
+			# when desktop Spotify is playing; just silence its monitor while
+			# the VR live output is active.
+			if self._spotify_capture is not None:
+				try:
+					self._spotify_capture.suspend_background("VR ON")
+				except Exception:
+					pass
+			spotify_desktop = bool(
+				getattr(self, "_spotify_playing", False)
+				and not getattr(self, "_via_browser", False)
+			)
+			if not spotify_desktop:
+				self._stop_spotify_capture("VR ON", process=False, discard=True)
+			elif self._spotify_capture is not None:
+				try:
+					self._spotify_capture.set_active_monitor(False)
+				except Exception:
+					pass
+			self._route_apps_to_cable()
+			self.start_demucs_live_processing()
+			return
+		if getattr(self, "_vr_live_active", False):
+			self._vr_live_active = False
+			self.stop_demucs_live_processing()
 			self._restore_app_routing()
 			if self._spotify_capture is not None:
+				try:
+					self._spotify_capture.resume_active_after_vr(monitor=True)
+				except Exception:
+					pass
 				try:
 					self._spotify_capture.resume_background("VR ON")
 				except Exception:
 					pass
+
+	def activate_demucs_vr(self):
+		"""VR ON: enable VR. For unprocessed browser/desktop playback, route
+		apps to CABLE and start live karaoke separation; for processed mpv+
+		stems playback only restore the saved Voice Mix."""
+		self._vr_on = True
+		controller = self.get_demucs_mix_controller()
+		if self._vr_last_mix is not None:
+			controller.set_vocal_mix(self._vr_last_mix)
+		self._sync_vr_runtime()
+		mode = "live" if self._vr_live_active else "processed-only"
+		print(
+			f"[demucs-vr] ON ({mode}, vocal mix "
+			f"{controller.get_vocal_mix():.2f})"
+		)
+
+	def deactivate_demucs_vr(self):
+		"""VR OFF: save mix, set passthrough 1.0, stop live VR streaming and
+		restore routing/background prefetch."""
+		controller = self._demucs_mix_controller
+		if controller is None:
+			print("[demucs-vr] OFF (was not active)")
+			self._vr_on = False
+			self._sync_vr_runtime()
 			return
 		self._vr_last_mix = controller.get_vocal_mix()
 		controller.set_vocal_mix(1.0)
 		print("[demucs-vr] OFF (passthrough)")
 		self._vr_on = False
-		self._restore_app_routing()
-		if self._spotify_capture is not None:
-			try:
-				self._spotify_capture.resume_background("VR ON")
-			except Exception:
-				pass
+		self._sync_vr_runtime()
 
 	def _build_demucs_live_harness(self):
 		"""Create a configured LiveLoopbackHarness connected to shared mix controller."""
@@ -1707,6 +1747,7 @@ class RandomPlayer:
 			self.stop_current(wait_after=False)
 			# play next from queue
 			self._play_next_from_queue()
+			self._sync_vr_runtime()
 
 		except Exception as e:
 			print(f"   [DEBUG] Error in _on_track_end: {e}")
@@ -2058,6 +2099,7 @@ class RandomPlayer:
 		print(f"   [DEBUG] Play count for '{key}': {self.play_counts[key]}")
 		# persist updated counts
 		self._save_play_counts()
+		self._sync_vr_runtime()
 		# No eager lyrics fetch: the extension handles lyrics display.
 
 	def play_random(self) -> Optional[Track]:
