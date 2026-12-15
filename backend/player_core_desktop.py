@@ -479,6 +479,7 @@ class RandomPlayer(BrowserHybridPlayer):
 		self._via_browser = False  # Spotify API playback; no tab to close
 		self.current_platform = "spotify"
 		self._current_track_title = track.title
+		self._current_track = track
 
 		self._start_spotify_capture(track)
 		api_ok = self._spotify_start_track(track)
@@ -495,6 +496,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._via_browser = False
 			self.current_platform = None
 			self._current_track_title = None
+			self._current_track = None
 			return
 
 		# Advancement is API-poll driven (see _spotify_poll_loop): the
@@ -530,6 +532,7 @@ class RandomPlayer(BrowserHybridPlayer):
 			self._spotify_playing = False
 			self._via_browser = False
 			self._current_track_title = None
+			self._current_track = None
 			self.current_platform = None
 
 			if wait_after:

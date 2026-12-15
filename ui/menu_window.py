@@ -472,12 +472,32 @@ class Menu:
 			except Exception:
 				pass
 
+			# Currently Playing line above the Next Up area.
+			bg = self.root.cget("bg")
+			np_font = tkfont.Font(family="Segoe UI Black", size=max(8, int(round(34 * _ui_scale))))
+			_np_frame = tk.Frame(self.root, bg=_BG)
+			_np_frame.pack(fill="x", padx=16, pady=(8, 0))
+			_np_frame.pack_propagate(False)
+			_np_frame.config(height=np_font.metrics("linespace") * 2 + 4)
+			_np_txt = tk.Text(
+				_np_frame, name="now_playing_top", height=2, wrap="word",
+				font=np_font, bd=0, relief="flat", bg=_BG, fg=_FG,
+			)
+			_np_txt.tag_configure("ctr", justify="center")
+			_np_txt.tag_configure("nowpre", foreground="#67e8f9")
+			_np_txt.insert("1.0", "Now Playing: (nothing)")
+			_np_txt.tag_add("ctr", "1.0", "end")
+			_np_txt.tag_add("nowpre", "1.0", "1.12")
+			_np_txt.config(state="disabled")
+			_np_txt.place(x=0, y=0, relwidth=1.0)
+			self._np_lbl = _np_txt
+			self._np_last_text = "Now Playing: (nothing)"
+
 			# Top area: always-visible "Next" label
 			top_font = tkfont.Font(family="Segoe UI Black", size=max(8, int(round(34 * _ui_scale))))
-			bg = self.root.cget("bg")
 
 			_top_frame = tk.Frame(self.root, bg=_BG)
-			_top_frame.pack(fill="x", padx=16, pady=(12, 6))
+			_top_frame.pack(fill="x", padx=16, pady=(0, 6))
 			_top_frame.pack_propagate(False)
 			_top_frame.config(height=top_font.metrics("linespace") * 2 + 4)
 			_top_shadow = tk.Text(_top_frame, name="nextup_top_shadow", height=2, wrap="word", font=top_font, bd=0, relief="flat", bg=_BG, fg="#2a1650")
@@ -1541,6 +1561,36 @@ class Menu:
 				except Exception:
 					pass
 
+			def _sync_now_playing():
+				try:
+					lbl = getattr(self, "_np_lbl", None)
+					if lbl is None:
+						return
+					try:
+						info = self.player.current_playing_info()
+					except Exception:
+						info = None
+					if info:
+						title = (info.get("title") or "")[:40]
+						artist = (info.get("artist") or "")[:28]
+						txt = f"Now Playing: {title}"
+						if artist:
+							txt += f" — {artist}"
+					else:
+						txt = "Now Playing: (nothing)"
+					if getattr(self, "_np_last_text", None) == txt:
+						return
+					self._np_last_text = txt
+					lbl.config(state="normal")
+					lbl.delete("1.0", "end")
+					lbl.insert("1.0", txt)
+					lbl.tag_add("ctr", "1.0", "end")
+					if txt.startswith("Now Playing:"):
+						lbl.tag_add("nowpre", "1.0", "1.12")
+					lbl.config(state="disabled")
+				except Exception:
+					pass
+
 			def _sync_offset_label():
 				try:
 					lbl = getattr(self, "_offset_lbl", None)
@@ -1562,6 +1612,7 @@ class Menu:
 						q = list(self.player._queue)
 					self._sync_vr_mix_slider()
 					self.schedule_update(q)
+					_sync_now_playing()
 					_sync_offset_label()
 					_draw_progress_overlay()
 					_draw_spotify_progress_overlay()
@@ -1574,6 +1625,7 @@ class Menu:
 				if not self._running.is_set():
 					return
 				try:
+					_sync_now_playing()
 					_draw_progress_overlay()
 					_draw_spotify_progress_overlay()
 				except Exception:

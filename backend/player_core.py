@@ -55,6 +55,7 @@ class RandomPlayer:
 		self._youtube_playing: bool = False
 		self._spotify_playing: bool = False
 		self._current_track_title: Optional[str] = None
+		self._current_track = None
 		# play counts keyed by track identifier
 		self.play_counts: dict[str, int] = {}
 		# autoplay timer
@@ -334,6 +335,22 @@ class RandomPlayer:
 		):
 			return True
 		return False
+
+	def current_playing_info(self):
+		"""Info for the Next Up 'Currently Playing' line, or None when idle."""
+		title = getattr(self, "_current_track_title", None)
+		if not title:
+			return None
+		tr = getattr(self, "_current_track", None)
+		artist = getattr(tr, "artist", "") if tr is not None else ""
+		platform = getattr(self, "current_platform", None) or (
+			getattr(tr, "platform", "") if tr is not None else ""
+		)
+		return {
+			"title": title,
+			"artist": artist or "",
+			"platform": platform or "",
+		}
 
 	def _spotify_cache_limit(self):
 		"""Byte cap for background Spotify prefetch (reuses Preprocess Cache MB)."""
@@ -658,6 +675,7 @@ class RandomPlayer:
 			self._mpv_last_vid = vid
 			self._mpv_last_spid = None
 			self._current_track_title = track.title
+			self._current_track = track
 			self.current_platform = "youtube"
 			self._youtube_playing = True
 			self._via_browser = False  # mpv owns playback; no tab to close
@@ -734,6 +752,7 @@ class RandomPlayer:
 			self._mpv_last_vid = None  # not a YouTube preprocess entry
 			self._mpv_last_spid = sp_id
 			self._current_track_title = track.title
+			self._current_track = track
 			self.current_platform = "spotify"
 			self._youtube_playing = False
 			self._spotify_playing = False
@@ -1496,6 +1515,7 @@ class RandomPlayer:
 		# eviction (entries are deleted after being played once over cap).
 		self._stop_mpv_player()
 		self._mpv_last_spid = None
+		self._current_track = None
 		if getattr(self, "_mpv_last_vid", None):
 			_vid = self._mpv_last_vid
 			self._mpv_last_vid = None
@@ -1895,6 +1915,7 @@ class RandomPlayer:
 		if track.platform == "youtube" and not _preprocessed:
 			# Store track title for later tab identification
 			self._current_track_title = track.title
+			self._current_track = track
 			self.current_platform = "youtube"
 			self._youtube_playing = True
 			self._via_browser = True
@@ -1928,6 +1949,7 @@ class RandomPlayer:
 			if reused:
 				# Reused tab for Spotify URL
 				self._current_track_title = track.title
+				self._current_track = track
 				self.current_platform = "spotify"
 				self._spotify_playing = True
 				self._via_browser = True
@@ -1963,6 +1985,7 @@ class RandomPlayer:
 
 				# Now update title and open new tab
 				self._current_track_title = track.title
+				self._current_track = track
 
 				# Open Spotify in browser, then focus the desktop app
 				if track.url:
