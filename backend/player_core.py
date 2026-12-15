@@ -129,6 +129,7 @@ class RandomPlayer:
 			self._preprocess = PreprocessManager(
 				queue_provider=self._queue_snapshot,
 				on_status_change=lambda _vid: self.update_menu_file(),
+				protected_provider=self._cache_protected_ids,
 			)
 			self._preprocess.start()
 		except Exception as e:
@@ -153,6 +154,7 @@ class RandomPlayer:
 				cache_limit_provider=self._spotify_cache_limit,
 				start_uri_fn=self._spotify_bg_start_uri,
 				pause_fn=self._spotify_bg_pause,
+				protected_provider=self._cache_protected_ids,
 			)
 		except Exception as e:
 			print(f"[spotify-capture] unavailable: {e}")
@@ -233,6 +235,26 @@ class RandomPlayer:
 	def _queue_snapshot(self):
 		with self._playlist_lock:
 			return list(self._queue)
+
+	def _cache_protected_ids(self):
+		"""IDs that cache eviction must not delete (current playback)."""
+		ids = set()
+		tr = getattr(self, "_current_track", None)
+		if tr is not None:
+			vid = youtube_video_id(getattr(tr, "url", "") or "")
+			if vid:
+				ids.add(str(vid))
+			sid = spotify_track_id(
+				getattr(tr, "uri", None) or getattr(tr, "url", "") or ""
+			)
+			if sid:
+				ids.add(str(sid))
+		if getattr(self, "_mpv_player", None) is not None:
+			for key in ("_mpv_last_vid", "_mpv_last_spid"):
+				val = getattr(self, key, None)
+				if val:
+					ids.add(str(val))
+		return ids
 
 	def preprocess_ready_ids(self):
 		if self._preprocess is None:
@@ -477,6 +499,11 @@ class RandomPlayer:
 			if getattr(self, "_mpv_last_vid", None):
 				protected.add(self._mpv_last_vid)
 			self._preprocess.set_cache_mb(mb, protected=protected)
+		if getattr(self, "_spotify_capture", None) is not None:
+			try:
+				self._spotify_capture.enforce_limit()
+			except Exception:
+				pass
 
 	def preprocess_progress(self):
 		"""(video_id, stage, fraction) of the active preprocess item, or None."""
@@ -1591,24 +1618,30 @@ class RandomPlayer:
 		# Finalize any active Spotify cable capture (queues separation/cache)
 		self._stop_spotify_capture("track stop", process=True)
 		# Stop mpv synced playback if active; record the play for cache
-		# eviction (entries are deleted after being played once over cap).
+		# eviction (already-played entries give way to upcoming songs).
 		self._stop_mpv_player()
+		_played_spid = getattr(self, "_mpv_last_spid", None)
+		_played_vid = getattr(self, "_mpv_last_vid", None)
 		self._mpv_last_spid = None
+		self._mpv_last_vid = None
 		self._current_track = None
-		if getattr(self, "_mpv_last_vid", None):
-			_vid = self._mpv_last_vid
-			self._mpv_last_vid = None
-			if getattr(self, "_preprocess", None) is not None:
-				try:
-					self._preprocess.mark_played(_vid)
-					_protected = set()
-					if self._queue:
-						_nv = youtube_video_id(self._queue[0].url or "")
-						if _nv:
-							_protected.add(_nv)
-					self._preprocess.enforce_limit(protected=_protected)
-				except Exception:
-					pass
+		if _played_vid and getattr(self, "_preprocess", None) is not None:
+			try:
+				self._preprocess.mark_played(_played_vid)
+				_protected = set()
+				if self._queue:
+					_nv = youtube_video_id(self._queue[0].url or "")
+					if _nv:
+						_protected.add(_nv)
+				self._preprocess.enforce_limit(protected=_protected)
+			except Exception:
+				pass
+		if _played_spid and getattr(self, "_spotify_capture", None) is not None:
+			try:
+				self._spotify_capture.mark_played(_played_spid)
+				self._spotify_capture.enforce_limit()
+			except Exception:
+				pass
 		if not self._current_track_title:
 			return
 
