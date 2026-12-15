@@ -9,7 +9,8 @@ from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
 from backend.player_core import RandomPlayer as BrowserHybridPlayer
-from backend.services.spotify_capture import spotify_track_id, _pause_spotify_playback
+from backend.services.media_ids import spotify_track_id
+from backend.services.spotify_audio import _pause_spotify_playback
 from models import Track
 
 

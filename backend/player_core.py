@@ -1,6 +1,5 @@
 """Backend player core and playback/session logic."""
 
-import bisect
 import json
 import os
 import random
@@ -17,11 +16,12 @@ import pyautogui
 import pygetwindow as gw
 
 from backend.services import app_audio
-from backend.services.preprocess import youtube_video_id, _llm_asr_correction_enabled
-from backend.services.spotify_capture import (
-	spotify_track_id,
-	_start_spotify_uri,
+from backend.services.lyrics_llm import _llm_asr_correction_enabled
+from backend.services.media_ids import spotify_track_id, youtube_video_id
+from backend.services.preprocess import PreprocessManager
+from backend.services.spotify_audio import (
 	_pause_spotify_playback,
+	_start_spotify_uri,
 )
 from backend.services.spotify_playlist import SpotifyPlaylist
 from backend.services.youtube_playlist import YouTubePlaylist
@@ -126,8 +126,6 @@ class RandomPlayer:
 		self._mpv_last_spid = None
 		self._preprocess = None
 		try:
-			from backend.services.preprocess import PreprocessManager
-
 			self._preprocess = PreprocessManager(
 				queue_provider=self._queue_snapshot,
 				on_status_change=lambda _vid: self.update_menu_file(),

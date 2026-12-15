@@ -178,21 +178,6 @@ def find_default_output_friendly_id(svv: str | None = None) -> str | None:
     return None
 
 
-def find_device_friendly_id_for_endpoint(endpoint_id: str | None, svv: str | None = None) -> str | None:
-    """Map a render endpoint Item ID (or Item ID prefix) to its Friendly ID."""
-    if not endpoint_id:
-        return None
-    needle = endpoint_id.strip().lower()
-    for r in svv_render_devices(svv):
-        item = (r.get("Item ID") or "").strip().lower()
-        if item == needle or item.split("|")[0] == needle:
-            fid = (r.get("Command-Line Friendly ID") or "").strip()
-            if fid:
-                return fid
-            return (r.get("Name") or "").strip() or None
-    return None
-
-
 def current_default_output_name(svv: str | None = None, devices=None, default_index=None) -> str | None:
     for r in svv_render_devices(svv):
         if r.get("Default") == "Render":

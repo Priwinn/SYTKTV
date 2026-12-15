@@ -63,7 +63,6 @@ ENSEMBLE_WEIGHTS = (
 
 _models = {}
 _models_lock = threading.Lock()
-_packed_ensemble = None
 
 # Live/background coordination: the live streaming separator runs on the
 # same GPU at 4 hops/s and has a 250ms/hop real-time deadline. A 20s offline
@@ -179,53 +178,6 @@ def _load_model(name):
             flush=True,
         )
         return _models[name]
-
-
-def get_packed_ensemble():
-    """Return a single torch.nn.Module wrapping all ensemble members:
-    forward(x) takes x [B, 2, T] already on GPU and returns the weighted
-    lead [B, 2, T]. The caller pays the CPU->GPU transfer once per window
-    (instead of once per member) and the weighting happens on the GPU."""
-    global _packed_ensemble
-    if _packed_ensemble is not None:
-        return _packed_ensemble
-    import torch
-    from torch import nn
-
-    members = []
-    for name, w in ENSEMBLE_WEIGHTS:
-        m, device, _chunk = _load_model(name)
-        members.append((m, torch.device(device), float(w)))
-
-    class _PackedEnsemble(nn.Module):
-        def __init__(self, entries):
-            super().__init__()
-            self.models = nn.ModuleList([m for m, _d, _w in entries])
-            self.devices = [d for _m, d, _w in entries]
-            self.weights = [w for _m, _d, w in entries]
-            self.wsum = float(sum(self.weights))
-
-        def forward(self, x):
-            T = x.shape[-1]
-            lead = None
-            for m, d, w in zip(self.models, self.devices, self.weights):
-                if x.device != d:
-                    x = x.to(d)
-                out = m(x)
-                if isinstance(out, (tuple, list)):
-                    out = out[0]
-                stem = out[:, 0]
-                if stem.shape[-1] < T:
-                    stem = torch.nn.functional.pad(stem, (0, T - stem.shape[-1]))
-                elif stem.shape[-1] > T:
-                    stem = stem[..., :T]
-                lead = stem * w if lead is None else lead + stem * w
-            return lead / self.wsum
-
-    with _models_lock:
-        if _packed_ensemble is None:
-            _packed_ensemble = _PackedEnsemble(members).eval()
-        return _packed_ensemble
 
 
 def _lead_for_model(audio, model, device, win, batch_size=1):
