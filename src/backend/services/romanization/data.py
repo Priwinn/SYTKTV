@@ -5,7 +5,11 @@ import os
 import re
 
 _REPO_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    os.path.dirname(
+        os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+    )
 )
 _ROMANIZATION_JS = os.path.join(_REPO_ROOT, "extension", "romanization.js")
 _DATA_JS = os.path.join(_REPO_ROOT, "extension", "romanization_data.js")

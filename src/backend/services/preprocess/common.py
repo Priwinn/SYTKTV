@@ -5,7 +5,9 @@ import sys
 
 _REPO_ROOT = os.path.dirname(
     os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
     )
 )
 os.environ.setdefault("HF_HOME", os.path.join(_REPO_ROOT, "data", "hf_cache"))

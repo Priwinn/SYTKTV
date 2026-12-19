@@ -112,7 +112,7 @@ Set `SYTKTV_AUTO_ROUTE=0` in `.env` to disable automatic routing and route audio
 Run the program in powershell in the root of the program:
 
 ```bash
-python playlist_player.py
+python src/playlist_player.py
 ```
 
 A "Next Up" window opens automatically to show the upcoming queue and controls.

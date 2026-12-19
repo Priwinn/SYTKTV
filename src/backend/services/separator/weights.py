@@ -79,7 +79,11 @@ def _model_dir(name):
     if env:
         return env
     root = os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        os.path.dirname(
+            os.path.dirname(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            )
+        )
     )
     return os.path.join(root, "data", "preprocess_models", dirname)
 
@@ -91,7 +95,11 @@ def _ensure_weights(name, d):
     ):
         return
     root = os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        os.path.dirname(
+            os.path.dirname(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            )
+        )
     )
     os.environ.setdefault("HF_HOME", os.path.join(root, "data", "hf_cache"))
     from huggingface_hub import hf_hub_download

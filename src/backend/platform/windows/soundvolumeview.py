@@ -18,7 +18,11 @@ from backend.audio.devices import _output_devices
 
 
 def project_root() -> str:
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+    return os.path.dirname(
+        os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        )
+    )
 
 
 def find_soundvolumeview() -> str | None:

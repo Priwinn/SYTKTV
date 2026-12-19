@@ -1,23 +1,34 @@
 # SYTKTV Architecture
 
+## Source layout
+
+Application source lives under `src/`:
+
+- `src/models.py`: shared Track model.
+- `src/playlist_player.py`: application entrypoint.
+- `src/backend/`, `src/ui/`, `src/vr/`: application packages.
+
+Repository-level tests, docs, browser extension and developer tooling stay at
+the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
+
 ## Layering
 
-- `backend/domain/`: shared data contracts (Track/WordTimestamp/TranscriptLine).
-- `backend/interfaces/`: Protocol interfaces for player commands/state, ASR,
+- `src/backend/domain/`: shared data contracts (Track/WordTimestamp/TranscriptLine).
+- `src/backend/interfaces/`: Protocol interfaces for player commands/state, ASR,
   playback, lyrics rendering and caches.
-- `backend/platform/`: platform capability protocols and Windows adapters;
+- `src/backend/platform/`: platform capability protocols and Windows adapters;
   future macOS adapters belong here behind the same protocols.
-- `backend/core/`: player orchestration split by responsibility:
+- `src/backend/core/`: player orchestration split by responsibility:
   - `core/player.py`: lifecycle, shutdown, menu/ticker/UI state hooks
   - `core/settings.py`: `.env`/offset persistence and typed setting accessors
   - `core/queue.py`: queue state, play-count tiers, queue-added order, playlists
-- `backend/playback/`: transport, mpv/stem playback, browser automation,
+- `src/backend/playback/`: transport, mpv/stem playback, browser automation,
   autoplay/position sync, capture controls, VR controls and desktop Spotify API.
   - `playback/mpv/`: mpv discovery, stem engine and synced player
-- `backend/lyrics/`: LLM config/quota/Gemini client, metadata parsing, ASR
+- `src/backend/lyrics/`: LLM config/quota/Gemini client, metadata parsing, ASR
   correction and timestamp alignment, plus `lyrics/render/` for lyric
   parsing/ruby/fonts/ASS/subtitle selection.
-- `backend/services/`:
+- `src/backend/services/`:
   - `preprocess/`: cache, worker, download, POT server, stems, ASR providers,
     lyrics pipeline and public `PreprocessManager` facade
   - `spotify/`: capture manager/cache/foreground/background/finalize/session,
@@ -26,9 +37,9 @@
   - `audio/`: system volume and audio-device helpers
   - `romanization/`: language-specific romanizers behind the existing package API
   - `roformer/`: vendored MSST model code (kept untouched; under 1000-line hard cap)
-- `ui/qt/`: PySide6 UI split into theme, reusable widgets, panel builders,
+- `src/ui/qt/`: PySide6 UI split into theme, reusable widgets, panel builders,
   snapshot formatting, controller helpers and `Menu`.
-- `vr/live/`: live VR separator, mix controller, loopback harness and device CLI.
+- `src/vr/live/`: live VR separator, mix controller, loopback harness and device CLI.
 - `extension/`: Chrome/Chromium content scripts split into `lyrics_parse.js`,
   `lyrics_lrclib.js`, `lyrics_cc.js`, `lyrics_llm.js`, `lyrics.js`,
   `content_state.js`, `content_controls.js`, `content_render.js`,
@@ -54,13 +65,14 @@ Historical import paths remain stable while callers migrate:
 - `vr.rt_audio_harness_demucs` facade/CLI
 
 New code should import from the specific implementation module; facades are
-for backwards compatibility and tests.
+for backwards compatibility and tests. Imports use package names rooted at
+`src/` (e.g. `from backend.core.queue import ...`).
 
 ## File-size policy
 
 - **Hard cap: 1,000 physical lines per source file.**
 - **Preferred target: under 500 lines** for first-party Python modules.
-- Vendored `backend/services/roformer/` files are exempt from the preferred
+- Vendored `src/backend/services/roformer/` files are exempt from the preferred
   500-line advisory but still obey the 1,000-line hard cap.
 
 Enforce locally with:
@@ -87,8 +99,8 @@ preferred limits, plus layer boundaries.
   compatibility fallback for older test doubles.
 - Public facades preserve the existing thread-safety and monkeypatch points
   used by background workers and tests. Facade lookup helpers in
-  `backend/services/preprocess/common.py`, `backend/services/spotify/compat.py`,
-  and `backend/services/separator/_compat.py` preserve historical monkeypatch
+  `src/backend/services/preprocess/common.py`, `src/backend/services/spotify/compat.py`,
+  and `src/backend/services/separator/_compat.py` preserve historical monkeypatch
   behavior without coupling implementation modules back to the facades.
 
 ## Test entrypoints

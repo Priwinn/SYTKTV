@@ -26,7 +26,7 @@ EXCLUDE_DIRS = {
 SOURCE_SUFFIXES = {".py", ".js"}
 # Vendored model code is kept intact; it already satisfies the 1,000-line hard
 # cap and is exempt from the preferred <500 advisory.
-VENDORED_PREFIXES = ("backend/services/roformer/",)
+VENDORED_PREFIXES = ("src/backend/services/roformer/",)
 # Generated data tables are one long line and are not hand-maintained logic.
 GENERATED_FILES = {"extension/romanization_data.js"}
 
@@ -91,8 +91,9 @@ def check_layer_boundaries() -> list[str]:
         if path.suffix != ".py":
             continue
         rel = path.relative_to(ROOT).as_posix()
+        pkg_rel = rel[4:] if rel.startswith("src/") else rel
         imports = _imports_in_python(path)
-        if rel.startswith("backend/domain/") or rel.startswith("backend/interfaces/"):
+        if pkg_rel.startswith("backend/domain/") or pkg_rel.startswith("backend/interfaces/"):
             forbidden = {
                 m for m in imports
                 if m.startswith("backend.services")
@@ -105,7 +106,7 @@ def check_layer_boundaries() -> list[str]:
                 failures.append(
                     f"{rel}: layer must not import {sorted(forbidden)}"
                 )
-        if rel.startswith("ui/"):
+        if pkg_rel.startswith("ui/"):
             forbidden = {
                 m for m in imports
                 if m.startswith("backend.core")

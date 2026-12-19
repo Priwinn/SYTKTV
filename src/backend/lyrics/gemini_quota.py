@@ -19,7 +19,9 @@ except Exception:  # pragma: no cover
 
 
 _REPO_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
 )
 _QUOTA_STATE_PATH = os.path.join(_REPO_ROOT, "data", "llm_quota_state.json")
 

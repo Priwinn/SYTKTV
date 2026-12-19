@@ -196,8 +196,12 @@ class PlayerCoreMixin:
 		_atexit.register(self.shutdown)
 
 	def _project_root(self) -> str:
-		# backend/core/player.py -> repository root
-		return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+		# src/backend/core/player.py -> repository root
+		return os.path.dirname(
+			os.path.dirname(
+				os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+			)
+		)
 
 	def shutdown(self):
 		"""Stop mpv playback and the preprocess worker/POT server (app exit)."""
