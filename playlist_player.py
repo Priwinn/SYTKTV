@@ -44,6 +44,45 @@ def print_qr_codes(spotify_lines: list[str], youtube_lines: list[str]) -> None:
             print(line)
 
 
+def prepare_spotify_desktop(spotify_url: str) -> bool:
+    """Check Spotify on startup and prompt to launch it if it is not running.
+
+    Returns True when desktop Spotify can be used for unprocessed tracks.
+    """
+    if not spotify_url:
+        return True
+    try:
+        from backend.services.spotify.launcher import (
+            ensure_spotify_running,
+            is_spotify_running,
+        )
+
+        if is_spotify_running():
+            return True
+        from ui.qt.spotify_prompt import ask_launch_spotify
+
+        if not ask_launch_spotify():
+            print(
+                "Spotify was not launched; unprocessed Spotify tracks will be "
+                "filtered out of the queue."
+            )
+            return False
+        if ensure_spotify_running():
+            print("Spotify launched.")
+            return True
+        print(
+            "Spotify did not start; unprocessed Spotify tracks will be "
+            "filtered out of the queue."
+        )
+        return False
+    except Exception as e:
+        print(f"Spotify startup check failed: {e}")
+        try:
+            return bool(is_spotify_running())
+        except Exception:
+            return False
+
+
 def main():
     """Main entry point."""
     print("=" * 50)
@@ -68,8 +107,16 @@ def main():
         print("\n❌ No playlist URLs configured. Set YOUTUBE_PLAYLIST_URL / SPOTIFY_PLAYLIST_URL in .env. Exiting.")
         return
 
+    # Check desktop Spotify before loading playlists so unprocessed Spotify
+    # tracks can be filtered from the queue when it is not available.
+    spotify_available = prepare_spotify_desktop(spotify_url)
+
     # Initialize player through backend module boundary
     player = PlayerCore()
+    try:
+        player.set_spotify_available(spotify_available)
+    except Exception:
+        pass
     # Preload the Demucs separator in the background (VR buttons activate instantly)
     try:
         player.prewarm_demucs_model()
