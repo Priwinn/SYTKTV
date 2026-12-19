@@ -461,9 +461,11 @@ class SpotifyCaptureManager:
         return ready
 
     def render_play_subs(self, track_id: str, source="auto", display_lines=1,
-                         romanize="off", scale=1.0):
+                         romanize="off", scale=1.0,
+                         banner_playing=None, banner_next=None, duration=None):
         """Render subs_play.ass for a cached Spotify entry using the same
-        structured-line/ASS renderer as preprocessed YouTube playback."""
+        structured-line/ASS renderer as preprocessed YouTube playback.
+        Optional banner_playing/banner_next render the top info line."""
         if not track_id:
             return None
         entry = self.cache_dir(track_id)
@@ -488,6 +490,9 @@ class SpotifyCaptureManager:
             scale=scale,
             play_w=1280,
             script_family=script_family,
+            banner_playing=banner_playing,
+            banner_next=banner_next,
+            duration=duration,
         )
 
     def _make_black_video(self, path: str, duration_sec: float) -> bool:
@@ -1375,8 +1380,8 @@ class SpotifyCaptureManager:
                     uri=job.get("uri", "") or "",
                     duration=_dur or float(seconds44),
                 )
-                self.log(f"[spotify-capture] lyrics: LRC + Cohere ASR for '{title}'")
-                self._set_progress(job["track_id"], "Cohere ASR", None)
+                self.log(f"[spotify-capture] lyrics: LRC + ASR for '{title}'")
+                self._set_progress(job["track_id"], "ASR", None)
                 lyrics_state = self._lyrics_manager.prepare_audio_lyrics(
                     lyr_track, tmpdir, raw_path, duration_hint=seconds44
                 )

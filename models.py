@@ -18,3 +18,5 @@ class Track:
     added_by_id: Optional[str] = None
     added_by_name: Optional[str] = None
     added_at: Optional[str] = None
+    # Monotonic order in which the track was added to the Next Up queue.
+    queue_added_seq: Optional[int] = None

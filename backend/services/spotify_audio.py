@@ -69,14 +69,64 @@ def _foreground_window():
         return None
 
 
+def _is_spotify_window(hwnd) -> bool:
+    """True when hwnd belongs to Spotify.exe (Windows)."""
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import win32process
+
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if not pid:
+            return False
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            if not k32.QueryFullProcessImageNameW(
+                handle, 0, buf, ctypes.byref(size)
+            ):
+                return False
+            return os.path.basename(buf.value).lower() == "spotify.exe"
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
 def _restore_foreground(hwnd) -> None:
+    """Return focus to hwnd only if Spotify itself grabbed the foreground.
+    Never steal focus from a window the user switched to (e.g. while typing
+    in the Next Up Advanced fields during background capture)."""
     if not hwnd:
         return
     try:
         import win32gui
 
-        if win32gui.IsWindow(hwnd) and win32gui.GetForegroundWindow() != hwnd:
-            win32gui.SetForegroundWindow(hwnd)
+        if not win32gui.IsWindow(hwnd):
+            return
+        current = win32gui.GetForegroundWindow()
+        if current == hwnd:
+            return
+        if current and not _is_spotify_window(current):
+            return
+        win32gui.SetForegroundWindow(hwnd)
     except Exception:
         pass
 

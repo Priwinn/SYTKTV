@@ -3,23 +3,33 @@
 Outputs a lead-vocal stem and an instrumental stem that keeps backing
 vocals — the pairing our two-bus voice-mix playback expects.
 
-Default is a weighted ensemble of three karaoke models (all MSST
-RoFormer implementations, vendored in backend/services/roformer/,
-MIT), weights tuned against MVSEP mt8 references on five tracks:
-- anvuew BS-RoFormer karaoke      0.625  (~200MB)
-- mel-band becruily karaoke       0.250  (~1.7GB)
-- frazer+becruily BS-RoFormer     0.125  (~200MB)
+Models are MSST RoFormer implementations vendored in
+backend/services/roformer/ (MIT). Presets are selected with
+SYTKTV_SEP_PRESET (or Next Up > Advanced > Separator Model); weights
+were tuned against MVSEP mt8 references on five tracks:
+- best3 (default): 3-model weighted ensemble, sum SDR 36.44
+    anvuew BS-RoFormer karaoke      0.625  (~200MB)
+    mel-band becruily karaoke       0.250  (~1.7GB)
+    frazer+becruily BS-RoFormer     0.125  (~200MB)
+- best2: best 2-model ensemble by combined SDR, sum SDR 36.20
+    anvuew BS-RoFormer karaoke      0.625
+    mel-band becruily karaoke       0.375
+- best2_second: second-best 2-model ensemble, sum SDR 35.44
+    anvuew BS-RoFormer karaoke      0.625
+    gabox BS-RoFormer karaoke       0.375  (~200MB)
+- single: best single model, sum SDR 34.57
+    anvuew BS-RoFormer karaoke      1.000
 
 Each model's Vocals (lead) stem is computed and the lead is the
 weighted average; the instrumental is the residual (mix - lead), so
 the two stems reconstruct the mix exactly at unity. By default the
-three models run concurrently in GPU threads (~32s vs ~37s sequential
-for a 3.5-minute track); pass parallel=False for sequential member
-execution and batch_size > 1 to group windows per model forward pass.
-Background separation yields while the live VR streaming separator is
-active so live audio keeps its 250ms/hop deadline. Weights download
-into data/preprocess_models/ on first use. Demucs remains the fallback
-in preprocess when separation itself fails.
+selected models run concurrently in GPU threads (~32s vs ~37s sequential
+for the 3-model ensemble on a 3.5-minute track); pass parallel=False for
+sequential member execution and batch_size > 1 to group windows per
+model forward pass. Background separation yields while the live VR
+streaming separator is active so live audio keeps its 250ms/hop deadline.
+Weights download into data/preprocess_models/ on first use. Demucs remains
+the fallback in preprocess when separation itself fails.
 """
 
 import os
@@ -54,12 +64,42 @@ _USABLE = {
         "mel_band_roformer_karaoke_becruily.ckpt",
         "SYTKTV_KARAOKE_MEL_DIR",
     ),
+    "gabox": (
+        "BSRoformer",
+        "GaboxR67/MelBandRoformers",
+        "ab_gabox/bsroformers",
+        "karaoke_bs_roformer.yaml",
+        "bs_karaoke_gabox_IS.ckpt",
+        "SYTKTV_KARAOKE_GABOX_DIR",
+    ),
+}
+# Some Hugging Face repos keep the files in a subdirectory (used when
+# downloading weights on first use; the model dir already points there).
+_REPO_SUBDIRS = {
+    "gabox": "bsroformers",
 }
 ENSEMBLE_WEIGHTS = (
     ("anvuew", 0.625),
     ("mel", 0.25),
     ("bs", 0.125),
 )
+
+
+def _active_ensemble_weights():
+    """Weights for the separator preset selected in Advanced (or env)."""
+    try:
+        from backend.services.separator_config import (
+            normalize_separator_preset,
+            separator_preset_weights,
+        )
+
+        preset = normalize_separator_preset(os.getenv("SYTKTV_SEP_PRESET", ""))
+        weights = separator_preset_weights(preset)
+        if weights:
+            return weights
+    except Exception:
+        pass
+    return ENSEMBLE_WEIGHTS
 
 _models = {}
 _models_lock = threading.Lock()
@@ -128,11 +168,39 @@ def _ensure_weights(name, d):
         os.path.join(d, ckpt)
     ):
         return
+    root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
+    os.environ.setdefault("HF_HOME", os.path.join(root, "data", "hf_cache"))
     from huggingface_hub import hf_hub_download
 
     os.makedirs(d, exist_ok=True)
-    for fn in (conf, ckpt):
-        hf_hub_download(repo, fn, local_dir=d)
+    sub = _REPO_SUBDIRS.get(name, "").strip("/")
+    if sub:
+        # For repos that keep weights in a subdirectory, download into the
+        # parent when our default dir is already named after that subdir so
+        # the files land directly in `d` (custom env dirs get files copied
+        # into `d` too).
+        norm_d = os.path.normpath(d)
+        base = (
+            os.path.dirname(norm_d)
+            if os.path.basename(norm_d).lower() == sub.lower()
+            else norm_d
+        )
+        for fn in (conf, ckpt):
+            got = hf_hub_download(repo, f"{sub}/{fn}", local_dir=base)
+            dst = os.path.join(d, fn)
+            if os.path.exists(dst):
+                continue
+            try:
+                os.replace(got, dst)
+            except OSError:
+                import shutil
+
+                shutil.copy2(got, dst)
+    else:
+        for fn in (conf, ckpt):
+            hf_hub_download(repo, fn, local_dir=d)
 
 
 def _load_model(name):
@@ -260,9 +328,9 @@ def _lead_for_model(audio, model, device, win, batch_size=1):
 
 def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1):
     """Separate a 44.1kHz stereo wav into lead vocals + instrumental
-    (backing vocals kept in the instrumental) using the weighted
-    ensemble of anvuew/mel/bs karaoke models. Serialized through the
-    process-wide single GPU queue so Spotify/YouTube workers never run
+    (backing vocals kept in the instrumental) using the selected separator
+    preset (default: weighted anvuew/mel/bs ensemble). Serialized through
+    the process-wide single GPU queue so Spotify/YouTube workers never run
     model inference concurrently."""
     from backend.services.gpu_queue import gpu_slot
 
@@ -291,7 +359,7 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
     _wait_for_live_idle()
     members = []
     errors = []
-    for name, weight in ENSEMBLE_WEIGHTS:
+    for name, weight in _active_ensemble_weights():
         try:
             model, device, win = _load_model(name)
             members.append((name, weight, model, device, win))
