@@ -39,6 +39,7 @@ from backend.services.lyrics_metadata import (
     _lang_mismatch,
     _lrclib_pairs,
     _pick_caption_track,
+    _reconcile_lrc_song_prefs,
     _title_match_score,
     _titles_mismatch,
     _track_base,
@@ -54,11 +55,18 @@ from backend.services.lyrics_render import (
     _words_to_lines,
     _write_ass,
 )
+from backend.services.cohere_config import (
+    COHERE_MODEL_2,
+    GEMINI_TRANSCRIBE_MODEL,
+    normalize_cohere_model,
+)
 from backend.services.media_ids import youtube_video_id
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("HF_HOME", os.path.join(_REPO_ROOT, "data", "hf_cache"))
 FAILED_RETRY_SEC = 300.0
 POT_PORT = 4416
+_COHERE_CHUNK_PAUSE_SEC = 0.25
 
 def _peak_of_mix(vocals_path, inst_path):
     """Peak amplitude of the full mix (vocals + instrumental at unity)."""
@@ -187,6 +195,7 @@ class PreprocessManager:
         self._demucs_model = None
         self._cohere_model = None
         self._cohere_processor = None
+        self._cohere_model_id = None
         self._asr_lock = threading.Lock()
         self._llm_cache = {}
         self._llm_meta_cache = {}
@@ -412,10 +421,12 @@ class PreprocessManager:
         except Exception:
             return None
 
-    def render_play_subs(self, vid, source="auto", display_lines=1, romanize="off", scale=1.0):
+    def render_play_subs(self, vid, source="auto", display_lines=1, romanize="off", scale=1.0,
+                         banner_playing=None, banner_next=None, duration=None):
         """Generate subs_play.ass for the requested source + display-lines
         mode from stored structured lines; falls back to static subtitle
-        files (pick_subs) for entries without structured data."""
+        files (pick_subs) for entries without structured data. Optional
+        banner_playing/banner_next render the top info line."""
         if not vid:
             return None
         return _render_entry_play_subs(
@@ -427,6 +438,9 @@ class PreprocessManager:
             scale=scale,
             play_w=self._play_width(vid),
             script_family=self._script_family(vid),
+            banner_playing=banner_playing,
+            banner_next=banner_next,
+            duration=duration,
         )
 
     def pick_subs(self, vid, source="auto"):
@@ -856,24 +870,34 @@ class PreprocessManager:
                     f"{getattr(track, 'title', '') or ''} {getattr(track, 'artist', '') or ''}"
                 )
             song_base = _track_base(song_prefs[0]) if song_prefs else ""
-            # ASR first, then start optional LLM correction in background so
-            # its API call overlaps LRCLIB + separation.
-            self._set_progress(vid, "Cohere ASR", 0.42)
-            raw_asr_words, asr_job = self._begin_asr(
-                track, tmp, llm=llm, duration_hint=getattr(track, "duration", None),
-            )
-            self._set_progress(vid, "Cohere ASR", 0.46)
-            self._set_progress(vid, "Lyrics", 0.48)
+            self._set_progress(vid, "Lyrics", 0.42)
             lrc_result = self._make_lrc_subs(track, tmp, llm, song_base)
+            song_prefs, lrc_usable = self._reconcile_language_with_lrc(
+                lrc_result, tmp, song_prefs, llm
+            )
+            song_base = _track_base(song_prefs[0]) if song_prefs else ""
+            has_cc, has_asrcc = self._make_cc_subs(track, tmp, song_prefs)
+            # Run ASR on mixed audio, then start optional LLM correction in
+            # background (with LRC/manual-CC reference and auto audio) so it
+            # overlaps separation.
+            self._set_progress(vid, "ASR", 0.44)
+            raw_asr_words, asr_job = self._begin_asr(
+                track,
+                tmp,
+                llm=llm,
+                duration_hint=getattr(track, "duration", None),
+                song_prefs=song_prefs,
+                lrc_result=(lrc_result if lrc_usable else None),
+                has_cc=has_cc,
+            )
+            self._set_progress(vid, "ASR", 0.48)
             self._set_progress(vid, "Separator", 0.50)
             self._make_stems(tmp)
             self._set_progress(vid, "Separator", 0.85)
-            self._set_progress(vid, "Lyrics", 0.88)
+            self._set_progress(vid, "Lyrics", 0.90)
             has_asr, _asr_words = self._finish_asr_subs(
                 track, tmp, raw_asr_words, asr_job
             )
-            self._set_progress(vid, "Lyrics", 0.92)
-            has_cc, has_asrcc = self._make_cc_subs(track, tmp, song_prefs)
             self._set_progress(vid, "Lyrics", 0.98)
             if (
                 lrc_result
@@ -1309,27 +1333,146 @@ class PreprocessManager:
             print(f"[preprocess] CC subs unavailable for {track.title}: {e}", flush=True)
         return has_manual, has_auto
 
-    def _start_asr_correction(self, track, raw_words, llm=None, duration_hint=None):
+    @staticmethod
+    def _lrc_reference_text(lrc_result, tmp):
+        """Extract clean newline-joined plain lyrics from an accepted LRCLIB result."""
+        if not lrc_result or lrc_result.get("low"):
+            return None
+        try:
+            lrc_path = os.path.join(tmp, "lines_lrc.json")
+            if os.path.exists(lrc_path):
+                with open(lrc_path, "r", encoding="utf-8") as f:
+                    items = json.load(f)
+                lines = [
+                    str(it.get("text") or "").strip()
+                    for it in (items or [])
+                    if isinstance(it, dict) and str(it.get("text") or "").strip()
+                ]
+                if lines:
+                    return "\n".join(lines)
+        except Exception:
+            pass
+        raw_txt = str(lrc_result.get("text") or "")
+        if not raw_txt.strip():
+            return None
+        cleaned = []
+        for raw in raw_txt.splitlines():
+            s = re.sub(r"\[\d+:\d+(?:\.\d+)?\]", "", raw)
+            s = re.sub(r"<\d+:\d+(?:\.\d+)?>", "", s).strip()
+            if s:
+                cleaned.append(s)
+        return "\n".join(cleaned) if cleaned else None
+
+    @staticmethod
+    def _cc_reference_text(tmp):
+        """Extract plain lyric lines from language-matched manual YouTube CC
+        (never auto-generated captions)."""
+        if not tmp:
+            return None
+        try:
+            cc_path = os.path.join(tmp, "lines_cc.json")
+            if not os.path.exists(cc_path):
+                return None
+            with open(cc_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            manual = data.get("manual") if isinstance(data, dict) else None
+            lines = [
+                str(it.get("text") or "").strip()
+                for it in (manual or [])
+                if isinstance(it, dict) and str(it.get("text") or "").strip()
+            ]
+            return "\n".join(lines) if lines else None
+        except Exception:
+            return None
+
+    def _reconcile_language_with_lrc(self, lrc_result, tmp_dir, song_prefs, llm):
+        """Use accepted LRC text to refine/detect song_prefs with safeguards."""
+        if not lrc_result or lrc_result.get("low"):
+            return list(song_prefs or []), False
+        lrc_text = self._lrc_reference_text(lrc_result, tmp_dir) if tmp_dir else None
+        if not lrc_text:
+            return list(song_prefs or []), False
+        llm_lang = (llm or {}).get("language") if isinstance(llm, dict) else None
+        new_prefs, usable = _reconcile_lrc_song_prefs(
+            lrc_text, song_prefs, llm_lang=llm_lang
+        )
+        if not usable:
+            try:
+                lrc_result["low"] = True
+            except Exception:
+                pass
+        return new_prefs, usable
+
+    def _start_asr_correction(
+        self,
+        track,
+        raw_words,
+        llm=None,
+        duration_hint=None,
+        lrc_result=None,
+        has_cc=False,
+        audio_path=None,
+        tmp_dir=None,
+        song_prefs=None,
+    ):
         if not raw_words or not bool(getattr(self, "llm_asr_correct", True)):
             return None
         if not _gemini_api_key():
             return None
+        lrc_text = self._lrc_reference_text(lrc_result, tmp_dir) if tmp_dir else None
+        cc_text = (
+            self._cc_reference_text(tmp_dir)
+            if (has_cc and not lrc_text and tmp_dir)
+            else None
+        )
+        lang_override = (
+            _track_base(song_prefs[0]) if song_prefs else None
+        )
         return _AsrCorrectionJob(
-            track, raw_words, llm=llm, duration=duration_hint
+            track,
+            raw_words,
+            llm=llm,
+            duration=duration_hint,
+            lrc_text=lrc_text,
+            cc_text=cc_text,
+            audio_path=audio_path,
+            tmp_dir=tmp_dir,
+            language_override=lang_override,
         ).start()
 
-    def _begin_asr(self, track, tmp, audio_path=None, llm=None, duration_hint=None):
-        """Run Cohere ASR (before separation) and start optional LLM
+    def _begin_asr(
+        self,
+        track,
+        tmp,
+        audio_path=None,
+        llm=None,
+        duration_hint=None,
+        song_prefs=None,
+        lrc_result=None,
+        has_cc=False,
+    ):
+        """Run selected ASR (before separation) and start optional LLM
         correction on a background thread. Returns (raw_words, job)."""
         try:
-            words = self._transcribe_words(track, tmp, audio_path=audio_path)
+            words = self._transcribe_words(
+                track, tmp, audio_path=audio_path, song_prefs=song_prefs
+            )
         except Exception as e:
             print(f"[preprocess] ASR subs unavailable for {track.title}: {e}", flush=True)
             return [], None
         if not words:
             return [], None
+        src_audio = audio_path or os.path.join(tmp, "video.mp4")
         return words, self._start_asr_correction(
-            track, words, llm=llm, duration_hint=duration_hint
+            track,
+            words,
+            llm=llm,
+            duration_hint=duration_hint,
+            lrc_result=lrc_result,
+            has_cc=has_cc,
+            audio_path=src_audio,
+            tmp_dir=tmp,
+            song_prefs=song_prefs,
         )
 
     def _finish_asr_subs(self, track, tmp, raw_words, corr_job=None):
@@ -1338,6 +1481,7 @@ class PreprocessManager:
             if not raw_words:
                 return False, []
             words = raw_words
+            lines = None
             if corr_job is not None:
                 corrected = corr_job.wait()
                 if corrected:
@@ -1347,9 +1491,11 @@ class PreprocessManager:
                     except Exception:
                         pass
                     words = corrected
+                    lines = getattr(corr_job, "lines_result", None) or None
             with open(os.path.join(tmp, "transcript.json"), "w", encoding="utf-8") as f:
                 json.dump({"words": words}, f, ensure_ascii=False)
-            lines = _words_to_lines(words)
+            if not lines:
+                lines = _words_to_lines(words)
             if not lines:
                 return False, words
             with open(os.path.join(tmp, "lines_asr.json"), "w", encoding="utf-8") as f:
@@ -1361,34 +1507,160 @@ class PreprocessManager:
             return False, []
 
     def _make_asr_subs(self, track, tmp, audio_path=None, llm=None, duration_hint=None):
-        """Synchronous ASR helper kept for callers/tests: Cohere ASR +
+        """Synchronous ASR helper kept for callers/tests: selected ASR +
         optional LLM correction -> transcript/lines/ASS."""
         raw_words, job = self._begin_asr(
             track, tmp, audio_path=audio_path, llm=llm, duration_hint=duration_hint
         )
         return self._finish_asr_subs(track, tmp, raw_words, job)
 
-    def _transcribe_words(self, track, tmp, audio_path=None):
-        """Whole-file Cohere Transcribe 2 with word timestamps (mixed audio).
+    def _cohere_transcribe_rows(self, model, proc, raw_inputs, device, dtype, pause_sec=None):
+        """Run Cohere generate one audio chunk at a time, with a short pause
+        between chunks. Processing all chunks as one big GPU batch can briefly
+        starve mpv/audio rendering and stutter processed-video playback."""
+        import torch
+
+        def _to_device(value):
+            if torch.is_tensor(value):
+                if value.is_floating_point():
+                    return value.to(device=device, dtype=dtype)
+                return value.to(device=device)
+            return value
+
+        chunk_index = list(raw_inputs.get("audio_chunk_index") or [(0, None)])
+        num_rows = len(chunk_index)
+        try:
+            hop = (
+                float(proc.feature_extractor.hop_length)
+                / float(proc.feature_extractor.sampling_rate)
+            )
+            durations = (
+                raw_inputs["attention_mask"].detach().cpu().double().sum(-1) * hop
+            ).tolist()
+        except Exception:
+            durations = []
+        if pause_sec is None:
+            pause_sec = _COHERE_CHUNK_PAUSE_SEC
+        words = []
+        offset = 0.0
+        for row in range(num_rows):
+            markers = [chunk_index[row]]
+            row_inputs = {}
+            for key, value in raw_inputs.items():
+                if key == "audio_chunk_index":
+                    continue
+                if torch.is_tensor(value) and value.ndim > 0 and int(value.shape[0]) == num_rows:
+                    row_inputs[key] = _to_device(value[row:row + 1])
+                else:
+                    row_inputs[key] = _to_device(value)
+            try:
+                from backend.services.karaoke_sep import _wait_for_live_idle
+
+                _wait_for_live_idle()
+            except Exception:
+                pass
+            with torch.inference_mode():
+                out = model.generate(**row_inputs, return_alignment_logits=True)
+            seqs = out.sequences if hasattr(out, "sequences") else out
+            texts = proc.decode(
+                seqs, skip_special_tokens=True, audio_chunk_index=markers,
+            )
+            aligned = proc.align_word_timestamps(
+                texts, out.alignment_logits, row_inputs["attention_mask"],
+                language=None, audio_chunk_index=markers,
+            )
+            item = aligned[0] if isinstance(aligned, list) else aligned
+            for chunk in item.get("chunks", []):
+                if chunk.get("text", "").strip():
+                    words.append({
+                        "text": chunk["text"],
+                        "start": round(offset + float(chunk["timestamp"][0]), 3),
+                        "end": round(offset + float(chunk["timestamp"][1]), 3),
+                    })
+            if row < len(durations):
+                offset += float(durations[row])
+            del out, seqs, aligned, item, row_inputs
+            if row + 1 < num_rows:
+                try:
+                    if str(device).startswith("cuda") and torch.cuda.is_available():
+                        torch.cuda.synchronize()
+                except Exception:
+                    pass
+                if pause_sec > 0:
+                    time.sleep(float(pause_sec))
+        return words
+
+    def _transcribe_words(self, track, tmp, audio_path=None, song_prefs=None):
+        """Whole-file ASR with word timestamps (mixed audio).
+
+        Uses the ASR model selected in Advanced / SYTKTV_COHERE_MODEL:
+        Cohere 2, Cohere 2 Nano, or Gemini Transcribe 1. Gemini Transcribe 1
+        falls back to Cohere 2 if the API call fails or returns no words.
         Uses video.mp4 by default or audio_path for audio-only entries
         (Spotify cable captures). Serialized by _asr_lock so YouTube and
-        Spotify workers don't run the shared model concurrently."""
+        Spotify workers don't run ASR concurrently.
+        """
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         wav = os.path.join(tmp, "asr.wav")
         audio_src = audio_path or os.path.join(tmp, "video.mp4")
+        ffmpeg_kwargs = {}
+        if os.name == "nt":
+            # Extract audio without competing with video/UI playback.
+            ffmpeg_kwargs["creationflags"] = getattr(
+                subprocess, "IDLE_PRIORITY_CLASS", 0x00000040
+            )
         subprocess.run(
             [ffmpeg, "-y", "-v", "error", "-i", audio_src,
              "-vn", "-ar", "44100", "-ac", "2", wav],
-            check=True,
+            check=True, **ffmpeg_kwargs,
         )
         try:
-            import torch
-            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+            mid = normalize_cohere_model(os.getenv("SYTKTV_COHERE_MODEL", ""))
+            if mid == GEMINI_TRANSCRIBE_MODEL:
+                try:
+                    from backend.services.gemini_transcribe import (
+                        transcribe_words as gemini_transcribe_words,
+                    )
 
-            os.environ.setdefault(
+                    try:
+                        from backend.services.karaoke_sep import _wait_for_live_idle
+
+                        _wait_for_live_idle()
+                    except Exception:
+                        pass
+                    lang_hints = None
+                    if song_prefs:
+                        _bases = []
+                        for _p in song_prefs:
+                            _b = _track_base(_p)
+                            if _b and _b not in _bases:
+                                _bases.append(_b)
+                        if _bases and not (_bases == ["en"]):
+                            if "en" not in _bases:
+                                _bases.append("en")
+                            lang_hints = _bases
+                    with self._asr_lock:
+                        words = gemini_transcribe_words(
+                            wav, language_codes=lang_hints
+                        )
+                    if not words:
+                        raise RuntimeError("Gemini Transcribe 1 returned no words")
+                    return words
+                except Exception as e:
+                    print(
+                        f"[preprocess] Gemini Transcribe 1 unavailable ({e}); "
+                        "falling back to Cohere 2",
+                        flush=True,
+                    )
+                    mid = COHERE_MODEL_2
+
+            hf_home = os.environ.setdefault(
                 "HF_HOME", os.path.join(_REPO_ROOT, "data", "hf_cache")
             )
-            mid = os.getenv("SYTKTV_COHERE_MODEL", "CohereLabs/cohere-transcribe-2.0")
+            hf_hub = os.path.join(hf_home, "hub")
+
+            import torch
+            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
             from backend.services.gpu_queue import gpu_slot
 
             try:
@@ -1399,41 +1671,33 @@ class PreprocessManager:
                 pass
             with self._asr_lock:
                 with gpu_slot("cohere-asr"):
-                    if self._cohere_model is None:
+                    if self._cohere_model is None or getattr(self, "_cohere_model_id", None) != mid:
+                        if self._cohere_model is not None:
+                            # Release the previous Cohere variant before loading
+                            # the newly selected one (Advanced > ASR Model).
+                            self._cohere_model = None
+                            self._cohere_processor = None
+                            self._cohere_model_id = None
+                            try:
+                                torch.cuda.empty_cache()
+                            except Exception:
+                                pass
                         print(f"[preprocess] loading Cohere model {mid} (first run downloads weights)", flush=True)
-                        self._cohere_processor = AutoProcessor.from_pretrained(mid)
+                        self._cohere_processor = AutoProcessor.from_pretrained(
+                            mid, cache_dir=hf_hub
+                        )
                         self._cohere_model = AutoModelForSpeechSeq2Seq.from_pretrained(
-                            mid, torch_dtype=torch.bfloat16
+                            mid, torch_dtype=torch.bfloat16, cache_dir=hf_hub
                         ).eval()
+                        self._cohere_model_id = mid
                     model = self._cohere_model
                     proc = self._cohere_processor
                     device = "cuda" if torch.cuda.is_available() else "cpu"
                     model = model.to(device)
-                    inputs = proc.apply_transcription_request(wav, language=None).to(
-                        model.device, dtype=model.dtype
+                    raw_inputs = proc.apply_transcription_request(wav, language=None)
+                    return self._cohere_transcribe_rows(
+                        model, proc, raw_inputs, device, model.dtype
                     )
-                    with torch.inference_mode():
-                        out = model.generate(**inputs, return_alignment_logits=True)
-                    seqs = out.sequences if hasattr(out, "sequences") else out
-                    texts = proc.decode(
-                        seqs, skip_special_tokens=True,
-                        audio_chunk_index=inputs["audio_chunk_index"],
-                    )
-                    aligned = proc.align_word_timestamps(
-                        texts, out.alignment_logits, inputs["attention_mask"],
-                        language=None, audio_chunk_index=inputs["audio_chunk_index"],
-                    )
-            item = aligned[0] if isinstance(aligned, list) else aligned
-            words = [
-                {
-                    "text": c["text"],
-                    "start": round(float(c["timestamp"][0]), 3),
-                    "end": round(float(c["timestamp"][1]), 3),
-                }
-                for c in item.get("chunks", [])
-                if c.get("text", "").strip()
-            ]
-            return words
         finally:
             try:
                 os.remove(wav)
@@ -1462,8 +1726,21 @@ class PreprocessManager:
                     f"{getattr(track, 'title', '') or ''} {getattr(track, 'artist', '') or ''}"
                 )
             song_base = _track_base(song_prefs[0]) if song_prefs else ""
+            lrc_result = self._make_lrc_subs(
+                track, tmp, llm, song_base, duration_override=duration
+            )
+            song_prefs, lrc_usable = self._reconcile_language_with_lrc(
+                lrc_result, tmp, song_prefs, llm
+            )
+            song_base = _track_base(song_prefs[0]) if song_prefs else ""
             raw_words, corr_job = self._begin_asr(
-                track, tmp, audio_path=audio_path, llm=llm, duration_hint=duration,
+                track,
+                tmp,
+                audio_path=audio_path,
+                llm=llm,
+                duration_hint=duration,
+                song_prefs=song_prefs,
+                lrc_result=(lrc_result if lrc_usable else None),
             )
             return {
                 "track": track,
@@ -1472,6 +1749,7 @@ class PreprocessManager:
                 "llm": llm,
                 "song_prefs": song_prefs,
                 "song_base": song_base,
+                "lrc_result": lrc_result,
                 "raw_words": raw_words,
                 "correction_job": corr_job,
             }
@@ -1481,7 +1759,7 @@ class PreprocessManager:
 
     def finish_audio_lyrics(self, state):
         """Phase 2 of audio-only lyrics: after separation, wait for optional
-        LLM correction, fetch LRCLIB, select source and write lyrics assets."""
+        LLM correction, select source and write lyrics assets."""
         try:
             if not state or state.get("error"):
                 return {}
@@ -1491,9 +1769,12 @@ class PreprocessManager:
             llm = state.get("llm")
             song_prefs = state.get("song_prefs") or []
             song_base = state.get("song_base") or ""
-            lrc_result = self._make_lrc_subs(
-                track, tmp, llm, song_base, duration_override=duration
-            )
+            if "lrc_result" in state:
+                lrc_result = state["lrc_result"]
+            else:
+                lrc_result = self._make_lrc_subs(
+                    track, tmp, llm, song_base, duration_override=duration
+                )
             has_asr, asr_words = self._finish_asr_subs(
                 track, tmp, state.get("raw_words") or [], state.get("correction_job")
             )

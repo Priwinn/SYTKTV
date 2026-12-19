@@ -1067,6 +1067,83 @@ def _vtt_to_events(text):
     return events
 
 
+def _banner_events(playing, next_text, duration, play_w=1280, scale=1.0):
+    """ASS events for a single top-edge \"Playing ... Next ...\" line.
+
+    The combined line stays centered when it fits the video width and
+    scrolls horizontally across the top (with repeating copies) for the
+    full duration when it is wider than the frame."""
+    if playing is None and next_text is None:
+        return []
+    playing = str(playing or "").strip() or "(nothing)"
+    next_text = str(next_text or "").strip() or "(none)"
+    plain = f"Playing: {playing}   \u2022   Next: {next_text}"
+    try:
+        dur = float(duration or 0.0)
+    except Exception:
+        dur = 0.0
+    if dur <= 0.0:
+        dur = 600.0
+    try:
+        sc = float(scale or 1.0)
+    except Exception:
+        sc = 1.0
+    fs = max(18, int(round(30 * min(1.35, max(0.85, sc)))))
+    top_y = max(8, int(round(16 * fs / 30.0)))
+    hm = max(20, int(round(32 * play_w / 1280.0)))
+    fk = _line_font_key(plain)
+    fname = _font_spec(fk)[0]
+    # Bold text renders slightly wider than the regular measurement font;
+    # overestimating keeps the scroll copy fully off-screen at cycle ends.
+    tw = _text_width(plain, fs) * 1.10 + 10.0
+    avail = float(play_w) - 2.0 * hm
+    esc_play = _escape_ass_text(playing)
+    esc_next = _escape_ass_text(next_text)
+    colored = (
+        "{\\1c&H00F9E867&}Playing:{\\1c&H00FFF2EE&} " + esc_play
+        + "{\\1c&H00D0A79A&}   \u2022   "
+        + "{\\1c&H00B672F4&}Next:{\\1c&H00FFF2EE&} " + esc_next
+    )
+
+    def _event_text(tag):
+        return "{%s\\fn%s\\fs%d\\b1\\bord2\\shad1\\q2}%s" % (
+            tag, fname, fs, colored
+        )
+
+    if tw <= avail:
+        tag = "\\an8\\pos(%d,%d)" % (int(play_w) // 2, top_y)
+        return [(0.0, dur, _event_text(tag), True, 0)]
+
+    speed = max(48.0, 80.0 * play_w / 1280.0)
+    gap = max(80.0, 150.0 * play_w / 1280.0)
+    x1 = float(play_w) + hm
+    x2 = -tw - hm
+    span_sec = (x1 - x2) / speed
+    period = (tw + gap) / speed
+    move_ms = max(100, int(round(span_sec * 1000.0)))
+    events = []
+    k = 0
+    while k * period < dur and k < 6000:
+        t = k * period
+        tag = "\\an7\\move(%d,%d,%d,%d,0,%d)" % (
+            int(round(x1)), top_y, int(round(x2)), top_y, move_ms
+        )
+        events.append((t, t + span_sec + 0.05, _event_text(tag), True, 0))
+        k += 1
+    return events
+
+
+def _ass_dialogue_line(ev):
+    start, end, text = ev[0], ev[1], ev[2]
+    karaoke = len(ev) > 3 and ev[3]
+    margin_v = int(ev[4]) if len(ev) > 4 else 0
+    clean = text if karaoke else _escape_ass_text(text)
+    return (
+        f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,"
+        f"{margin_v},,{clean}\n"
+    )
+
+
 def _write_ass(events, path, fontsize=52, play_res_x=1280):
     header = (
         "[Script Info]\nTitle: SYTKTV\nScriptType: v4.00+\n"
@@ -1083,13 +1160,7 @@ def _write_ass(events, path, fontsize=52, play_res_x=1280):
     )
     lines = [header]
     for ev in events:
-        start, end, text = ev[0], ev[1], ev[2]
-        karaoke = len(ev) > 3 and ev[3]
-        margin_v = int(ev[4]) if len(ev) > 4 else 0
-        clean = text if karaoke else _escape_ass_text(text)
-        lines.append(
-            f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,{margin_v},,{clean}\n"
-        )
+        lines.append(_ass_dialogue_line(ev))
     with open(path, "w", encoding="utf-8") as f:
         f.writelines(lines)
 
@@ -1141,9 +1212,38 @@ def _pick_entry_subs(entry_dir, meta, source="auto"):
 def _render_entry_play_subs(
     entry_dir, meta, source="auto", display_lines=1, romanize="off",
     scale=1.0, play_w=1280, script_family=None,
+    banner_playing=None, banner_next=None, duration=None,
 ):
     """Generate subs_play.ass for an entry directory from structured lines;
-    falls back to static subtitle files via _pick_entry_subs."""
+    falls back to static subtitle files via _pick_entry_subs. When banner
+    text is supplied, a top-edge single-line banner is included."""
+    def _banner_for(lines):
+        if banner_playing is None and banner_next is None:
+            return []
+        try:
+            dur = duration
+            if not dur:
+                meta_ = meta if isinstance(meta, dict) else {}
+                for key in ("duration", "trimmed_seconds", "recorded_seconds"):
+                    val = meta_.get(key)
+                    if val:
+                        try:
+                            dur = float(val)
+                            break
+                        except Exception:
+                            pass
+            if not dur:
+                try:
+                    dur = max(float(l.get("end") or 0.0) for l in (lines or [])) + 30.0
+                except Exception:
+                    dur = 600.0
+            return _banner_events(
+                banner_playing, banner_next, dur,
+                play_w=play_w, scale=scale,
+            )
+        except Exception:
+            return []
+
     families = []
     if source == "lrc":
         families = [("lines_lrc.json", None)]
@@ -1169,15 +1269,38 @@ def _render_entry_play_subs(
             continue
         lines = data.get(subkey) if subkey else data
         if lines:
+            events = _lines_to_ass_events(
+                lines, display_lines, romanize, scale,
+                play_w=play_w, script_family=script_family,
+            )
+            banner = _banner_for(lines)
+            if banner:
+                events = sorted(banner + events, key=lambda e: e[0])
             out = os.path.join(entry_dir, "subs_play.ass")
             _write_ass(
-                _lines_to_ass_events(
-                    lines, display_lines, romanize, scale,
-                    play_w=play_w, script_family=script_family,
-                ),
+                events,
                 out,
                 fontsize=max(10, int(round(52 * scale))),
                 play_res_x=play_w,
             )
             return out
-    return _pick_entry_subs(entry_dir, meta, source)
+    fallback = _pick_entry_subs(entry_dir, meta, source)
+    if not fallback or (banner_playing is None and banner_next is None):
+        return fallback
+    try:
+        banner = _banner_for([])
+        if not banner:
+            return fallback
+        out = os.path.join(entry_dir, "subs_play.ass")
+        if os.path.abspath(fallback) == os.path.abspath(out):
+            return fallback
+        with open(fallback, encoding="utf-8") as f:
+            static_ass = f.read()
+        if static_ass and not static_ass.endswith("\n"):
+            static_ass += "\n"
+        static_ass += "".join(_ass_dialogue_line(ev) for ev in banner)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(static_ass)
+        return out
+    except Exception:
+        return fallback

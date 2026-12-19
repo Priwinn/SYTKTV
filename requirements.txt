@@ -13,7 +13,9 @@ librosa
 rotary-embedding-torch
 beartype
 pykakasi
+opencc-python-reimplemented
 Pillow==12.0.0
+PySide6-Essentials==6.12.1
 sounddevice==0.4.6
 numpy
 SoundFile==0.12.1; sys_platform != 'darwin'

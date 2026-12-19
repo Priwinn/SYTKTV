@@ -846,10 +846,8 @@
     }
 
     if (apiKey) {
-      // Model chain: configured primary, then the known-good fallbacks
-      // (free-tier capacity 503s are common on individual models).
-      const primary = String((opts && opts.parseModel) || "").trim() || "gemini-3.5-flash-lite";
-      const chain = [...new Set([primary, "gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"])];
+      // Language/title detection model (matches the Python preprocess path).
+      const chain = ["gemini-3.5-flash-lite"];
       for (const model of chain) {
         const direct = await attempt(
           "https://generativelanguage.googleapis.com/v1beta/models/" +

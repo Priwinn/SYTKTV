@@ -11,7 +11,6 @@ no preflight); the body is JSON regardless.
 """
 
 import json
-import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -88,13 +87,10 @@ def start_position_bridge(player, port: int | None = None):
     """Start the bridge HTTP server in a daemon thread.
 
     Returns (server, thread) or (None, None) if the port is unavailable.
-    Port from SYTKTV_BRIDGE_PORT env (default 8765); 0 = ephemeral (tests).
+    Uses the fixed default port 8765; 0 = ephemeral (tests).
     """
     if port is None:
-        try:
-            port = int(os.getenv("SYTKTV_BRIDGE_PORT", "8765") or 8765)
-        except ValueError:
-            port = 8765
+        port = 8765
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), _make_handler(player))
     except OSError as e:
