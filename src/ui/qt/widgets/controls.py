@@ -9,7 +9,8 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProxyStyle,
-    QPushButton, QSizePolicy, QSlider, QStyle, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QSlider, QStyle, QStyleOptionButton,
+    QVBoxLayout, QWidget,
 )
 
 from ui.qt.effects import apply_shadow
@@ -194,8 +195,47 @@ def make_field(menu, grid: QGridLayout, row: int, col: int, caption: str,
     return w, cap
 
 
+class SignButton(QPushButton):
+    """Push button that centers its +/- glyph ink in the full button rect."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        # Use the proper minus glyph so it matches the plus sign's width/height.
+        self._glyph = "\u2212" if text == "-" else text
+
+    def paintEvent(self, event):
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        opt.text = ""
+        p = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButton, opt, p, self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        font = self.font()
+        font.setBold(True)
+        path = QPainterPath()
+        path.addText(0.0, 0.0, font, self._glyph)
+        bounds = path.boundingRect()
+        center = QRectF(self.rect()).center()
+        p.translate(center.x() - bounds.center().x(),
+                    center.y() - bounds.center().y())
+        p.fillPath(path, QColor("#f3f7ff"))
+
+
 def make_hold_button(menu, text: str, callback, size: int = 34) -> QPushButton:
-    b = menu._make_button(text, "step", width=size, height=size, radius=5, size=15)
+    b = SignButton(text)
+    b.setObjectName("step")
+    b.setFixedSize(_s(size), _s(size))
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.TabFocus)
+    font = b.font()
+    font.setPixelSize(_s(15))
+    font.setBold(True)
+    b.setFont(font)
+    b.setStyleSheet(
+        f"QPushButton {{ border-radius: {_s(5)}px; font-size: {_s(15)}px; }}"
+    )
+    apply_shadow(b, blur=8, y_offset=2, alpha=120)
     repeat_delay = QTimer(b)
     repeat_delay.setSingleShot(True)
     repeat_delay.setInterval(400)
