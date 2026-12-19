@@ -7,11 +7,6 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Tuple, Union
 
-try:
-    import tkinter as tk
-except Exception:
-    tk = None
-
 import numpy as np
 import sounddevice as sd
 
@@ -210,63 +205,6 @@ class StemMixController:
         # Complementary gains: as vocal gain goes down, instrumental gain
         # scales up (constant sum; passthrough at mix=1.0 unchanged).
         return v, 2.0 - v
-
-
-class MixSliderUI:
-    def __init__(self, mix_controller: StemMixController) -> None:
-        self.mix_controller = mix_controller
-        self.thread: Optional[threading.Thread] = None
-
-    def start(self) -> bool:
-        if tk is None:
-            print("[mix-ui] tkinter is unavailable; mix UI disabled.", flush=True)
-            return False
-
-        self.thread = threading.Thread(target=self._run_ui, daemon=True)
-        self.thread.start()
-        return True
-
-    def _run_ui(self) -> None:
-        try:
-            root = tk.Tk()
-            root.title("Live Stem Mix (Demucs)")
-            root.resizable(False, False)
-
-            title = tk.Label(root, text="Instrumental -> Mixed")
-            title.pack(pady=(10, 0))
-
-            value_label = tk.Label(root, text="")
-            value_label.pack(pady=(6, 0))
-
-            def on_change(value: str) -> None:
-                vocal_mix = float(value) / 100.0
-                self.mix_controller.set_vocal_mix(vocal_mix)
-                v_gain, i_gain = self.mix_controller.get_gains()
-                value_label.config(text=f"Vocals add: {v_gain:.2f}  Instrumental: {i_gain:.2f}")
-
-            initial = int(self.mix_controller.get_vocal_mix() * 100.0)
-            slider = tk.Scale(
-                root,
-                from_=0,
-                to=100,
-                orient=tk.HORIZONTAL,
-                command=on_change,
-                length=320,
-                label="0 = Instrumental only, 100 = Mixed (instrumental + vocals)",
-            )
-            slider.set(initial)
-            slider.pack(pady=(4, 8))
-
-            # Size the window to fit packed widgets so controls are visible immediately.
-            root.update_idletasks()
-            req_w = root.winfo_reqwidth()
-            req_h = root.winfo_reqheight()
-            root.geometry(f"{req_w}x{req_h}")
-
-            on_change(str(initial))
-            root.mainloop()
-        except Exception as exc:
-            print(f"[mix-ui] failed: {exc}", flush=True)
 
 
 class LiveLoopbackHarness:
@@ -866,11 +804,6 @@ def main() -> int:
         help="Initial vocal add level in [0.0, 1.0]. 0=instrumental only, 1=mixed (instrumental + vocals).",
     )
     parser.add_argument(
-        "--mix-ui",
-        action="store_true",
-        help="Show a live slider UI to adjust vocal/instrumental mix in real time.",
-    )
-    parser.add_argument(
         "--bypass-high-watermark",
         type=int,
         default=6,
@@ -964,12 +897,6 @@ def main() -> int:
         f"Initial mix: vocal_mix={args.vocal_mix:.2f} "
         f"(vocals={vocal_gain:.2f}, instrumental={instrumental_gain:.2f})"
     )
-
-    if args.mix_ui:
-        if MixSliderUI(mix_controller).start():
-            print("Mix UI: enabled")
-        else:
-            print("Mix UI: unavailable")
 
     harness = LiveLoopbackHarness(
         samplerate=args.samplerate,

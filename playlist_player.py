@@ -2,7 +2,6 @@
 
 import io
 import os
-import threading
 from contextlib import redirect_stdout
 
 import qrcode
@@ -84,11 +83,8 @@ def main():
 
     # Start auto-refresh
     player.start_auto_refresh()
-    # Start Next Up GUI (replaces next_up.txt)
-    try:
-        player.start_menu_window()
-    except Exception:
-        pass
+    # Start the PySide6 Next Up window
+    player.start_menu_window()
 
     # Generate QR codes once; the URLs do not change during the session
     spotify_lines = get_qr_lines(spotify_url) if spotify_url else []
@@ -96,22 +92,26 @@ def main():
     print_qr_codes(spotify_lines, youtube_lines)
 
     # No interactive CLI: the Next Up GUI drives playback from here.
-    # Block until Ctrl+C (GUI Quit exits the process directly).
     print("\n🎶 SYTKTV running — use the Next Up window for controls. Ctrl+C to quit.")
     try:
-        threading.Event().wait()
+        player.run_menu_window_event_loop()
     except KeyboardInterrupt:
-        player.stop_current(wait_after=False)
-        try:
-            player.shutdown()  # stops mpv player + preprocess worker/POT server
-        except Exception:
-            pass
-        player.stop_auto_refresh()
-        try:
-            player.stop_menu_window()
-        except Exception:
-            pass
-        print("\n👋 Goodbye!")
+        pass
+    player.stop_current(wait_after=False)
+    try:
+        player.save_ui_config()
+    except Exception:
+        pass
+    try:
+        player.shutdown()  # stops mpv player + preprocess worker/POT server
+    except Exception:
+        pass
+    player.stop_auto_refresh()
+    try:
+        player.stop_menu_window()
+    except Exception:
+        pass
+    print("\n👋 Goodbye!")
 
 
 if __name__ == "__main__":

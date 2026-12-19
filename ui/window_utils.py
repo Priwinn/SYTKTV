@@ -1,105 +1,127 @@
-"""Window placement and QR helpers for the Tk Next Up window."""
-
-import ctypes
-import sys
+"""Shared QR, brand icon and queue-order helpers for the Qt Next Up window."""
 
 
-def _secondary_monitor_rect():
-    """(left, top, right, bottom) of the first non-primary monitor, or
-    None when running single-monitor / non-Windows / enumeration fails."""
-    if not sys.platform.startswith("win"):
-        return None
-    try:
-        class _RECT(ctypes.Structure):
-            _fields_ = [
-                ("left", ctypes.c_long), ("top", ctypes.c_long),
-                ("right", ctypes.c_long), ("bottom", ctypes.c_long),
-            ]
+def _make_brand_icon(brand, size=32):
+	"""Render a small YouTube or Spotify brand-style icon as a PIL image."""
+	from PIL import Image, ImageDraw
 
-        class _MONITORINFO(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT),
-                ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong),
-            ]
+	px = max(12, int(size))
+	s = px * 4
+	img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+	d = ImageDraw.Draw(img)
+	key = str(brand or "").strip().lower()
+	if key.startswith("you"):
+		pad_x = int(round(0.04 * s))
+		top = int(round(0.18 * s))
+		bottom = int(round(0.82 * s))
+		rad = max(2, int(round(0.24 * (bottom - top))))
+		d.rounded_rectangle(
+			(pad_x, top, s - pad_x, bottom),
+			radius=rad, fill=(255, 0, 0, 255),
+		)
+		cx = s * 0.5
+		cy = (top + bottom) * 0.5
+		tri_h = (bottom - top) * 0.42
+		tri_w = tri_h * 0.86
+		d.polygon(
+			[
+				(cx - tri_w * 0.34, cy - tri_h * 0.5),
+				(cx - tri_w * 0.34, cy + tri_h * 0.5),
+				(cx + tri_w * 0.66, cy),
+			],
+			fill=(255, 255, 255, 255),
+		)
+	elif key.startswith("spo"):
+		d.ellipse((0, 0, s - 1, s - 1), fill=(29, 185, 84, 255))
 
-        rects = []
-        CB = ctypes.WINFUNCTYPE(
-            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-            ctypes.POINTER(_RECT), ctypes.c_void_p,
-        )
+		def _curve(x1, x2, y, rise, width):
+			pts = []
+			for i in range(25):
+				t = i / 24.0
+				xx = x1 + (x2 - x1) * t
+				yy = y - rise * (1.0 - (2.0 * t - 1.0) ** 2)
+				pts.append((xx, yy))
+			w = max(1, int(round(width)))
+			d.line(pts, fill=(0, 0, 0, 255), width=w, joint="curve")
+			r = w / 2.0
+			for ex, ey in (pts[0], pts[-1]):
+				d.ellipse((ex - r, ey - r, ex + r, ey + r), fill=(0, 0, 0, 255))
 
-        def _cb(hmon, _hdc, _lprc, _data):
-            info = _MONITORINFO()
-            info.cbSize = ctypes.sizeof(_MONITORINFO)
-            if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
-                r = info.rcMonitor
-                rects.append(((r.left, r.top, r.right, r.bottom), bool(info.dwFlags & 1)))
-            return 1
-
-        ctypes.windll.user32.EnumDisplayMonitors(None, None, CB(_cb), None)
-        for rect, is_primary in rects:
-            if not is_primary:
-                return rect
-    except Exception:
-        return None
-    return None
-
-
-def _maximize_on_monitor(root, rect):
-    """Place root on rect's monitor and maximize it there (windowed).
-
-    Tk's state("zoomed") alone maximizes on the PRIMARY monitor even
-    when geometry pointed at a secondary, so after positioning we move
-    the HWND with SetWindowPos and ShowWindow(SW_MAXIMIZE), which
-    maximizes on the monitor the window is currently on."""
-    left, top, right, bottom = rect
-    root.geometry(f"{right - left}x{bottom - top}{left:+d}{top:+d}")
-    root.update_idletasks()
-    root.deiconify()
-    root.update_idletasks()
-    try:
-        hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
-        ctypes.windll.user32.SetWindowPos(
-            hwnd, 0, left, top, right - left, bottom - top, 0x0004  # SWP_NOZORDER
-        )
-        ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
-    except Exception:
-        try:
-            root.state("zoomed")
-        except Exception:
-            pass
-    root.update_idletasks()
+		_curve(s * 0.23, s * 0.77, s * 0.39, s * 0.065, s * 0.085)
+		_curve(s * 0.28, s * 0.72, s * 0.55, s * 0.055, s * 0.072)
+		_curve(s * 0.34, s * 0.66, s * 0.70, s * 0.045, s * 0.060)
+	else:
+		d.ellipse((0, 0, s - 1, s - 1), fill=(100, 116, 139, 255))
+	resample = getattr(Image, "Resampling", Image).LANCZOS
+	return img.resize((px, px), resample)
 
 
-def _make_qr_images(items, target_px=540):
+def _make_qr_images(items, target_px=220):
 	"""items: [(name, url)] -> [(name, PIL.Image)] all exactly the same
-	square pixel size: box size derived from the largest QR's module
-	count, smaller codes centered on white padding (modules stay
-	uniform, unlike resampling)."""
+	square pixel size. Both QR codes use the same QR version/module grid
+	(so neither code gets extra white margins) and crisp integer modules."""
 	import qrcode
 	from PIL import Image
 
-	raw = []
-	for name, url in items:
-		qr = qrcode.QRCode(version=1, border=2)
+	items = [(name, url) for name, url in items if url]
+	if not items:
+		return []
+	common_version = 1
+	for _name, url in items:
+		qr = qrcode.QRCode(version=None, border=2)
 		qr.add_data(url)
 		qr.make(fit=True)
+		common_version = max(common_version, int(qr.version or 1))
+	raw = []
+	for name, url in items:
+		qr = qrcode.QRCode(version=common_version, border=2)
+		qr.add_data(url)
+		qr.make(fit=False)
 		qr.box_size = 1
 		img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
 		raw.append((name, url, img.size[0]))
-	if not raw:
-		return []
 	common = max(mods for _n, _u, mods in raw)
-	box = max(1, target_px // common)
+	box = max(1, int(target_px) // common)
 	size = common * box
 	out = []
 	for name, url, _mods in raw:
-		qr = qrcode.QRCode(version=1, border=2)
+		qr = qrcode.QRCode(version=common_version, border=2)
 		qr.add_data(url)
-		qr.make(fit=True)
+		qr.make(fit=False)
 		qr.box_size = box
 		img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-		canvas = Image.new("RGB", (size, size), "white")
-		canvas.paste(img, ((size - img.size[0]) // 2, (size - img.size[1]) // 2))
+		if img.size[0] == size:
+			canvas = img
+		else:
+			canvas = Image.new("RGB", (size, size), "white")
+			canvas.paste(img, ((size - img.size[0]) // 2, (size - img.size[1]) // 2))
 		out.append((name, canvas))
 	return out
+
+
+def _latest_queue_tracks(queue_snapshot, limit=3):
+	"""Return up to `limit` tracks most recently added to the queue.
+
+	Uses each track's monotonic queue-addition order rather than its
+	current position in the queue, so tier reordering/shuffling and
+	playback moves do not make older tracks look newly added.
+	"""
+	tracks = list(queue_snapshot or [])
+	try:
+		limit = max(0, int(limit))
+	except Exception:
+		limit = 3
+	if limit <= 0 or not tracks:
+		return []
+
+	def _key(pair):
+		idx, track = pair
+		raw = getattr(track, "queue_added_seq", None)
+		try:
+			seq = int(raw) if raw is not None else -1
+		except Exception:
+			seq = -1
+		return (seq, idx)
+
+	ranked = sorted(enumerate(tracks), key=_key, reverse=True)
+	return [track for _idx, track in ranked[:limit]]

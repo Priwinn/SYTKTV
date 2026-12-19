@@ -16,7 +16,14 @@ import pyautogui
 import pygetwindow as gw
 
 from backend.services import app_audio
-from backend.services.lyrics_llm import _llm_asr_correction_enabled
+from backend.services.cohere_config import normalize_cohere_model
+from backend.services.separator_config import normalize_separator_preset
+from backend.services.lyrics_llm import (
+	_llm_asr_correction_enabled,
+	_llm_correction_models,
+	DEFAULT_LLM_CORRECT_MODEL,
+	_LEGACY_LLM_CORRECT_DEFAULT,
+)
 from backend.services.media_ids import spotify_track_id, youtube_video_id
 from backend.services.preprocess import PreprocessManager
 from backend.services.spotify_audio import (
@@ -67,6 +74,9 @@ class RandomPlayer:
 		self._autoplay_paused: bool = False
 		# queue for upcoming tracks
 		self._queue: list[Track] = []
+		# Persisted order in which tracks were added to the queue (newest = highest)
+		self._queue_added_seq: dict[str, int] = {}
+		self._queue_added_counter: int = 0
 		# Next Up window handle (optional)
 		self._next_up_window = None
 		# Last browser window a tab was successfully focused in (tried first)
@@ -76,11 +86,22 @@ class RandomPlayer:
 		# directly instead of the SYTKTV UI)
 		self._bridge_lock = threading.Lock()
 		self._position_bridge_server = None
+		self._gemini_api_key_value = os.getenv("SYTKTV_GEMINI_API_KEY", "").strip()
+		self._cohere_asr_model = normalize_cohere_model(
+			os.getenv("SYTKTV_COHERE_MODEL", "")
+		)
+		self._separator_preset = normalize_separator_preset(
+			os.getenv("SYTKTV_SEP_PRESET", "")
+		)
+		_llm_model_raw = os.getenv("SYTKTV_LLM_CORRECT_MODEL", "").strip()
+		if not _llm_model_raw or _llm_model_raw == _LEGACY_LLM_CORRECT_DEFAULT:
+			_chain = _llm_correction_models()
+			_llm_model_raw = _chain[0] if _chain else DEFAULT_LLM_CORRECT_MODEL
+		self._llm_correct_model = _llm_model_raw
 		try:
-			self._vr_delay_sec = max(0.0, float(os.getenv("SYTKTV_VR_DELAY_SEC", "0") or 0))
-		except ValueError:
-			self._vr_delay_sec = 0.0
-		self._vr_delay_active = False
+			os.environ["SYTKTV_LLM_CORRECT_MODEL"] = _llm_model_raw
+		except Exception:
+			pass
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
 		# Optional Demucs live mix slider integration for the main menu UI.
@@ -107,8 +128,9 @@ class RandomPlayer:
 		self._vr_output_override: Optional[int] = None
 		self._vr_output_device_pref: Optional[str] = os.getenv("SYTKTV_VR_OUTPUT_DEVICE", "").strip() or None
 		self._vr_devices_cache: Optional[tuple[float, list]] = None
-		# Load persisted play counts from disk if present
+		# Load persisted play counts and queue-addition order from disk if present
 		self._load_play_counts()
+		self._load_queue_added_order()
 		# Start the extension position bridge (loopback HTTP, best-effort:
 		# if the port is taken the extension simply keeps working standalone)
 		try:
@@ -165,26 +187,140 @@ class RandomPlayer:
 		self._romanization_mode = "above"  # off|above|only (extension always annotates)
 		self._subtitle_scale = 1.0
 		self._preprocess_offsets = {}
-		try:
-			_op = os.path.join(self._project_root(), "preprocess_offsets.json")
-			if os.path.exists(_op):
-				with open(_op, encoding="utf-8") as _f:
-					_data = json.load(_f)
-				if isinstance(_data, dict):
-					if "__subtitle_scale__" in _data:
-						try:
-							self._subtitle_scale = float(_data.pop("__subtitle_scale__"))
-						except Exception:
-							pass
-					self._preprocess_offsets = {str(k): float(v) for k, v in _data.items()}
-		except Exception:
-			pass
+		self._saved_voice_mix = None
+		self._load_ui_settings()
 		import atexit as _atexit
 
 		_atexit.register(self.shutdown)
 
 	def _project_root(self) -> str:
 		return os.path.dirname(os.path.dirname(__file__))
+
+	def _load_ui_settings(self):
+		"""Load saved UI settings/offsets from preprocess_offsets.json."""
+		try:
+			_op = os.path.join(self._project_root(), "preprocess_offsets.json")
+			if not os.path.exists(_op):
+				return
+			with open(_op, encoding="utf-8") as _f:
+				_data = json.load(_f)
+			if not isinstance(_data, dict):
+				return
+			for _key in list(_data.keys()):
+				if not str(_key).startswith("__"):
+					continue
+				_val = _data.pop(_key)
+				try:
+					if _key == "__subtitle_scale__":
+						self._subtitle_scale = float(_val)
+					elif _key == "__lyrics_source__":
+						_src = str(_val or "auto").lower()
+						if _src in ("auto", "lrc", "cc", "asr"):
+							self._lyrics_source = _src
+					elif _key == "__display_lines__":
+						self._display_lines = max(1, min(3, int(_val)))
+					elif _key == "__romanization_mode__":
+						_rom = str(_val or "above").lower()
+						if _rom in ("off", "above", "only"):
+							self._romanization_mode = _rom
+					elif _key == "__show_adder_nextup__":
+						self._show_adder_nextup = (
+							bool(_val) if isinstance(_val, bool)
+							else str(_val).strip().lower() in ("1", "true", "yes", "on")
+						)
+					elif _key == "__voice_mix__":
+						self._saved_voice_mix = max(0.0, min(1.0, float(_val)))
+				except Exception:
+					pass
+			self._preprocess_offsets = {str(k): float(v) for k, v in _data.items()}
+		except Exception:
+			pass
+
+	def _queue_added_path(self) -> str:
+		return os.path.join(self._project_root(), "queue_added.json")
+
+	def _load_queue_added_order(self):
+		"""Load persisted track queue-addition order into memory."""
+		self._queue_added_seq = {}
+		self._queue_added_counter = 0
+		try:
+			path = self._queue_added_path()
+			if not os.path.exists(path):
+				return
+			with open(path, "r", encoding="utf-8") as f:
+				data = json.load(f)
+			if not isinstance(data, dict):
+				return
+			for k, v in data.items():
+				try:
+					iv = int(v)
+				except (TypeError, ValueError):
+					continue
+				if iv > 0:
+					self._queue_added_seq[str(k)] = iv
+					if iv > self._queue_added_counter:
+						self._queue_added_counter = iv
+		except Exception:
+			pass
+
+	def _save_queue_added_order(self):
+		"""Atomically persist queue-addition order for tracks still in playlists."""
+		try:
+			seq_map = getattr(self, "_queue_added_seq", None)
+			if not isinstance(seq_map, dict):
+				return
+			active = {
+				self._track_key(track)
+				for track in (getattr(self, "all_tracks", None) or [])
+			}
+			trimmed = {}
+			for key, value in seq_map.items():
+				if key not in active:
+					continue
+				try:
+					trimmed[str(key)] = int(value)
+				except (TypeError, ValueError):
+					continue
+			self._queue_added_seq = trimmed
+			path = self._queue_added_path()
+			tmp = path + ".tmp"
+			with open(tmp, "w", encoding="utf-8") as f:
+				json.dump(trimmed, f, indent=2, ensure_ascii=False)
+			os.replace(tmp, path)
+		except Exception:
+			pass
+
+	def _mark_queue_additions(self, tracks):
+		"""Assign queue-addition order to newly queued tracks.
+
+		Previously seen tracks keep their persisted sequence; new tracks get
+		monotonic sequence numbers in playlist order (later = newer).
+		"""
+		seq_map = getattr(self, "_queue_added_seq", None)
+		if not isinstance(seq_map, dict):
+			seq_map = {}
+			self._queue_added_seq = seq_map
+		try:
+			counter = int(getattr(self, "_queue_added_counter", 0) or 0)
+		except Exception:
+			counter = 0
+		for track in tracks or []:
+			if track is None:
+				continue
+			try:
+				key = self._track_key(track)
+			except Exception:
+				continue
+			seq = seq_map.get(key)
+			if seq is None:
+				counter += 1
+				seq = counter
+				seq_map[key] = seq
+			try:
+				track.queue_added_seq = int(seq)
+			except Exception:
+				pass
+		self._queue_added_counter = counter
 
 	def _play_counts_path(self) -> str:
 		return os.path.join(self._project_root(), "play_counts.json")
@@ -229,7 +365,8 @@ class RandomPlayer:
 
 		from vr.rt_audio_harness_demucs import StemMixController
 
-		self._demucs_mix_controller = StemMixController(vocal_mix=0.2, mode="add-vocals")
+		_mix = self._saved_voice_mix if getattr(self, "_saved_voice_mix", None) is not None else 0.2
+		self._demucs_mix_controller = StemMixController(vocal_mix=_mix, mode="add-vocals")
 		return self._demucs_mix_controller
 
 	def _queue_snapshot(self):
@@ -359,12 +496,19 @@ class RandomPlayer:
 		return False
 
 	def current_playing_info(self):
-		"""Info for the Next Up 'Currently Playing' line, or None when idle."""
-		title = getattr(self, "_current_track_title", None)
+		"""Info for the Next Up 'Currently Playing' line, or None when idle.
+		Uses the LLM-identified title/artist when available."""
+		raw_title = getattr(self, "_current_track_title", None)
+		tr = getattr(self, "_current_track", None)
+		if not raw_title and tr is None:
+			return None
+		if tr is not None:
+			title, artist = self.display_title_artist(tr)
+			title = title or raw_title or ""
+		else:
+			title, artist = raw_title, ""
 		if not title:
 			return None
-		tr = getattr(self, "_current_track", None)
-		artist = getattr(tr, "artist", "") if tr is not None else ""
 		platform = getattr(self, "current_platform", None) or (
 			getattr(tr, "platform", "") if tr is not None else ""
 		)
@@ -517,15 +661,81 @@ class RandomPlayer:
 	def get_lyrics_source(self):
 		return getattr(self, "_lyrics_source", "auto")
 
-	def _resolve_play_subs(self, vid):
+	def get_system_volume(self):
+		try:
+			from backend.services import app_audio
+
+			return app_audio.get_system_volume()
+		except Exception:
+			return None
+
+	def set_system_volume(self, value):
+		try:
+			from backend.services import app_audio
+
+			return app_audio.set_system_volume(value)
+		except Exception:
+			return None
+
+	def _banner_track_text(self, track):
+		if track is None:
+			return ""
+		try:
+			title, artist = self.display_title_artist(track)
+		except Exception:
+			title = getattr(track, "title", "") or ""
+			artist = getattr(track, "artist", "") or ""
+		parts = []
+		for part in (title, artist):
+			part = str(part or "").strip()
+			if part:
+				parts.append(part)
+		return " — ".join(parts) if parts else "(unknown)"
+
+	def _banner_texts(self, track=None):
+		"""(playing_text, next_text) for the processed-video top banner."""
+		playing_track = track if track is not None else getattr(self, "_current_track", None)
+		playing = self._banner_track_text(playing_track)
+		next_track = None
+		try:
+			lock = getattr(self, "_playlist_lock", None)
+			if lock is not None:
+				with lock:
+					q = getattr(self, "_queue", None) or []
+					next_track = q[0] if q else None
+			else:
+				q = getattr(self, "_queue", None) or []
+				next_track = q[0] if q else None
+		except Exception:
+			next_track = None
+		next_text = (
+			self._banner_track_text(next_track)
+			if next_track is not None else "(none)"
+		)
+		return playing, next_text
+
+	def _mpv_banner_key_for(self, track=None):
+		playing, next_text = self._banner_texts(track)
+		return (
+			getattr(self, "_mpv_last_vid", None) or "",
+			getattr(self, "_mpv_last_spid", None) or "",
+			playing,
+			next_text,
+		)
+
+	def _resolve_play_subs(self, vid, track=None):
 		if getattr(self, "_preprocess", None) is None or not vid:
 			return None
+		playing, next_text = self._banner_texts(track)
 		try:
 			return self._preprocess.render_play_subs(
 				vid, getattr(self, "_lyrics_source", "auto"),
 				int(getattr(self, "_display_lines", 1) or 1),
 				getattr(self, "_romanization_mode", "above"),
 				float(getattr(self, "_subtitle_scale", 1.0) or 1.0),
+				banner_playing=playing,
+				banner_next=next_text,
+				duration=getattr(track, "duration", None) if track is not None else None,
 			)
 		except Exception:
 			try:
@@ -535,9 +745,10 @@ class RandomPlayer:
 			except Exception:
 				return None
 
-	def _resolve_spotify_subs(self, sp_id):
+	def _resolve_spotify_subs(self, sp_id, track=None):
 		if getattr(self, "_spotify_capture", None) is None or not sp_id:
 			return None
+		playing, next_text = self._banner_texts(track)
 		try:
 			return self._spotify_capture.render_play_subs(
 				sp_id,
@@ -545,6 +756,9 @@ class RandomPlayer:
 				display_lines=int(getattr(self, "_display_lines", 1) or 1),
 				romanize=getattr(self, "_romanization_mode", "above"),
 				scale=float(getattr(self, "_subtitle_scale", 1.0) or 1.0),
+				banner_playing=playing,
+				banner_next=next_text,
+				duration=getattr(track, "duration", None) if track is not None else None,
 			)
 		except Exception:
 			return None
@@ -554,13 +768,39 @@ class RandomPlayer:
 		if p is None:
 			return
 		try:
+			current_track = getattr(self, "_current_track", None)
 			vid = getattr(self, "_mpv_last_vid", None)
 			if vid:
-				p.set_subtitle(self._resolve_play_subs(vid))
+				p.set_subtitle(self._resolve_play_subs(vid, current_track))
+				self._mpv_banner_key = self._mpv_banner_key_for(current_track)
 				return
 			spid = getattr(self, "_mpv_last_spid", None)
 			if spid:
-				p.set_subtitle(self._resolve_spotify_subs(spid))
+				p.set_subtitle(self._resolve_spotify_subs(spid, current_track))
+				self._mpv_banner_key = self._mpv_banner_key_for(current_track)
+		except Exception:
+			pass
+
+	def _refresh_mpv_banner_if_changed(self):
+		"""Regenerate the current mpv subtitle file when the queue's next-up
+		text changes (e.g. drag/shuffle during processed playback)."""
+		p = getattr(self, "_mpv_player", None)
+		if p is None or not getattr(p, "video_path", None):
+			return
+		vid = getattr(self, "_mpv_last_vid", None)
+		spid = getattr(self, "_mpv_last_spid", None)
+		if not vid and not spid:
+			return
+		current_track = getattr(self, "_current_track", None)
+		try:
+			key = self._mpv_banner_key_for(current_track)
+			if key == getattr(self, "_mpv_banner_key", None):
+				return
+			if vid:
+				p.set_subtitle(self._resolve_play_subs(vid, current_track))
+			else:
+				p.set_subtitle(self._resolve_spotify_subs(spid, current_track))
+			self._mpv_banner_key = key
 		except Exception:
 			pass
 
@@ -575,6 +815,7 @@ class RandomPlayer:
 		if mode not in ("off", "above", "only"):
 			mode = "above"
 		self._romanization_mode = mode
+		self._save_offsets()
 		self._refresh_current_subs()
 
 	def set_display_lines(self, n):
@@ -583,6 +824,7 @@ class RandomPlayer:
 		except Exception:
 			return
 		self._display_lines = n
+		self._save_offsets()
 		self._refresh_current_subs()
 
 	def set_lyrics_source(self, src):
@@ -590,6 +832,7 @@ class RandomPlayer:
 		if src not in ("auto", "lrc", "cc", "asr"):
 			src = "auto"
 		self._lyrics_source = src
+		self._save_offsets()
 		self._refresh_current_subs()
 
 	def _current_subs_key(self):
@@ -631,13 +874,171 @@ class RandomPlayer:
 		try:
 			path = os.path.join(self._project_root(), "preprocess_offsets.json")
 			tmp = path + ".tmp"
-			data = dict(self._preprocess_offsets)
+			data = {
+				str(k): v for k, v in self._preprocess_offsets.items()
+				if not str(k).startswith("__")
+			}
 			data["__subtitle_scale__"] = round(float(getattr(self, "_subtitle_scale", 1.0)), 2)
+			data["__lyrics_source__"] = str(getattr(self, "_lyrics_source", "auto"))
+			data["__display_lines__"] = int(getattr(self, "_display_lines", 1) or 1)
+			data["__romanization_mode__"] = str(getattr(self, "_romanization_mode", "above"))
+			data["__show_adder_nextup__"] = bool(getattr(self, "_show_adder_nextup", False))
+			_mix_ctrl = getattr(self, "_demucs_mix_controller", None)
+			_vm = getattr(self, "_vr_last_mix", None)
+			if _vm is None and _mix_ctrl is not None:
+				try:
+					_vm = float(_mix_ctrl.get_vocal_mix())
+				except Exception:
+					_vm = None
+			if _vm is not None:
+				data["__voice_mix__"] = round(max(0.0, min(1.0, float(_vm))), 3)
 			with open(tmp, "w", encoding="utf-8") as f:
 				json.dump(data, f, ensure_ascii=False, indent=1)
 			os.replace(tmp, path)
 		except Exception:
 			pass
+
+	def _ui_env_values(self):
+		pre = getattr(self, "_preprocess", None)
+		sp = getattr(self, "_spotify_capture", None)
+		values = {
+			"SYTKTV_COHERE_MODEL": self.get_cohere_model(),
+			"SYTKTV_SEP_PRESET": self.get_separator_preset(),
+			"SYTKTV_LLM_CORRECT_MODEL": self.get_llm_correct_model(),
+			"SYTKTV_VR_OUTPUT_DEVICE": str(
+				getattr(self, "_vr_output_device_pref", "") or ""
+			).strip(),
+			"SPOTIPY_CLIENT_ID": self.get_spotify_client_id(),
+			"SPOTIPY_CLIENT_SECRET": self.get_spotify_client_secret(),
+			"SYTKTV_GEMINI_API_KEY": self.get_gemini_api_key(),
+			"YOUTUBE_PLAYLIST_URL": self.get_youtube_playlist_url(),
+			"SPOTIFY_PLAYLIST_URL": self.get_spotify_playlist_url(),
+		}
+		if pre is not None:
+			values["SYTKTV_PREPROCESS_HEIGHT"] = str(
+				int(getattr(pre, "height", 720) or 720)
+			)
+			values["SYTKTV_PREPROCESS_CACHE_MB"] = str(
+				int(getattr(pre, "cache_mb", 2048) or 2048)
+			)
+			values["SYTKTV_SEP_PARALLEL"] = "1" if bool(
+				getattr(pre, "sep_parallel", True)
+			) else "0"
+			values["SYTKTV_SEP_BATCH"] = str(
+				int(getattr(pre, "sep_batch", 1) or 1)
+			)
+			values["SYTKTV_LLM_ASR_CORRECT"] = "1" if bool(
+				getattr(pre, "llm_asr_correct", True)
+			) else "0"
+		if sp is not None:
+			try:
+				enabled = bool(sp.get_enabled())
+			except Exception:
+				enabled = False
+			values["SYTKTV_SPOTIFY_CAPTURE"] = "1" if enabled else "0"
+		return values
+
+	def save_ui_config(self):
+		"""Persist UI settings and .env-backed runtime options on quit."""
+		try:
+			self._save_offsets()
+		except Exception:
+			pass
+		try:
+			from backend.services.env_config import update_env_file
+
+			env_path = os.getenv("SYTKTV_ENV_PATH", "").strip() or os.path.join(
+				self._project_root(), ".env"
+			)
+			update_env_file(env_path, self._ui_env_values())
+		except Exception as e:
+			print(f"[config] failed to save .env settings: {e}")
+
+	def get_spotify_client_id(self):
+		return str(getattr(self, "_spotify_client_id", "") or "")
+
+	def set_spotify_client_id(self, value):
+		self._spotify_client_id = str(value or "").strip()
+		return self._spotify_client_id
+
+	def get_spotify_client_secret(self):
+		return str(getattr(self, "_spotify_client_secret", "") or "")
+
+	def set_spotify_client_secret(self, value):
+		self._spotify_client_secret = str(value or "").strip()
+		return self._spotify_client_secret
+
+	def get_gemini_api_key(self):
+		return str(
+			getattr(self, "_gemini_api_key_value", os.getenv("SYTKTV_GEMINI_API_KEY", ""))
+			or ""
+		)
+
+	def set_gemini_api_key(self, value):
+		self._gemini_api_key_value = str(value or "").strip()
+		try:
+			os.environ["SYTKTV_GEMINI_API_KEY"] = self._gemini_api_key_value
+		except Exception:
+			pass
+		return self._gemini_api_key_value
+
+	def get_youtube_playlist_url(self):
+		return str(getattr(self, "_youtube_url", "") or "")
+
+	def set_youtube_playlist_url(self, url):
+		self._youtube_url = str(url or "").strip()
+		return self._youtube_url
+
+	def get_spotify_playlist_url(self):
+		return str(getattr(self, "_spotify_url", "") or "")
+
+	def set_spotify_playlist_url(self, url):
+		self._spotify_url = str(url or "").strip()
+		return self._spotify_url
+
+	def get_cohere_model(self):
+		raw = getattr(self, "_cohere_asr_model", None)
+		if raw is None:
+			raw = os.getenv("SYTKTV_COHERE_MODEL", "")
+		return normalize_cohere_model(raw)
+
+	def set_cohere_model(self, model):
+		mid = normalize_cohere_model(model)
+		self._cohere_asr_model = mid
+		try:
+			os.environ["SYTKTV_COHERE_MODEL"] = mid
+		except Exception:
+			pass
+		return mid
+
+	def get_separator_preset(self):
+		raw = getattr(self, "_separator_preset", None)
+		if raw is None:
+			raw = os.getenv("SYTKTV_SEP_PRESET", "")
+		return normalize_separator_preset(raw)
+
+	def set_separator_preset(self, preset):
+		key = normalize_separator_preset(preset)
+		self._separator_preset = key
+		try:
+			os.environ["SYTKTV_SEP_PRESET"] = key
+		except Exception:
+			pass
+		return key
+
+	def get_llm_correct_model(self):
+		return str(
+			getattr(self, "_llm_correct_model", "") or ""
+		).strip() or DEFAULT_LLM_CORRECT_MODEL
+
+	def set_llm_correct_model(self, model):
+		model = str(model or "").strip() or DEFAULT_LLM_CORRECT_MODEL
+		self._llm_correct_model = model
+		try:
+			os.environ["SYTKTV_LLM_CORRECT_MODEL"] = model
+		except Exception:
+			pass
+		return model
 
 	def get_subtitle_scale(self):
 		return float(getattr(self, "_subtitle_scale", 1.0) or 1.0)
@@ -666,6 +1067,7 @@ class RandomPlayer:
 		self._mpv_generation = getattr(self, "_mpv_generation", 0) + 1
 		p = getattr(self, "_mpv_player", None)
 		self._mpv_player = None
+		self._mpv_banner_key = None
 		if p is not None:
 			try:
 				p.stop()
@@ -710,7 +1112,7 @@ class RandomPlayer:
 				if gen == self._mpv_generation and self._mpv_player is not None:
 					self._on_track_end()
 
-			subs = self._resolve_play_subs(vid)
+			subs = self._resolve_play_subs(vid, track)
 			# Loudness-match: scale this track's peak to the cache mean peak.
 			gain_scale = 1.0
 			_ref_peak = None
@@ -726,6 +1128,10 @@ class RandomPlayer:
 					)
 			except Exception:
 				pass
+			_disp_title, _disp_artist = self.display_title_artist(track)
+			_mpv_title = " — ".join(
+				p for p in ("SYTKTV", _disp_title, _disp_artist) if p
+			)
 			player = SyncPlayer(
 				controller=self.get_demucs_mix_controller(),
 				video_path=paths["video"],
@@ -734,16 +1140,31 @@ class RandomPlayer:
 				subtitle_path=subs,
 				output_device=self._stem_output_device(),
 				on_eof=_eof,
-				title=f"SYTKTV — {track.title}",
+				title=_mpv_title,
 				gain_scale=gain_scale,
 				ref_peak=_ref_peak,
 			)
+			# Close the tab of any browser-based previous track before mpv
+			# takes over (matches the cached-Spotify path).
+			if (
+				(self._youtube_playing or self._spotify_playing)
+				and getattr(self, "_via_browser", False)
+				and self._current_track_title
+			):
+				try:
+					self._close_browser_tab(self._current_track_title)
+				except Exception:
+					pass
+				self._youtube_playing = False
+				self._spotify_playing = False
+				self._via_browser = False
 			player.start()
 			self._mpv_player = player
 			self._mpv_last_vid = vid
 			self._mpv_last_spid = None
 			self._current_track_title = track.title
 			self._current_track = track
+			self._mpv_banner_key = self._mpv_banner_key_for(track)
 			self.current_platform = "youtube"
 			self._youtube_playing = True
 			self._via_browser = False  # mpv owns playback; no tab to close
@@ -784,7 +1205,7 @@ class RandomPlayer:
 					video_path = paths["video"]
 			except Exception:
 				video_path = None
-			subs = self._resolve_spotify_subs(sp_id) if video_path else None
+			subs = self._resolve_spotify_subs(sp_id, track) if video_path else None
 			# Stop any previous source (browser tab / desktop Spotify / old
 			# stem player) so it doesn't overlap the cached playback.
 			if (
@@ -803,6 +1224,10 @@ class RandomPlayer:
 				if gen == self._mpv_generation and self._mpv_player is not None:
 					self._on_track_end()
 
+			_disp_title, _disp_artist = self.display_title_artist(track)
+			_mpv_title = " — ".join(
+				p for p in ("SYTKTV", _disp_title, _disp_artist) if p
+			)
 			player = SyncPlayer(
 				controller=self.get_demucs_mix_controller(),
 				video_path=video_path,
@@ -811,7 +1236,7 @@ class RandomPlayer:
 				subtitle_path=subs,
 				output_device=self._stem_output_device(),
 				on_eof=_eof,
-				title=f"SYTKTV — {track.title}",
+				title=_mpv_title,
 				gain_scale=1.0,
 				ref_peak=None,
 			)
@@ -821,6 +1246,7 @@ class RandomPlayer:
 			self._mpv_last_spid = sp_id
 			self._current_track_title = track.title
 			self._current_track = track
+			self._mpv_banner_key = self._mpv_banner_key_for(track)
 			self.current_platform = "spotify"
 			self._youtube_playing = False
 			self._spotify_playing = False
@@ -876,8 +1302,8 @@ class RandomPlayer:
 	def _route_apps_to_cable(self):
 		"""Point Spotify/browsers at the VB-CABLE input so their audio enters
 		the Demucs pipeline. Captures the pre-route default device once for
-		later restore. No-op when already routed or SYTKTV_AUTO_ROUTE=0."""
-		if self._vr_apps_routed or os.getenv("SYTKTV_AUTO_ROUTE", "1").strip() == "0":
+		later restore. No-op when already routed."""
+		if self._vr_apps_routed:
 			return
 		svv = app_audio.find_soundvolumeview()
 		if not svv:
@@ -950,9 +1376,8 @@ class RandomPlayer:
 		# Spotify/browser existing sessions may keep their current endpoint
 		# for per-app changes alone; switching the system default forces them
 		# to reopen (VR mode routes all system audio through the cable).
-		if os.getenv("SYTKTV_ROUTE_GLOBAL", "1").strip() != "0":
-			if app_audio.set_default_device(cable_friendly, svv):
-				self._vr_global_routed = True
+		if app_audio.set_default_device(cable_friendly, svv):
+			self._vr_global_routed = True
 
 	def _restore_app_routing(self):
 		if not self._vr_apps_routed and not self._vr_global_routed:
@@ -1025,8 +1450,22 @@ class RandomPlayer:
 		for idx, dev_name in self.list_vr_output_devices():
 			if needle in dev_name.lower():
 				self.set_vr_output_override(idx)
+				self._vr_output_device_pref = dev_name
 				return idx, dev_name
 		return None
+
+	def set_vr_output_selection(self, name: str):
+		"""Select 'Default' or a named VR output and remember it for .env."""
+		label = str(name or "").strip()
+		if not label or label.lower() == "default":
+			self._vr_output_device_pref = None
+			self._vr_output_override = None
+			self._restart_demucs_if_running()
+			return None
+		res = self.set_vr_output_by_name(label)
+		if res:
+			self._vr_output_device_pref = res[1]
+		return res
 
 	def _vr_playback_needs_live(self):
 		"""True only for unprocessed external playback (browser YouTube/
@@ -1171,7 +1610,7 @@ class RandomPlayer:
 			output_device=output_index,
 			separator=separator,
 			mix_controller=self.get_demucs_mix_controller(),
-			output_delay_sec=self._vr_delay_sec,
+			output_delay_sec=0.0,
 			bypass_high_watermark=3,
 			bypass_low_watermark=1,
 			bypass_enabled=True,
@@ -1181,7 +1620,6 @@ class RandomPlayer:
 		"""Start the live Demucs processing harness on a background thread."""
 		with self._demucs_live_lock:
 			if self._demucs_live_thread and self._demucs_live_thread.is_alive():
-				self._vr_delay_active = self._vr_delay_sec > 0
 				return
 
 		def _runner():
@@ -1214,16 +1652,13 @@ class RandomPlayer:
 				with self._demucs_live_lock:
 					self._demucs_live_harness = None
 					self._demucs_live_thread = None
-					self._vr_delay_active = False
 
 		thread = threading.Thread(target=_runner, daemon=True)
 		self._demucs_live_thread = thread
-		self._vr_delay_active = self._vr_delay_sec > 0
 		thread.start()
 
 	def stop_demucs_live_processing(self):
 		"""Stop the live Demucs processing harness if it's running."""
-		self._vr_delay_active = False
 		with self._demucs_live_lock:
 			harness = self._demucs_live_harness
 			thread = self._demucs_live_thread
@@ -1535,6 +1970,13 @@ class RandomPlayer:
 			tracks = self.all_tracks if platform is None else (self.youtube_tracks if platform == "youtube" else self.spotify_tracks)
 			if not tracks:
 				return
+			untracked = [
+				t for t in tracks
+				if getattr(t, "queue_added_seq", None) is None
+			]
+			if untracked:
+				self._mark_queue_additions(untracked)
+				self._save_queue_added_order()
 			tiers: dict[int, list[Track]] = {}
 			for track in tracks:
 				count = self.play_counts.get(self._track_key(track), 0)
@@ -1818,11 +2260,22 @@ class RandomPlayer:
 			print(f"   [DEBUG] Failed to start autoplay timer: {e}")
 
 	def start_menu_window(self):
-		"""Start the Next Up (Menu) GUI window in background."""
-		if not self._next_up_window:
-			from ui.menu_window import Menu
-			self._next_up_window = Menu(self)
-			self._next_up_window.start()
+		"""Start the PySide6 Next Up window. Call
+		run_menu_window_event_loop() on the main thread after this returns."""
+		if self._next_up_window:
+			return
+		from ui.menu_window_qt import Menu as QtMenu
+
+		menu = QtMenu(self)
+		self._next_up_window = menu
+		menu.start()
+
+	def run_menu_window_event_loop(self):
+		"""Run the PySide6 Qt event loop on the main thread, if active."""
+		w = self._next_up_window
+		if w is not None and hasattr(w, "run_event_loop"):
+			return w.run_event_loop()
+		return None
 
 	def stop_menu_window(self):
 		"""Stop the Next Up (Menu) GUI window if running."""
@@ -1835,6 +2288,7 @@ class RandomPlayer:
 	def toggle_show_adder_menu(self):
 		"""Toggle displaying who added tracks in the Next Up (Menu) window."""
 		self._show_adder_nextup = not getattr(self, "_show_adder_nextup", False)
+		self._save_offsets()
 		status = "ON" if self._show_adder_nextup else "OFF"
 		print(f"Next Up: show adder {status}")
 		# Force immediate refresh
@@ -1927,6 +2381,9 @@ class RandomPlayer:
 				# at their play-count tier position (least-played first)
 				queue_url_set = {q.url for q in self._queue}
 				new_unique = [t for t in new_tracks if t.url not in queue_url_set]
+				# Record addition-order before play-count tier insertion so
+				# "latest added" is independent of the queue's current order.
+				self._mark_queue_additions(new_unique)
 				def _count(track):
 					return self.play_counts.get(self._track_key(track), 0)
 				for track in sorted(new_unique, key=_count):
@@ -1937,6 +2394,8 @@ class RandomPlayer:
 					self._queue.insert(insert_at, track)
 			else:
 				new_unique = []
+			if new_unique or removed_tracks:
+				self._save_queue_added_order()
 
 		if not silent:
 			print(f"\n📊 Total tracks available: {len(self.all_tracks)}")
@@ -2177,6 +2636,7 @@ class RandomPlayer:
 		"""
 		if not self._queue:
 			return
+		self._refresh_mpv_banner_if_changed()
 		if self._next_up_window:
 			with self._playlist_lock:
 				q_copy = list(self._queue)
