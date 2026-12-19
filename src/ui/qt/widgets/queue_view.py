@@ -56,6 +56,10 @@ class QueueView(QAbstractScrollArea):
 
     # ---- data / progress ----
     def set_rows(self, rows: list[dict], show_adder: bool):
+        # While a drag is active the view owns the live row order and the
+        # player queue is updated on each crossing; reconcile on release.
+        if self._dragging and self._drag_from is not None:
+            return
         self.rows = list(rows)
         self.show_adder = bool(show_adder)
         if self.selected is not None and self.selected >= len(self.rows):
@@ -107,6 +111,76 @@ class QueueView(QAbstractScrollArea):
         w = self.viewport().width()
         cx = w - float(_s(10) + _s(14))
         return abs(x - cx) <= float(_s(15))
+
+    def _move_queue_item(self, from_idx: int, to_idx: Optional[int]) -> bool:
+        """Move one item in the backing player queue immediately."""
+        try:
+            move_cmd = getattr(type(self.player), "move_track", None)
+            if callable(move_cmd):
+                result = self.player.move_track(from_idx, to_idx)
+                return result is not False
+            with self.player._playlist_lock:
+                if 0 <= from_idx < len(self.player._queue):
+                    item = self.player._queue.pop(from_idx)
+                    if to_idx is None:
+                        self.player._queue.append(item)
+                    else:
+                        insert_at = min(max(0, int(to_idx)), len(self.player._queue))
+                        self.player._queue.insert(insert_at, item)
+                    return True
+        except Exception as e:
+            _report("Queue drag move failed", e)
+        return False
+
+    def _live_move_drag(self, to_idx: Optional[int]):
+        """Move the dragged row live as the pointer enters a new row."""
+        from_idx = self._drag_from
+        if from_idx is None or not self.rows:
+            return
+        if not (0 <= from_idx < len(self.rows)):
+            return
+        if to_idx is None:
+            to_idx = len(self.rows) - 1
+        try:
+            target = min(max(0, int(to_idx)), len(self.rows) - 1)
+        except Exception:
+            return
+        if target == from_idx:
+            self._drag_to = from_idx
+            self.selected = from_idx
+            self.viewport().update()
+            return
+        if not self._move_queue_item(from_idx, target):
+            return
+        row = self.rows.pop(from_idx)
+        self.rows.insert(target, row)
+        for pos, item in enumerate(self.rows):
+            item["idx"] = pos + 1
+        if self._progress:
+            remapped = {}
+            for idx, val in self._progress.items():
+                if idx == from_idx:
+                    new_idx = target
+                elif from_idx < target and from_idx < idx <= target:
+                    new_idx = idx - 1
+                elif target < from_idx and target <= idx < from_idx:
+                    new_idx = idx + 1
+                else:
+                    new_idx = idx
+                remapped[new_idx] = val
+            self._progress = remapped
+        self._drag_from = target
+        self._drag_to = target
+        self.selected = target
+        self._hover_row = None
+        self._hover_del = None
+        update_fn = getattr(self.player, "update_menu_file", None)
+        if callable(update_fn):
+            try:
+                update_fn()
+            except Exception:
+                pass
+        self.viewport().update()
 
     # ---- painting ----
     def paintEvent(self, _event):
@@ -303,7 +377,14 @@ class QueueView(QAbstractScrollArea):
         pos = event.position()
         if self._dragging and (event.buttons() & Qt.LeftButton) and self._drag_from is not None:
             idx = self._row_at(pos.y())
-            if idx is not None:
+            if idx is None and self.rows and pos.y() >= self.HEADER_H:
+                # Pointer below the last row: live-move to the end.
+                rel = pos.y() - self.HEADER_H + self.verticalScrollBar().value()
+                if rel >= len(self.rows) * self.ROW_H:
+                    idx = len(self.rows) - 1
+            if idx is not None and idx != self._drag_from:
+                self._live_move_drag(idx)
+            elif idx is not None:
                 self._drag_to = idx
                 self.selected = idx
                 self.viewport().update()
@@ -329,25 +410,24 @@ class QueueView(QAbstractScrollArea):
             from_idx = self._drag_from
             target_y = event.position().y()
             to_idx = self._row_at(target_y)
+            if from_idx is not None:
+                # Handle releases that moved rows without a preceding move event;
+                # already-live-moved rows are at from_idx and become a no-op.
+                if to_idx is None and self.rows:
+                    self._live_move_drag(len(self.rows) - 1)
+                elif to_idx is not None:
+                    self._live_move_drag(to_idx)
             self._dragging = False
             self._drag_from = None
             self._drag_to = None
+            self.selected = None
+            self._hover_row = None
+            self._hover_del = None
             if from_idx is not None:
-                self.selected = None
                 try:
-                    move_cmd = getattr(type(self.player), "move_track", None)
-                    if callable(move_cmd):
-                        self.player.move_track(from_idx, to_idx)
-                    else:
-                        with self.player._playlist_lock:
-                            if 0 <= from_idx < len(self.player._queue):
-                                item = self.player._queue.pop(from_idx)
-                                if to_idx is None:
-                                    self.player._queue.append(item)
-                                else:
-                                    insert_at = min(max(0, to_idx), len(self.player._queue))
-                                    self.player._queue.insert(insert_at, item)
-                    self.player.update_menu_file()
+                    update_fn = getattr(self.player, "update_menu_file", None)
+                    if callable(update_fn):
+                        update_fn()
                 except Exception as e:
                     _report("Tree drag release handler failed", e)
             self.viewport().update()
