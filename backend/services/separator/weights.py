@@ -1,0 +1,172 @@
+"""Karaoke separator model registry, weight downloads, and model loading."""
+
+import os
+import threading
+
+from ._compat import resolve_facade_hook
+
+_USABLE = {
+    # name: (class, repo, dirname, config file, checkpoint file, env dir override)
+    "bs": (
+        "BSRoformer",
+        "becruily/bs-roformer-karaoke",
+        "bs-roformer-karaoke-becruily",
+        "config.yaml",
+        "bs_roformer_karaoke_frazer_becruily.ckpt",
+        "SYTKTV_KARAOKE_BS_DIR",
+    ),
+    "anvuew": (
+        "BSRoformer",
+        "anvuew/karaoke_bs_roformer",
+        "karaoke-bs-roformer-anvuew",
+        "karaoke_bs_roformer_anvuew.yaml",
+        "karaoke_bs_roformer_anvuew.ckpt",
+        "SYTKTV_KARAOKE_ANVUEW_DIR",
+    ),
+    "mel": (
+        "MelBandRoformer",
+        "becruily/mel-band-roformer-karaoke",
+        "mel-band-roformer-karaoke-becruily",
+        "config.yaml",
+        "mel_band_roformer_karaoke_becruily.ckpt",
+        "SYTKTV_KARAOKE_MEL_DIR",
+    ),
+    "gabox": (
+        "BSRoformer",
+        "GaboxR67/MelBandRoformers",
+        "ab_gabox/bsroformers",
+        "karaoke_bs_roformer.yaml",
+        "bs_karaoke_gabox_IS.ckpt",
+        "SYTKTV_KARAOKE_GABOX_DIR",
+    ),
+}
+# Some Hugging Face repos keep the files in a subdirectory (used when
+# downloading weights on first use; the model dir already points there).
+_REPO_SUBDIRS = {
+    "gabox": "bsroformers",
+}
+ENSEMBLE_WEIGHTS = (
+    ("anvuew", 0.625),
+    ("mel", 0.25),
+    ("bs", 0.125),
+)
+
+
+def _active_ensemble_weights():
+    """Weights for the separator preset selected in Advanced (or env)."""
+    try:
+        from backend.services.separator_config import (
+            normalize_separator_preset,
+            separator_preset_weights,
+        )
+
+        preset = normalize_separator_preset(os.getenv("SYTKTV_SEP_PRESET", ""))
+        weights = separator_preset_weights(preset)
+        if weights:
+            return weights
+    except Exception:
+        pass
+    return ENSEMBLE_WEIGHTS
+
+
+_models = {}
+_models_lock = threading.Lock()
+
+
+def _model_dir(name):
+    _cls, _repo, dirname, _conf, _ckpt, env_key = _USABLE[name]
+    env = os.getenv(env_key, "").strip()
+    if env:
+        return env
+    root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    )
+    return os.path.join(root, "data", "preprocess_models", dirname)
+
+
+def _ensure_weights(name, d):
+    _cls, repo, _dirname, conf, ckpt, _env_key = _USABLE[name]
+    if os.path.exists(os.path.join(d, conf)) and os.path.exists(
+        os.path.join(d, ckpt)
+    ):
+        return
+    root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    )
+    os.environ.setdefault("HF_HOME", os.path.join(root, "data", "hf_cache"))
+    from huggingface_hub import hf_hub_download
+
+    os.makedirs(d, exist_ok=True)
+    sub = _REPO_SUBDIRS.get(name, "").strip("/")
+    if sub:
+        # For repos that keep weights in a subdirectory, download into the
+        # parent when our default dir is already named after that subdir so
+        # the files land directly in `d` (custom env dirs get files copied
+        # into `d` too).
+        norm_d = os.path.normpath(d)
+        base = (
+            os.path.dirname(norm_d)
+            if os.path.basename(norm_d).lower() == sub.lower()
+            else norm_d
+        )
+        for fn in (conf, ckpt):
+            got = hf_hub_download(repo, f"{sub}/{fn}", local_dir=base)
+            dst = os.path.join(d, fn)
+            if os.path.exists(dst):
+                continue
+            try:
+                os.replace(got, dst)
+            except OSError:
+                import shutil
+
+                shutil.copy2(got, dst)
+    else:
+        for fn in (conf, ckpt):
+            hf_hub_download(repo, fn, local_dir=d)
+
+
+def _load_model(name):
+    models = resolve_facade_hook("_models", _models)
+    lock = resolve_facade_hook("_models_lock", _models_lock)
+    with lock:
+        if name in models:
+            return models[name]
+        import inspect
+
+        import torch
+        import yaml
+
+        cls_name, _repo, _dirname, conf, ckpt, _env_key = _USABLE[name]
+        if cls_name == "BSRoformer":
+            from backend.services.roformer.msst_bs_roformer import BSRoformer as cls
+        else:
+            from backend.services.roformer.msst_mel_band_roformer import MelBandRoformer as cls
+
+        d = _model_dir(name)
+        _ensure_weights(name, d)
+        print(f"[karaoke-sep] loading {name} weights from {d}", flush=True)
+        with open(os.path.join(d, conf), encoding="utf-8") as f:
+            cfg = yaml.load(f, Loader=yaml.UnsafeLoader)
+        chunk = int((cfg.get("audio") or {}).get("chunk_size") or 352800)
+        mc = dict(cfg["model"])
+        params = inspect.signature(cls.__init__).parameters
+        kwargs = {k: v for k, v in mc.items() if k in params}
+        model = cls(**kwargs).eval()
+        raw = torch.load(
+            os.path.join(d, ckpt),
+            map_location="cpu", weights_only=False,
+        )
+        sd = raw.get("state_dict", raw) if isinstance(raw, dict) else raw
+        missing, unexpected = model.load_state_dict(sd, strict=False)
+        if missing or unexpected:
+            raise RuntimeError(
+                f"{name} load mismatch: missing={len(missing)} unexpected={len(unexpected)}"
+            )
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = model.to(device)
+        models[name] = (model, device, chunk)
+        print(
+            f"[karaoke-sep] {name} model ready on {device} (chunk {chunk})",
+            flush=True,
+        )
+        return models[name]

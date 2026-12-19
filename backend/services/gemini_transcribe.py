@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-from backend.services.cohere_config import GEMINI_TRANSCRIBE_MODEL
+from backend.services.asr_config import GEMINI_TRANSCRIBE_MODEL
 
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 _GEMINI_UPLOAD_URL = "https://generativelanguage.googleapis.com/upload/v1beta/files"
