@@ -185,14 +185,15 @@ cython_debug/
 next_up.txt
 play_counts.json
 play_counts.json.tmp
+queue_added.json
 vr_calibration.json.tmp
 qrcodes/*.png
 vr_calibration.json
 .spotify_user_token_cache
 tools/*.exe
 tools/bgutil-pot-provider/
-data/preprocess_cache/
-data/preprocess_models/
-data/hf_cache/
+# Local app data, caches, test audio and temporary output
+data/
+_tmp_diffq/
+*.tmp
 preprocess_offsets.json
-preprocess_offsets.json.tmp
