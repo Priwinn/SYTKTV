@@ -3,7 +3,10 @@
   "name": "SYTKTV Lyrics",
   "version": "0.1.0",
   "description": "Synced LRCLIB/YouTube-CC lyrics overlay for YouTube (part of SYTKTV).",
-  "permissions": ["storage", "activeTab"],
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_title": "SYTKTV Lyrics"
@@ -17,8 +20,23 @@
   ],
   "content_scripts": [
     {
-      "matches": ["*://*.youtube.com/*", "*://youtu.be/*"],
-      "js": ["lyrics.js", "romanization_data.js", "romanization.js", "content.js"],
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://youtu.be/*"
+      ],
+      "js": [
+        "lyrics_parse.js",
+        "lyrics_lrclib.js",
+        "lyrics_cc.js",
+        "lyrics_llm.js",
+        "lyrics.js",
+        "romanization_data.js",
+        "romanization.js",
+        "content_state.js",
+        "content_controls.js",
+        "content_render.js",
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]
