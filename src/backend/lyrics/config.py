@@ -4,8 +4,9 @@ import fnmatch
 import os
 
 
-DEFAULT_LLM_CORRECT_MODEL = "gemini-4-hydrogen"
+DEFAULT_LLM_CORRECT_MODEL = "gemini-helium"
 LLM_CORRECTION_DEFAULT_CHAIN = (
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
@@ -19,6 +20,7 @@ LLM_REF_DEFAULT_CHAIN = (
 )
 DEFAULT_LLM_PARSE_MODEL = "gemini-3.5-flash-lite"
 _LEGACY_LLM_CORRECT_DEFAULT = "gemini-3.5-flash"
+_LEGACY_LLM_CORRECT_DEFAULTS = ("gemini-3.5-flash", "gemini-4-hydrogen")
 
 _DEFAULT_RPM = 5
 _DEFAULT_RPD = 20
@@ -74,6 +76,10 @@ def _llm_asr_cc_enabled():
     return _env_flag("SYTKTV_LLM_ASR_CC", "1")
 
 
+def _is_legacy_correction_default(model):
+    return _sanitize_api_key(model) in _LEGACY_LLM_CORRECT_DEFAULTS
+
+
 def _llm_correction_models(with_reference=False):
     out = []
     if with_reference:
@@ -96,9 +102,9 @@ def _llm_correction_models(with_reference=False):
         ] if raw_list else list(LLM_CORRECTION_DEFAULT_CHAIN)
 
         override = _sanitize_api_key(os.getenv("SYTKTV_LLM_CORRECT_MODEL", ""))
-        # Older versions saved the old default back to .env on quit; ignore it
-        # so the new priority chain takes effect.
-        if override == _LEGACY_LLM_CORRECT_DEFAULT:
+        # Older versions saved previous defaults back to .env on quit; ignore
+        # them so the current priority chain takes effect.
+        if _is_legacy_correction_default(override):
             override = ""
         candidates = ([override] if override else []) + chain
     for m in candidates:

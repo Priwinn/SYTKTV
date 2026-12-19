@@ -177,7 +177,7 @@ def build_advanced_card(menu) -> QFrame:
     try:
         model_init = str(menu.player.get_llm_correct_model())
     except Exception:
-        model_init = "gemini-4-hydrogen"
+        model_init = "gemini-helium"
     menu._model_entry, cap_model = menu._make_field(
         grid, 1, 2, "AI Model", "entry", model_init,
     )

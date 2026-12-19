@@ -37,20 +37,34 @@ class LlmModelTests(unittest.TestCase):
     def test_correction_chain_priority(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("SYTKTV_LLM_CORRECT_MODEL", None)
+            os.environ.pop("SYTKTV_LLM_CORRECT_MODELS", None)
             os.environ.pop("SYTKTV_LLM_MODEL", None)
             self.assertEqual(
                 llm._llm_correction_models(),
                 [
+                    "gemini-helium",
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
                     "gemini-3.6-flash",
                     "gemini-3.5-flash-lite",
                 ],
             )
+            self.assertEqual(
+                llm._llm_correction_models(with_reference=True),
+                [
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemini-3.8-flash",
+                    "gemini-4-hydrogen",
+                ],
+            )
 
     def test_legacy_default_ignored(self):
-        with mock.patch.dict(os.environ, {"SYTKTV_LLM_CORRECT_MODEL": "gemini-3.5-flash"}):
-            self.assertEqual(llm._llm_correction_models()[0], "gemini-4-hydrogen")
+        for legacy in ("gemini-3.5-flash", "gemini-4-hydrogen"):
+            with mock.patch.dict(
+                os.environ, {"SYTKTV_LLM_CORRECT_MODEL": legacy}
+            ):
+                self.assertEqual(llm._llm_correction_models()[0], "gemini-helium")
 
     def test_parse_uses_flash_lite_only(self):
         seen = []
@@ -92,7 +106,7 @@ class LlmModelTests(unittest.TestCase):
                     model, text = llm._gemini_json_generate("test")
         self.assertEqual(model, "gemini-3.8-flash")
         self.assertTrue(text)
-        self.assertIn("gemini-4-hydrogen", seen[0])
+        self.assertIn("gemini-helium", seen[0])
 
 
 if __name__ == "__main__":
