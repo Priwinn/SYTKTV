@@ -1,11 +1,20 @@
 """Lyrics line parsing (LRC/VTT/CC), word grouping, karaoke text and banner events."""
 import re
 
+from backend.lyrics.diarization import (
+    line_speaker,
+    uniform_speaker,
+    word_speaker,
+)
 from backend.lyrics.render.fonts import (
     _char_script,
     _font_spec,
     _line_font_key,
     _text_width,
+)
+from backend.lyrics.render.speakers import (
+    speaker_karaoke_override,
+    speaker_theme,
 )
 
 def _lrc_enhanced_lines(text):
@@ -135,7 +144,8 @@ def _words_to_lines(words):
             gap = w["start"] - cur[-1]["end"]
             dur = w["end"] - cur[0]["start"]
             chars = sum(len(x["text"]) + 1 for x in cur)
-            if gap > 0.7 or dur > 6.5 or chars > 48:
+            speaker_changed = word_speaker(w) != word_speaker(cur[-1])
+            if gap > 0.7 or dur > 6.5 or chars > 48 or speaker_changed:
                 grouped.append(cur)
                 cur = []
         cur.append(w)
@@ -150,7 +160,8 @@ def _words_to_lines(words):
         end = float(line[-1]["end"])
         if li + 1 < len(grouped):
             nxt = float(grouped[li + 1][0]["start"])
-            end = min(end + 0.5, nxt) if nxt > end else end + 0.3
+            if nxt > end:
+                end = min(end + 0.5, nxt)
         else:
             end = end + 0.5
         _all = "".join(w["text"] for w in line)
@@ -162,27 +173,58 @@ def _words_to_lines(words):
             _fam = "zh"
         else:
             _fam = None
-        out.append({
+        words_out = []
+        for w in line:
+            wd = {
+                "text": w["text"],
+                "start": float(w["start"]),
+                "end": float(w["end"]),
+            }
+            sp = word_speaker(w)
+            if sp:
+                wd["speaker"] = sp
+            words_out.append(wd)
+        entry = {
             "start": start,
             "end": max(end, start + 0.5),
             "text": _join_cjk_words(line, _fam)[0],
-            "words": [
-                {"text": w["text"], "start": float(w["start"]), "end": float(w["end"])}
-                for w in line
-            ],
-        })
+            "words": words_out,
+        }
+        line_sp = uniform_speaker(words_out)
+        if line_sp:
+            entry["speaker"] = line_sp
+        out.append(entry)
     return out
 
-def _karaoke_current_text(line):
-    """Full-size karaoke text for the current-line segment."""
+def _karaoke_current_text(line, speaker_themes=None):
+    """Full-size karaoke text for the current-line segment.
+
+    When ``speaker_themes`` is supplied, each word receives its speaker's
+    ASS primary/secondary/border colour overrides (so mixed-speaker lines
+    are colored word by word).
+    """
     words = line.get("words") or []
     start = float(line["start"])
     end = float(line["end"])
+    default_speaker = line_speaker(line)
+
+    def _tag(dur_cs, speaker):
+        style = ""
+        if speaker_themes:
+            style = speaker_karaoke_override(
+                speaker_theme(speaker_themes, speaker)
+            )
+        return "{\\kf%d%s}" % (dur_cs, style)
+
     if words:
         first_start = float(words[0]["start"])
         parts = []
         if first_start - start > 0.01:
-            parts.append("{\\kf%d} " % max(1, int(round((first_start - start) * 100))))
+            first_speaker = word_speaker(words[0]) or default_speaker
+            parts.append(
+                _tag(max(1, int(round((first_start - start) * 100))), first_speaker)
+                + " "
+            )
         prev_end = first_start
         for wi, w in enumerate(words):
             dur_cs = max(1, int(round((float(w["end"]) - prev_end) * 100)))
@@ -193,11 +235,13 @@ def _karaoke_current_text(line):
                     cur_t = w["text"]
                     sep = "" if (prev_t and cur_t and _is_nospace_char(prev_t[-1]) and _is_nospace_char(cur_t[0])) else " "
                 parts.append(sep)
-            parts.append("{\\kf%d}%s" % (dur_cs, _escape_ass_text(w["text"])))
+            speaker = word_speaker(w) or default_speaker
+            parts.append(_tag(dur_cs, speaker) + _escape_ass_text(w["text"]))
             prev_end = float(w["end"])
         return "".join(parts)
-    return "{\\kf%d}%s" % (
-        max(1, int(round((end - start) * 100))), _escape_ass_text(line["text"]))
+    return _tag(
+        max(1, int(round((end - start) * 100))), default_speaker
+    ) + _escape_ass_text(line["text"])
 
 def _cc_to_lines(data):
     """YouTube json3 captions -> structured lines (one per caption event,

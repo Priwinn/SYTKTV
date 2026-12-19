@@ -4,10 +4,10 @@ from .. import common
 
 
 def transcribe_with_gemini(wav, song_prefs, asr_lock):
-    """Run Gemini Transcribe 1 on wav and return words.
+    """Run diarized Gemini Transcribe 1 on wav and return words.
 
-    Raises on import/API failure or empty output so the caller can fall
-    back to Cohere 2.
+    Each word may carry the API's ``speakerLabel`` in ``speaker``. Raises on
+    import/API failure or empty output so the caller can fall back to Cohere 2.
     """
     from backend.services.gemini_transcribe import (
         transcribe_words as gemini_transcribe_words,
@@ -32,7 +32,9 @@ def transcribe_with_gemini(wav, song_prefs, asr_lock):
                 _bases.append("en")
             lang_hints = _bases
     with asr_lock:
-        words = gemini_transcribe_words(wav, language_codes=lang_hints)
+        words = gemini_transcribe_words(
+            wav, language_codes=lang_hints, diarization=True
+        )
     if not words:
         raise RuntimeError("Gemini Transcribe 1 returned no words")
     return words

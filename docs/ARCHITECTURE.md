@@ -26,8 +26,9 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
   autoplay/position sync, capture controls, VR controls and desktop Spotify API.
   - `playback/mpv/`: mpv discovery, stem engine and synced player
 - `src/backend/lyrics/`: LLM config/quota/Gemini client, metadata parsing, ASR
-  correction and timestamp alignment, plus `lyrics/render/` for lyric
-  parsing/ruby/fonts/ASS/subtitle selection.
+  correction and timestamp alignment, speaker/diarization helpers, plus
+  `lyrics/render/` for lyric parsing/ruby/fonts/gender-aware speaker
+  palettes/overlap lanes/ASS/subtitle selection.
 - `src/backend/services/`:
   - `preprocess/`: cache, worker, download, POT server, stems, ASR providers,
     lyrics pipeline and public `PreprocessManager` facade

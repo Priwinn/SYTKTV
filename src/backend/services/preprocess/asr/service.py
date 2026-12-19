@@ -137,7 +137,8 @@ class AsrServiceMixin:
 
         Uses the ASR model selected in Advanced / SYTKTV_COHERE_MODEL:
         Cohere 2, Cohere 2 Nano, or Gemini Transcribe 1. Gemini Transcribe 1
-        falls back to Cohere 2 if the API call fails or returns no words.
+        requests speaker diarization (words carry optional ``speaker`` labels)
+        and falls back to Cohere 2 if the API call fails or returns no words.
         Uses video.mp4 by default or audio_path for audio-only entries
         (Spotify cable captures). Serialized by _asr_lock so YouTube and
         Spotify workers don't run ASR concurrently.

@@ -15,6 +15,15 @@ from backend.lyrics.asr_text import (
     _norm_script_text,
     _zh_to_simplified,
 )
+from backend.lyrics.diarization import (
+    canonical_speaker,
+    clean_speaker,
+    clean_speaker_gender,
+    known_speakers_from_words,
+    line_speaker,
+    uniform_speaker,
+    word_speaker,
+)
 from backend.services.lyrics_render import _join_cjk_words
 
 
@@ -58,7 +67,8 @@ def _split_overlong_line_words(line_words, lang_base):
     pause_groups = []
     cur = [line_words[0]]
     for w in line_words[1:]:
-        if float(w["start"]) - float(cur[-1]["end"]) > 0.65:
+        speaker_changed = word_speaker(w) != word_speaker(cur[-1])
+        if float(w["start"]) - float(cur[-1]["end"]) > 0.65 or speaker_changed:
             pause_groups.append(cur)
             cur = [w]
         else:
@@ -114,36 +124,86 @@ def _build_structured_line(line_words, lang_base, next_start=None):
     start = float(line_words[0]["start"])
     end = float(line_words[-1]["end"])
     if next_start is not None:
-        end = min(end + 0.5, next_start) if next_start > end else end + 0.3
+        if next_start > end:
+            end = min(end + 0.5, next_start)
     else:
         end = end + 0.5
-    return {
+    words_out = []
+    for w in line_words:
+        wd = {
+            "text": w["text"],
+            "start": float(w["start"]),
+            "end": float(w["end"]),
+        }
+        sp = word_speaker(w)
+        if sp:
+            wd["speaker"] = sp
+        words_out.append(wd)
+    entry = {
         "start": round(start, 3),
         "end": round(max(end, start + 0.5), 3),
         "text": _join_cjk_words(line_words, fam)[0],
-        "words": [
-            {
-                "text": w["text"],
-                "start": float(w["start"]),
-                "end": float(w["end"]),
-            }
-            for w in line_words
-        ],
+        "words": words_out,
     }
+    line_sp = uniform_speaker(words_out)
+    if line_sp:
+        entry["speaker"] = line_sp
+    return entry
 
 
 def _asr_map_corrected_lines(
-    corrected_lines, input_lines, orig_words, duration, language, lrc_text=None
+    corrected_lines,
+    input_lines,
+    orig_words,
+    duration,
+    language,
+    lrc_text=None,
+    speaker_genders=None,
 ):
     """Map LLM-corrected lines onto ASR word timestamps while preserving
     line boundaries via ``source_ids``.
 
     Returns ``(words, lines)`` where ``words`` is the flat monotonic list for
     ``transcript.json`` and ``lines`` is the structured list for
-    ``lines_asr.json``.
+    ``lines_asr.json``. Optional diarization ``speaker`` labels are inherited
+    from aligned ASR words and fall back to validated line/neighbour labels;
+    validated ``speaker_genders`` guesses are attached to each structured line.
     """
     lang_base = _asr_lang_base(language)
     n_in = len(input_lines or [])
+    known = known_speakers_from_words(orig_words)
+    for il in input_lines or []:
+        sp = line_speaker(il)
+        if sp and sp not in known:
+            known.append(sp)
+    genders = {}
+    for label, gender in (speaker_genders or {}).items():
+        canonical = canonical_speaker(label, known)
+        normalized = clean_speaker_gender(gender)
+        if canonical and normalized:
+            genders[canonical] = normalized
+
+    def _attach_genders(lines):
+        for line in lines or []:
+            if not isinstance(line, dict):
+                continue
+            sp = clean_speaker(line.get("speaker"))
+            gender = genders.get(sp) if sp else ""
+            if gender:
+                line["speaker_gender"] = gender
+        return lines
+
+    def _corr_item(cl, text):
+        item = {
+            "text": text,
+            "start": cl.get("start"),
+            "end": cl.get("end"),
+        }
+        sp = clean_speaker(cl.get("speaker"))
+        if sp:
+            item["speaker"] = sp
+        return item
+
     has_ids = bool(corrected_lines) and all(
         isinstance(line.get("source_ids"), list) for line in corrected_lines
     )
@@ -153,7 +213,8 @@ def _asr_map_corrected_lines(
         )
         from backend.services.lyrics_render import _words_to_lines
 
-        return words, (_words_to_lines(words) if words else None)
+        lines = _words_to_lines(words) if words else None
+        return words, _attach_genders(lines)
 
     lrc_norm = _norm_script_text(lrc_text or "")
 
@@ -169,7 +230,7 @@ def _asr_map_corrected_lines(
         if not text:
             continue
         if not sids:
-            groups.append({"sids": [], "items": [{"text": text, "start": cl.get("start"), "end": cl.get("end")}]})
+            groups.append({"sids": [], "items": [_corr_item(cl, text)]})
             continue
         if groups:
             last_anchored = next(
@@ -185,11 +246,7 @@ def _asr_map_corrected_lines(
                         last_anchored["sids"] = sorted(
                             set(last_anchored["sids"]) | set(sids)
                         )
-                        last_anchored["items"].append({
-                            "text": text,
-                            "start": cl.get("start"),
-                            "end": cl.get("end"),
-                        })
+                        last_anchored["items"].append(_corr_item(cl, text))
                         continue
                 if cur_min < prev_max:
                     # Significantly non-monotonic ids: fall back to global alignment.
@@ -198,8 +255,9 @@ def _asr_map_corrected_lines(
                     )
                     from backend.services.lyrics_render import _words_to_lines
 
-                    return words, (_words_to_lines(words) if words else None)
-        groups.append({"sids": sids, "items": [{"text": text, "start": cl.get("start"), "end": cl.get("end")}]})
+                    lines = _words_to_lines(words) if words else None
+                    return words, _attach_genders(lines)
+        groups.append({"sids": sids, "items": [_corr_item(cl, text)]})
 
     if not groups:
         return [], None
@@ -244,9 +302,16 @@ def _asr_map_corrected_lines(
                 continue
             grp_tokens = []
             grp_spans = []
+            grp_line_speakers = []
             ls_pool = float(pool_words[0]["start"])
             end_anchor_idx = max(pool_start, min(lookahead_hi - 1, raw_hi - 1))
             le_pool = float(flat_orig[end_anchor_idx]["end"])
+            src_speakers = []
+            for sid in grp["sids"]:
+                sp = line_speaker(input_lines[sid])
+                if sp and sp not in src_speakers:
+                    src_speakers.append(sp)
+            src_fallback = src_speakers[0] if len(src_speakers) == 1 else ""
             for it in grp["items"]:
                 toks = _asr_tokenize_line(it["text"], lang_base)
                 if not toks:
@@ -254,6 +319,8 @@ def _asr_map_corrected_lines(
                 a = len(grp_tokens)
                 grp_tokens.extend(toks)
                 grp_spans.append((a, len(grp_tokens), ls_pool, le_pool))
+                item_sp = canonical_speaker(it.get("speaker"), known)
+                grp_line_speakers.append(item_sp or src_fallback or None)
             if not grp_tokens:
                 continue
             mapped, matched_rel_end = _align_tokens_to_words(
@@ -263,6 +330,7 @@ def _asr_map_corrected_lines(
                 duration=duration,
                 line_spans=grp_spans,
                 return_orig_end=True,
+                line_speakers=grp_line_speakers,
             )
             if matched_rel_end > 0:
                 orig_cursor = max(orig_cursor, pool_start + matched_rel_end)
@@ -278,12 +346,23 @@ def _asr_map_corrected_lines(
                 if per_line_words
                 else 0.0
             )
+            prev_speaker = (
+                word_speaker(per_line_words[-1][-1])
+                if per_line_words and per_line_words[-1]
+                else ""
+            )
             next_start = None
+            next_speaker = ""
             for ng in groups[gi + 1:]:
                 if ng["sids"]:
                     nw = input_lines[ng["sids"][0]].get("words") or []
                     if nw:
                         next_start = float(nw[0]["start"])
+                        if not next_speaker:
+                            for sid in ng["sids"]:
+                                next_speaker = line_speaker(input_lines[sid])
+                                if next_speaker:
+                                    break
                         break
             if duration and float(duration) > 0:
                 dur_f = float(duration)
@@ -292,6 +371,9 @@ def _asr_map_corrected_lines(
                 toks = _asr_tokenize_line(it["text"], lang_base)
                 if not toks:
                     continue
+                restored_sp = canonical_speaker(it.get("speaker"), known)
+                if not restored_sp:
+                    restored_sp = prev_speaker or next_speaker
                 try:
                     ls = float(it.get("start") or prev_end)
                     le = float(it.get("end") or (ls + max(0.5, 0.25 * len(toks))))
@@ -314,13 +396,18 @@ def _asr_map_corrected_lines(
                 lw = []
                 for off, t in enumerate(toks):
                     d = span * weights[off] / tot
-                    lw.append({
+                    word = {
                         "text": t,
                         "start": round(cur, 3),
                         "end": round(cur + d, 3),
-                    })
+                    }
+                    if restored_sp:
+                        word["speaker"] = restored_sp
+                    lw.append(word)
                     cur += d
                 prev_end = le
+                if restored_sp:
+                    prev_speaker = restored_sp
                 per_line_words.extend(_split_overlong_line_words(lw, lang_base))
 
     # Enforce strict monotonic starts across lines (+ Simplified Chinese for zh).
@@ -342,6 +429,9 @@ def _asr_map_corrected_lines(
             prev_st = st
             wtxt = _zh_to_simplified(w["text"]) if lang_base == "zh" else w["text"]
             nw = {"text": wtxt, "start": round(st, 3), "end": round(en, 3)}
+            sp = word_speaker(w)
+            if sp:
+                nw["speaker"] = sp
             cleaned.append(nw)
             flat_words.append(nw)
         if cleaned:
@@ -355,4 +445,4 @@ def _asr_map_corrected_lines(
             else None
         )
         out_lines.append(_build_structured_line(lw, lang_base, next_start=nxt_s))
-    return flat_words, out_lines
+    return flat_words, _attach_genders(out_lines)

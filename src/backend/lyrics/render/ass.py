@@ -1,6 +1,7 @@
 """ASS subtitle event generation, dialogue formatting and file writing."""
 import math
 
+from backend.lyrics.diarization import line_speaker
 from backend.lyrics.render.fonts import _font_spec, _line_font_key, _text_width
 from backend.lyrics.render.lines import (
     _despace_cjk_text,
@@ -8,11 +9,20 @@ from backend.lyrics.render.lines import (
     _join_cjk_words,
     _karaoke_current_text,
 )
+from backend.lyrics.render.overlap import overlap_cluster_layout
 from backend.lyrics.render.ruby import (
     _RUBY_FS,
     _RUBY_FS_ZH,
     _expand_line_for_ruby,
     _romanized_line,
+)
+from backend.lyrics.render.speakers import (
+    build_speaker_themes,
+    preview_style_override,
+    retained_style_override,
+    speaker_at_time,
+    speaker_karaoke_override,
+    speaker_theme,
 )
 
 _ASS_BASE_MARGIN_V = 80
@@ -46,6 +56,10 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
     animates up one slot over 350ms: next -> current (growing to full
     size), current -> prev (mode 3, shrinking/fading). Non-main
     segments are smaller and semi-transparent.
+    Speaker-labelled lines/words use per-speaker palette overrides for the
+    base font, karaoke highlight and outline/border. Lines that overlap in
+    time (simultaneous speakers) are placed in separate lanes and keep their
+    own karaoke highlighting active concurrently.
     Events: (start, end, text, karaoke, margin_v).
     """
     events = []
@@ -97,6 +111,20 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
             expanded.append(nl)
             ruby_per_line.append(spans)
         lines = expanded
+
+    speaker_themes = build_speaker_themes(lines)
+
+    def _theme_for_speaker(label):
+        return speaker_theme(speaker_themes, label)
+
+    def _theme_for_line(line_obj):
+        return _theme_for_speaker(line_speaker(line_obj))
+
+    def _static_style(line_obj, kind):
+        theme = _theme_for_line(line_obj)
+        if kind == "preview":
+            return preview_style_override(theme)
+        return retained_style_override(theme)
 
     # Per-line font size: CJK lines shrink-to-fit so they render on one
     # visual line (ruby positions are computed from unwrapped widths).
@@ -164,6 +192,7 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         if mode >= 3:
             for _i in range(n - 1):
                 top_y[_i] = mid_y[_i + 1] - footprints[_i + 1] - slot_gap
+    cluster_y, own_ends = overlap_cluster_layout(lines, footprints, y_bottom, slot_gap)
 
     def _ruby_events(i, seg_start, seg_end, y_from, y_to, moving, kind):
         if not ruby_per_line or not ruby_per_line[i]:
@@ -209,15 +238,23 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
                 else:
                     tag = "\\pos(%d,%d)" % (cx, y_from - dy)
                 esc = _escape_ass_text(sub_reading)
+                span_speaker = speaker_at_time(
+                    lines[i], (sts + ste) / 2.0, line_speaker(lines[i])
+                )
+                theme = _theme_for_speaker(span_speaker)
                 if kind == "current":
                     lead = max(0, int(round((sts - seg_start) * 100)))
                     dur = max(1, int(round((ste - sts) * 100)))
                     body_txt = ("{\\kf%d} " % lead if lead > 1 else "") + "{\\kf%d}%s" % (dur, esc)
-                    txt = "{%s\\fn%s\\fs%d\\alpha&H26&}%s" % (tag, fam, ruby_fs, body_txt)
+                    style = speaker_karaoke_override(theme)
+                    txt = "{%s\\fn%s\\fs%d%s\\alpha&H26&}%s" % (
+                        tag, fam, ruby_fs, style, body_txt)
                 elif kind == "retained":
-                    txt = "{%s\\fn%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (tag, fam, ruby_fs, esc)
+                    txt = "{%s\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
+                        tag, fam, ruby_fs, retained_style_override(theme), esc)
                 else:  # preview
-                    txt = "{%s\\fn%s\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (tag, fam, ruby_fs, esc)
+                    txt = "{%s\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
+                        tag, fam, ruby_fs, preview_style_override(theme), esc)
                 out.append((seg_start, seg_end, txt, True, 0))
         return out
 
@@ -228,16 +265,31 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         fname = _font_spec(_line_font_key(line["text"], script_family))[0]
         if romanize == "only" and script_family == "zh":
             fname = "Yu Gothic"  # romanized display text in the previous sans
+        line_style = speaker_karaoke_override(_theme_for_line(line))
         # Preview segment: static in the bottom (next) slot during the
         # previous line (mode >= 2). Absolute \pos, no margins — wrapped
         # lines anchor-grow cleanly from the slot baseline.
-        if mode >= 2 and i > 0:
+        if mode >= 2 and i > 0 and (i - 1) not in cluster_y:
             ps = float(lines[i - 1]["start"])
             if ps < start - 0.05:
-                text = "{\\pos(%d,%d)\\fn%s\\fs%d\\1c&H00FFFFFF\\alpha&H99&}%s" % (
-                    play_x, y_bottom, fname, line_fs[i], body)
+                text = "{\\pos(%d,%d)\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
+                    play_x, y_bottom, fname, line_fs[i],
+                    _static_style(line, "preview"), body)
                 events.append((ps, start, text, True, 0))
                 events.extend(_ruby_events(i, ps, start, y_bottom, y_bottom, False, "preview"))
+        # Overlapping lines (simultaneous speakers) get their own lane and
+        # keep full karaoke highlighting for their natural duration instead
+        # of being cut off at the next line's start.
+        if i in cluster_y:
+            seg_end = own_ends[i]
+            cur_text = _karaoke_current_text(line, speaker_themes)
+            tag = "\\pos(%d,%d)\\fn%s\\fs%d%s" % (
+                play_x, cluster_y[i], fname, line_fs[i], line_style)
+            events.append((start, seg_end, "{%s}%s" % (tag, cur_text), True, 0))
+            events.extend(_ruby_events(
+                i, start, seg_end, cluster_y[i], cluster_y[i], False, "current"
+            ))
+            continue
         # Current segment: held through the gap until the next line
         # starts (capped +4s for word-timed lines, mirroring the
         # extension's display-window blanking); scrolls up from the
@@ -246,13 +298,15 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         if line.get("words"):
             seg_end = min(seg_end, end + 4.0)
         seg_end = max(seg_end, end, start + 0.5)
-        cur_text = _karaoke_current_text(line)
+        cur_text = _karaoke_current_text(line, speaker_themes)
         if mode >= 2 and i > 0:
             move = "\\move(%d,%d,%d,%d,0,%d)" % (
                 play_x, y_bottom, play_x, mid_y[i], shift_ms)
-            cur_text = "{%s\\fn%s\\fs%d}%s" % (move, fname, line_fs[i], cur_text)
+            cur_text = "{%s\\fn%s\\fs%d%s}%s" % (
+                move, fname, line_fs[i], line_style, cur_text)
         else:
-            cur_text = "{\\pos(%d,%d)\\fn%s\\fs%d}%s" % (play_x, mid_y[i], fname, line_fs[i], cur_text)
+            cur_text = "{\\pos(%d,%d)\\fn%s\\fs%d%s}%s" % (
+                play_x, mid_y[i], fname, line_fs[i], line_style, cur_text)
         events.append((start, seg_end, cur_text, True, 0))
         if mode >= 2 and i > 0:
             events.extend(_ruby_events(i, start, seg_end, y_bottom, mid_y[i], True, "current"))
@@ -261,13 +315,14 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         # Retained segment: from the next line's start, scrolls from the
         # current slot to the top slot over 350ms, then sits faded until
         # the following line starts (mode >= 3).
-        if mode >= 3 and i + 1 < n:
+        if mode >= 3 and i + 1 < n and (i + 1) not in cluster_y:
             rs = float(lines[i + 1]["start"])
             re_ = float(lines[i + 2]["start"]) if i + 2 < n else float(lines[i + 1]["end"])
             if re_ > rs + 0.05:
                 move = "\\move(%d,%d,%d,%d,0,%d)" % (
                     play_x, mid_y[i], play_x, top_y[i], shift_ms)
-                text = "{%s\\fn%s\\fs%d\\1c&H00FFA95A\\alpha&H99&}%s" % (move, fname, line_fs[i], body)
+                text = "{%s\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
+                    move, fname, line_fs[i], _static_style(line, "retained"), body)
                 events.append((rs, re_, text, True, 0))
                 events.extend(_ruby_events(i, rs, re_, mid_y[i], top_y[i], True, "retained"))
     events.sort(key=lambda e: e[0])

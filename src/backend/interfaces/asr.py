@@ -17,4 +17,5 @@ class AsrProvider(Protocol):
         audio_path: str,
         *,
         language: str | None = None,
+        diarization: bool = True,
     ) -> list[WordTimestamp]: ...

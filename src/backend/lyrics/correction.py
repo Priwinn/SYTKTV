@@ -13,6 +13,13 @@ from backend.lyrics.correction_prompt import (
     _LLM_ASR_CORRECT_PROMPT,
     _LLM_ASR_RESPONSE_SCHEMA,
 )
+from backend.lyrics.diarization import (
+    canonical_speaker,
+    clean_speaker,
+    clean_speaker_gender,
+    collect_speakers,
+    known_speakers_from_words,
+)
 from backend.services.lyrics_metadata import _detect_song_language
 
 
@@ -126,15 +133,18 @@ def _llm_correct_asr_words(
         except Exception:
             dur = None
 
-    inp = [
-        {
+    inp = []
+    for line in input_lines:
+        entry = {
             "id": line["id"],
             "start": round(float(line["start"]), 2),
             "end": round(float(line["end"]), 2),
             "text": str(line["text"]),
         }
-        for line in input_lines
-    ]
+        sp = clean_speaker(line.get("speaker"))
+        if sp:
+            entry["speaker"] = sp
+        inp.append(entry)
 
     if lrc_clean:
         ref_clean = lrc_clean
@@ -254,9 +264,39 @@ def _llm_correct_asr_words(
         }
         if isinstance(line.get("source_ids"), list):
             entry["source_ids"] = line["source_ids"]
+        sp = clean_speaker(line.get("speaker"))
+        if sp:
+            entry["speaker"] = sp
         corrected_lines.append(entry)
     if not corrected_lines:
         return None
+
+    known = known_speakers_from_words(words)
+    for label in collect_speakers(input_lines):
+        if label not in known:
+            known.append(label)
+    gender_guesses = {}
+
+    def _add_gender(label, gender):
+        canonical = canonical_speaker(label, known)
+        normalized = clean_speaker_gender(gender)
+        if canonical and normalized and canonical not in gender_guesses:
+            gender_guesses[canonical] = normalized
+
+    raw_genders = data.get("speaker_genders") if isinstance(data, dict) else None
+    if isinstance(raw_genders, dict):
+        for label, gender in raw_genders.items():
+            _add_gender(label, gender)
+    elif isinstance(raw_genders, list):
+        for item in raw_genders:
+            if not isinstance(item, dict):
+                continue
+            _add_gender(
+                item.get("speaker")
+                or item.get("speakerLabel")
+                or item.get("label"),
+                item.get("gender"),
+            )
 
     corrected_words, structured_lines = _asr_map_corrected_lines(
         corrected_lines,
@@ -265,6 +305,7 @@ def _llm_correct_asr_words(
         dur,
         language,
         lrc_text=ref_clean,
+        speaker_genders=gender_guesses,
     )
     if not corrected_words:
         return None
@@ -286,6 +327,7 @@ def _llm_correct_asr_words(
         usage_meta["used_lrc"] = bool(lrc_clean)
         usage_meta["used_cc"] = bool(cc_clean and not lrc_clean)
         usage_meta["ref_kind"] = ref_kind
+        usage_meta["speaker_genders"] = dict(gender_guesses)
         return corrected_words, structured_lines, usage_meta
     return corrected_words, structured_lines
 

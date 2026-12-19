@@ -1,8 +1,10 @@
-"""Gemini Transcribe 1 API ASR with word timestamps.
+"""Gemini Transcribe 1 API ASR with word timestamps and speaker diarization.
 
 Uploads a WAV file via the Gemini Files API and requests ``gemini-transcribe-1``
-with ``wordTimestamp: true``. Returns words in the same shape as the local
-Cohere ASR path: ``[{"text": str, "start": float, "end": float}, ...]``.
+with ``wordTimestamp: true`` and (by default) ``diarization: true``. Returns
+words in the same shape as the local Cohere ASR path:
+``[{"text": str, "start": float, "end": float, "speaker": str}, ...]``
+(``speaker`` is omitted when the API did not return a speaker label).
 """
 
 import json
@@ -219,12 +221,37 @@ def _parse_offset(value):
     return None
 
 
+_COLLAPSE_RUN_WORDS = 12
+_COLLAPSE_MAX_SPAN_SEC = 1.0
+
+
+def _has_collapsed_timing(words):
+    """True when a run of consecutive words is implausibly squeezed together."""
+    if not words or len(words) < _COLLAPSE_RUN_WORDS:
+        return False
+    run = _COLLAPSE_RUN_WORDS
+    for start_idx in range(0, len(words) - run + 1):
+        chunk = words[start_idx:start_idx + run]
+        try:
+            span = float(chunk[-1]["end"]) - float(chunk[0]["start"])
+        except Exception:
+            continue
+        if span < _COLLAPSE_MAX_SPAN_SEC:
+            return True
+    return False
+
+
 def _parse_words(data):
     words = []
     for cand in (data.get("candidates") or [])[:1]:
         parts = ((cand.get("content") or {}).get("parts") or [])
         for part in parts:
             transcription = part.get("audioTranscription") or {}
+            part_speaker = str(
+                transcription.get("speakerLabel")
+                or part.get("speakerLabel")
+                or ""
+            ).strip()
             for item in transcription.get("words") or []:
                 text = str(item.get("word") or item.get("text") or "").strip()
                 if not text:
@@ -239,11 +266,15 @@ def _parse_words(data):
                     continue
                 if end < start:
                     end = start
-                words.append({
+                word = {
                     "text": text,
                     "start": round(float(start), 3),
                     "end": round(float(end), 3),
-                })
+                }
+                speaker = str(item.get("speakerLabel") or part_speaker or "").strip()
+                if speaker:
+                    word["speaker"] = speaker
+                words.append(word)
     words.sort(key=lambda w: (w["start"], w["end"]))
     return words
 
@@ -254,8 +285,13 @@ def transcribe_words(
     timeout=300,
     retries=3,
     language_codes=None,
+    diarization=True,
 ):
     """Transcribe ``wav_path`` with Gemini Transcribe 1 and word timestamps.
+
+    When ``diarization`` is enabled (default), the request enables speaker
+    diarization and each returned word carries the API's ``speakerLabel`` in
+    an optional ``speaker`` field.
 
     Raises GeminiTranscribeError on missing key, upload/API failure, or when
     no timestamped words are returned (so callers can fall back to Cohere).
@@ -272,6 +308,8 @@ def transcribe_words(
             wav_path, key, timeout=timeout, retries=retries
         )
         config = {"wordTimestamp": True}
+        if diarization:
+            config["diarization"] = True
         if language_codes:
             config["languageCodes"] = list(language_codes)
         body = json.dumps({
@@ -303,6 +341,8 @@ def transcribe_words(
         words = _parse_words(data)
         if not words:
             raise GeminiTranscribeError("no timestamped words returned")
+        if _has_collapsed_timing(words):
+            raise GeminiTranscribeError("collapsed word timestamps returned")
         return words
     finally:
         _delete_uploaded_file(uploaded_name, key)

@@ -1,11 +1,50 @@
 """Romanization/ruby expansion, layout and reading text helpers."""
 import re
 
+from backend.lyrics.diarization import (
+    clean_speaker,
+    clean_speaker_gender,
+    uniform_speaker,
+    word_speaker,
+)
 from backend.lyrics.render.fonts import _line_font_key, _text_width
 from backend.lyrics.render.lines import _despace_cjk_text, _join_cjk_words
 
 _RUBY_FS = 30
 _RUBY_FS_ZH = _RUBY_FS - 6  # Chinese pinyin ruby renders 6pt smaller than romaji (24 vs 30)
+
+
+def _word_copy(word, **updates):
+    out = {"text": word["text"], "start": word["start"], "end": word["end"]}
+    sp = word_speaker(word)
+    if sp:
+        out["speaker"] = sp
+    gender = clean_speaker_gender(word.get("speaker_gender"))
+    if gender:
+        out["speaker_gender"] = gender
+    out.update(updates)
+    return out
+
+
+def _line_dict(line, text, words, **extra):
+    out = {
+        "start": line["start"],
+        "end": line["end"],
+        "text": text,
+        "words": words,
+    }
+    sp = (
+        clean_speaker(line.get("speaker"))
+        or uniform_speaker(words or [])
+        or uniform_speaker(line.get("words") or [])
+    )
+    if sp:
+        out["speaker"] = sp
+    gender = clean_speaker_gender(line.get("speaker_gender"))
+    if gender:
+        out["speaker_gender"] = gender
+    out.update(extra)
+    return out
 
 def _expand_text_for_ruby_korean(text, groups, font_key="malgun", ruby_key=None, ruby_fs=None, word_ranges=None):
     """Korean ruby expansion: never insert spaces inside words. Instead,
@@ -202,7 +241,7 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
                     wtext = exp_text[char_pos[ws]:char_pos[we - 1] + 1]
                 else:
                     wtext = ""
-                nw = {"text": wtext, "start": w["start"], "end": w["end"]}
+                nw = _word_copy(w, text=wtext)
                 if wi > 0:
                     pws, pwe = ranges[wi - 1]
                     prev_end = (
@@ -228,10 +267,7 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
                     ts = ls + (ocs / total_chars) * (le - ls)
                     te = ls + ((ocs + oclen) / total_chars) * (le - ls)
                 spans.append((s, l, r, ts, te))
-            return {
-                "start": line["start"], "end": line["end"], "text": exp_text,
-                "words": new_words,
-            }, spans
+            return _line_dict(line, exp_text, new_words), spans
         display_text = line["text"]
         groups = romanize_groups(display_text, None)
         fk = _line_font_key(display_text, family)
@@ -247,9 +283,7 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
             ts = ls + (ocs / total_chars) * (le - ls)
             te = ls + ((ocs + oclen) / total_chars) * (le - ls)
             spans.append((s, l, r, ts, te))
-        return {
-            "start": line["start"], "end": line["end"], "text": exp_text, "words": None,
-        }, spans
+        return _line_dict(line, exp_text, None), spans
     if family in ("ja", "zh"):
         # Unified full-text grouping: ASR fragments rejoin into continuous
         # script so compounds (e.g. 美しく) romanize as whole words.
@@ -273,7 +307,7 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
             return orig_pos + pref[orig_pos]
 
         new_words = [
-            {"text": exp_text[_exp_idx(ws):_exp_idx(we)], "start": w["start"], "end": w["end"]}
+            _word_copy(w, text=exp_text[_exp_idx(ws):_exp_idx(we)])
             for (ws, we), w in zip(ranges, words)
         ]
         spans = []
@@ -288,10 +322,7 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
                 ts = ls + (ocs / total_chars) * (le - ls)
                 te = ls + ((ocs + oclen) / total_chars) * (le - ls)
             spans.append((s, l, r, ts, te))
-        return {
-            "start": line["start"], "end": line["end"], "text": exp_text,
-            "words": new_words or None,
-        }, spans
+        return _line_dict(line, exp_text, new_words or None), spans
     if words:
         new_words, spans, offset = [], [], 0
         for w in words:
@@ -302,12 +333,9 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
                 ruby_fs=(_RUBY_FS_ZH if family == "zh" else _RUBY_FS))
             for s, l, r in wspans:
                 spans.append((offset + s, l, r, float(w["start"]), float(w["end"])))
-            new_words.append({"text": exp_text, "start": w["start"], "end": w["end"]})
+            new_words.append(_word_copy(w, text=exp_text))
             offset += len(exp_text) + 1
-        return {
-            "start": line["start"], "end": line["end"],
-            "text": " ".join(w["text"] for w in new_words), "words": new_words,
-        }, spans
+        return _line_dict(line, " ".join(w["text"] for w in new_words), new_words), spans
     groups = romanize_groups(line["text"], mode)
     _fk = _line_font_key(line["text"], family)
     exp_text, espans, _ins = _expand_text_for_ruby(
@@ -321,9 +349,7 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
         ts = ls + (ocs / total_chars) * (le - ls)
         te = ls + ((ocs + oclen) / total_chars) * (le - ls)
         spans.append((s, l, r, ts, te))
-    return {
-        "start": line["start"], "end": line["end"], "text": exp_text, "words": None,
-    }, spans
+    return _line_dict(line, exp_text, None), spans
 
 def _romanize_text(text, mode=None, prev_text=None, next_text=None):
     """Replace each romanization group span with its reading (original
@@ -360,20 +386,15 @@ def _romanized_line(line, family=None, prev_text=None, next_text=None):
             _full_rom_ctx != _full_rom
             or re.sub(r"\s+", "", _per_word) != re.sub(r"\s+", "", _full_rom)
         ):
-            return {
-                "start": line["start"], "end": line["end"],
-                "text": _full_rom_ctx, "words": None,
-            }
+            return _line_dict(line, _full_rom_ctx, None)
     if words:
         new_words = [
-            {"text": _romanize_text(w["text"], mode), "start": w["start"], "end": w["end"]}
+            _word_copy(w, text=_romanize_text(w["text"], mode))
             for w in words
         ]
-        return {
-            "start": line["start"], "end": line["end"],
-            "text": " ".join(w["text"] for w in new_words), "words": new_words,
-        }
-    return {
-        "start": line["start"], "end": line["end"],
-        "text": _romanize_text(line["text"], mode, prev_text, next_text), "words": None,
-    }
+        return _line_dict(
+            line, " ".join(w["text"] for w in new_words), new_words
+        )
+    return _line_dict(
+        line, _romanize_text(line["text"], mode, prev_text, next_text), None
+    )

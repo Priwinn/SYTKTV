@@ -8,6 +8,14 @@ from backend.lyrics.asr_text import (
     _asr_lang_base,
     _asr_tokenize_line,
 )
+from backend.lyrics.diarization import (
+    canonical_speaker,
+    fill_missing_speakers,
+    known_speakers_from_words,
+    speaker_from_span,
+    uniform_speaker,
+    word_speaker,
+)
 from backend.services.lyrics_render import _SENTENCE_END_RE, _join_cjk_words
 
 
@@ -26,7 +34,8 @@ def _pregroup_asr_words(words):
             gap = float(w["start"]) - float(cur[-1]["end"])
             dur = float(w["end"]) - float(cur[0]["start"])
             chars = sum(len(x["text"]) + 1 for x in cur)
-            if gap > 0.7 or dur > 6.5 or chars > 48:
+            speaker_changed = word_speaker(cur[-1]) != word_speaker(w)
+            if gap > 0.7 or dur > 6.5 or chars > 48 or speaker_changed:
                 grouped.append(cur)
                 cur = []
         cur.append(w)
@@ -58,7 +67,8 @@ def _pregroup_asr_words(words):
         end = float(line[-1]["end"])
         if li + 1 < len(grouped):
             nxt = float(grouped[li + 1][0]["start"])
-            end = min(end + 0.5, nxt) if nxt > end else end + 0.3
+            if nxt > end:
+                end = min(end + 0.5, nxt)
         else:
             end = end + 0.5
         _all = "".join(w["text"] for w in line)
@@ -70,20 +80,28 @@ def _pregroup_asr_words(words):
             _fam = "zh"
         else:
             _fam = None
-        lines.append({
+        words_out = []
+        for w in line:
+            wd = {
+                "text": w["text"],
+                "start": float(w["start"]),
+                "end": float(w["end"]),
+            }
+            sp = word_speaker(w)
+            if sp:
+                wd["speaker"] = sp
+            words_out.append(wd)
+        entry = {
             "id": li,
             "start": start,
             "end": max(end, start + 0.5),
             "text": _join_cjk_words(line, _fam)[0],
-            "words": [
-                {
-                    "text": w["text"],
-                    "start": float(w["start"]),
-                    "end": float(w["end"]),
-                }
-                for w in line
-            ],
-        })
+            "words": words_out,
+        }
+        line_sp = uniform_speaker(words_out)
+        if line_sp:
+            entry["speaker"] = line_sp
+        lines.append(entry)
     return lines
 
 
@@ -192,6 +210,7 @@ def _align_tokens_to_words(
     duration=None,
     line_spans=None,
     return_orig_end=False,
+    line_speakers=None,
 ):
     """Map ``tokens`` onto ``orig_words`` timestamps using phonetic keys + DP."""
     if not tokens:
@@ -402,10 +421,19 @@ def _align_tokens_to_words(
                     left, right = 0.0, max(0.1, ideal)
                 _distribute(seg_start, seg_end, left, right)
 
+    speakers = [None] * len(tokens)
+    for i, m_item in enumerate(mapping):
+        if m_item is None:
+            continue
+        sp = speaker_from_span(orig_words, m_item[0], m_item[1])
+        if sp:
+            speakers[i] = sp
+    fill_missing_speakers(speakers, line_spans, line_speakers)
+
     words = []
     prev_start = 0.0
     dur = float(duration) if duration and float(duration) > 0 else None
-    for tok, tpair in zip(tokens, times):
+    for tok, tpair, sp in zip(tokens, times, speakers):
         if tpair is None:
             continue
         st, en = float(tpair[0]), float(tpair[1])
@@ -418,11 +446,14 @@ def _align_tokens_to_words(
             st = min(st, max(0.0, dur - 0.01))
             en = min(max(en, st + 0.01), dur)
         prev_start = st
-        words.append({
+        word = {
             "text": tok,
             "start": round(st, 3),
             "end": round(en, 3),
-        })
+        }
+        if sp:
+            word["speaker"] = sp
+        words.append(word)
     if return_orig_end:
         return words, last_orig_idx + 1
     return words
@@ -435,8 +466,10 @@ def _asr_map_corrected_words(corrected_lines, orig_words, duration, language):
     not present or non-monotonic.
     """
     lang_base = _asr_lang_base(language)
+    known = known_speakers_from_words(orig_words)
     tokens = []
     line_spans = []
+    line_speakers = []
     for line in corrected_lines or []:
         text = str(line.get("text") or "").strip()
         toks = _asr_tokenize_line(text, lang_base)
@@ -455,6 +488,12 @@ def _asr_map_corrected_words(corrected_lines, orig_words, duration, language):
         a = len(tokens)
         tokens.extend(toks)
         line_spans.append((a, len(tokens), ls, le))
+        line_speakers.append(canonical_speaker(line.get("speaker"), known))
     return _align_tokens_to_words(
-        tokens, orig_words, lang_base, duration=duration, line_spans=line_spans
+        tokens,
+        orig_words,
+        lang_base,
+        duration=duration,
+        line_spans=line_spans,
+        line_speakers=line_speakers,
     )
