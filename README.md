@@ -82,15 +82,19 @@ The `extension/` folder in this repo is a Chrome/Chromium extension that shows s
 1. Open `chrome://extensions` (or `edge://extensions`)
 2. Enable **Developer mode** (top-right toggle)
 3. Click **Load unpacked** and select this repo's `extension/` folder
-4. Pin the extension if you want quick access to its settings popup (lyrics on/off, source, size, offsets)
+4. Pin the extension if you want quick access to its settings popup (lyrics on/off, Gemini services start/finish, source, size, offsets)
+
+The extension starts **disabled** (no overlay, no Gemini calls, no bridge reporting). Open its popup and tick **Show lyrics** for local lyrics/display, or **Gemini services (start / finish)** to start Gemini title parsing and Gemini download + Transcribe/correction for the current tab. Untick Gemini services (or Show lyrics) to finish/abort active Gemini jobs.
 
 **Grant local-network access (important):** the extension talks to the Python app on your own machine (`127.0.0.1`). The first time a YouTube video plays while SYTKTV is running, Chrome may show a prompt like *"www.youtube.com wants to communicate with devices on your local network"* — click **Allow**. This permission is what lets the extension sync seeks/pauses and tell the app when a video ends (which is where next-track advancement comes from now).
 
 If you dismissed or blocked the prompt, nothing breaks loudly — lyrics still show, but manual seeks/pauses in the YouTube UI won't resync the app, and YouTube tracks won't auto-advance (Spotify tracks are unaffected). To fix: click the tune/lock icon in the address bar on a YouTube tab → **Site settings** → **Local network access** → **Allow**, then reload the video.
 
+**Optional: Gemini download + LLM correction / speaker diarization.** With **Gemini services (start / finish)** enabled in the popup, picking the **Gemini download + Transcribe** source (in the popup or the in-player source dropdown) asks Gemini Transcribe 1 for word timestamps with speaker diarization and, with **LLM-correct Gemini Transcribe** enabled (default in the popup), runs a second Gemini call to correct misheard words and line grouping while preserving speaker labels, guessed speaker genders and the original timings. Diarized lines are coloured per speaker (male-guess blue, female-guess red, extra speakers get extra colours) and simultaneous lines get their own lanes. Requires the Google API key above and the **Gemini services** toggle on; unticking it aborts any active Gemini download/transcribe/correction job.
+
 **Optional: AI title parsing.** Some YouTube titles are hard to parse heuristically (trailers, label channels, unusual formats). Paste a free Google AI Studio API key (https://aistudio.google.com/apikey) into the popup's **Google API key** field and the extension calls Gemini directly (using `gemini-3.5-flash-lite`) to extract artist + title + language, which becomes the primary lyrics search pair; heuristics remain the fallback and results are still validated as usual. The key is stored only in your browser profile - treat it as a secret and use a dedicated key. (An optional custom proxy endpoint can be set in the popup instead; type `off` there to disable parsing entirely.)
 
-Privacy/cost notes: the video title, channel name, and description are sent to Google's Gemini API; nothing is sent anywhere else. Free-tier quotas are ample for personal use.
+Privacy/cost notes: the video title, channel name, and description are sent to Google's Gemini API; the Gemini download source also sends the downloaded audio to Gemini Transcribe 1 and (when LLM correction is enabled) to the Gemini correction model. Nothing is sent anywhere else. Free-tier quotas are ample for personal use.
 
 ### 6. Install VB-Cable and SoundVolumeView (Optional, for Demucs voice removal)
 

@@ -8,7 +8,7 @@
   const OVERLAY_ID = "sytktv-lyrics-overlay";
   const PILL_ID = "sytktv-lyrics-show";
   const DEFAULT_PARSE_ENDPOINT = "";
-  const DEFAULT_SETTINGS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: DEFAULT_PARSE_ENDPOINT, geminiApiKey: "" };
+  const DEFAULT_SETTINGS = { enabled: false, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: DEFAULT_PARSE_ENDPOINT, geminiApiKey: "", geminiCorrect: true, geminiServices: false };
   // The local-bridge parse endpoint was retired (direct Google calls from
   // the extension are the supported path now): migrate stored values of
   // the old local default to "" (disabled unless a key is set); the
@@ -28,7 +28,7 @@
     loading: false,
     lastSig: null,
     hidden: false,
-    sourceOverride: "", // per-video dropdown choice: "" (auto) | "lrc" | "cc:<langCode>"
+    sourceOverride: "", // per-video dropdown: "" (auto) | "lrc" | "cc:<lang>" | "gemini-download"
     settings: { ...DEFAULT_SETTINGS },
     videoOffsets: {},
     settingsLoaded: false,
@@ -60,9 +60,22 @@
 
   async function loadSettings() {
     const res = await storageGet(["sytktvSettings", "sytktvVideoOffsets"]);
-    if (res.sytktvSettings) state.settings = { ...DEFAULT_SETTINGS, ...res.sytktvSettings };
+    if (res.sytktvSettings) {
+      const stored = res.sytktvSettings;
+      // Legacy installs (before the start-disabled Gemini services toggle)
+      // start with lyrics and Gemini services off once, then persist.
+      const legacy = !Object.prototype.hasOwnProperty.call(stored, "geminiServices");
+      state.settings = { ...DEFAULT_SETTINGS, ...stored };
+      if (legacy) {
+        state.settings.enabled = false;
+        state.settings.geminiServices = false;
+        storageSet({ sytktvSettings: state.settings });
+      }
+    }
     state.settings.parseEndpoint = normalizeParseEndpoint(state.settings.parseEndpoint);
-    if (!["auto", "lrclib", "cc", "off"].includes(state.settings.source)) state.settings.source = "auto"; // legacy "musixmatch" etc.
+    if (state.settings.source === "gemini-full") state.settings.source = "gemini-download";
+    if (state.settings.source === "gemini-live") state.settings.source = "auto";
+    if (!["auto", "lrclib", "cc", "lrc", "gemini-download", "off"].includes(state.settings.source)) state.settings.source = "auto"; // legacy "musixmatch" etc.
     if (res.sytktvVideoOffsets) state.videoOffsets = res.sytktvVideoOffsets;
     state.settingsLoaded = true;
     state.lastSig = null; // force rebuild on next render
@@ -73,12 +86,29 @@
       if (area !== "local") return;
       if (changes.sytktvSettings || changes.sytktvVideoOffsets) {
         const wasEnabled = state.settings.enabled;
+        const wasServices = state.settings.geminiServices === true;
         const wasSource = state.settings.source;
         const wasEndpoint = state.settings.parseEndpoint;
+        const wasKey = state.settings.geminiApiKey;
+        const wasCorrect = state.settings.geminiCorrect !== false;
         loadSettings().then(() => {
-          if ((!wasEnabled && state.settings.enabled) || wasSource !== state.settings.source || wasEndpoint !== state.settings.parseEndpoint) {
-            C.loadForCurrentVideo(true);
+          const nowEnabled = state.settings.enabled;
+          const nowServices = state.settings.geminiServices === true;
+          const servicesStopped =
+            (wasEnabled && !nowEnabled) || (wasServices && !nowServices);
+          if (servicesStopped && typeof C.stopServices === "function") {
+            C.stopServices();
           }
+          const needsReload =
+            (!wasEnabled && nowEnabled) ||
+            (!wasServices && nowServices && nowEnabled) ||
+            (nowEnabled && (
+              wasSource !== state.settings.source ||
+              wasEndpoint !== state.settings.parseEndpoint ||
+              wasKey !== state.settings.geminiApiKey ||
+              wasCorrect !== (state.settings.geminiCorrect !== false)
+            ));
+          if (needsReload) C.loadForCurrentVideo(true);
         });
       }
     });

@@ -23,6 +23,13 @@
     '<button data-action="highlight" title="Karaoke highlight progress">✦</button>' +
     "</div>";
 
+  const BORDER_SHADOW =
+    "-.04em 0 0 VAR,.04em 0 0 VAR,0 -.04em 0 VAR,0 .04em 0 VAR," +
+    "-.04em -.04em 0 VAR,.04em -.04em 0 VAR,-.04em .04em 0 VAR,.04em .04em 0 VAR";
+  function _shadow(borderVar) {
+    return BORDER_SHADOW.replace(/VAR/g, borderVar);
+  }
+
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement("style");
@@ -30,10 +37,15 @@
     style.textContent = [
       "#sytktv-lyrics-overlay{position:absolute;left:0;width:100%;bottom:16%;text-align:center;pointer-events:none;z-index:70;font-family:Roboto,Arial,sans-serif}",
       ".sytktv-lines{display:flex;flex-direction:column;align-items:center;gap:.14em}",
-      ".sytktv-lyric{display:inline-block;position:relative;z-index:0;max-width:100%;overflow-wrap:break-word;color:rgba(255,255,255,.72);line-height:1.35;text-shadow:-.04em 0 0 rgba(0,0,0,.9),.04em 0 0 rgba(0,0,0,.9),0 -.04em 0 rgba(0,0,0,.9),0 .04em 0 rgba(0,0,0,.9),-.04em -.04em 0 rgba(0,0,0,.9),.04em -.04em 0 rgba(0,0,0,.9),-.04em .04em 0 rgba(0,0,0,.9),.04em .04em 0 rgba(0,0,0,.9),0 2px 6px rgba(0,0,0,.95),0 0 14px rgba(0,0,0,.8);white-space:pre-line;background:rgba(0,0,0,.45);padding:.08em .45em;border-radius:.3em}",
-      ".sytktv-lyric.current{color:#fff;font-weight:600}",
-      ".sytktv-lyric-sung{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;padding:.08em .45em;overflow:hidden;color:#60a5fa;text-shadow:-.04em 0 0 rgba(29,78,216,.95),.04em 0 0 rgba(29,78,216,.95),0 -.04em 0 rgba(29,78,216,.95),0 .04em 0 rgba(29,78,216,.95),-.04em -.04em 0 rgba(29,78,216,.95),.04em -.04em 0 rgba(29,78,216,.95),-.04em .04em 0 rgba(29,78,216,.95),.04em .04em 0 rgba(29,78,216,.95),0 0 .18em rgba(59,130,246,.65);pointer-events:none}",
-      ".sytktv-lyric-sung rt{color:#93c5fd}",
+      ".sytktv-lyric{display:inline-block;position:relative;z-index:0;max-width:100%;overflow-wrap:break-word;color:var(--spk-base,rgba(255,255,255,.72));line-height:1.35;text-shadow:" + _shadow("var(--spk-border,rgba(0,0,0,.9))") + ",0 2px 6px rgba(0,0,0,.95),0 0 14px rgba(0,0,0,.8);white-space:pre-line;background:rgba(0,0,0,.45);padding:.08em .45em;border-radius:.3em}",
+      ".sytktv-lyric.current{color:var(--spk-base,#fff);font-weight:600}",
+      ".sytktv-lyric .sytktv-word{color:var(--spk-base,inherit)}",
+      ".sytktv-lyric .sytktv-word[data-spk]{text-shadow:" + _shadow("var(--spk-border)") + ",0 2px 6px rgba(0,0,0,.95),0 0 14px var(--spk-glow,rgba(0,0,0,.8))}",
+      ".sytktv-lyric-sung{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;padding:.08em .45em;overflow:hidden;color:var(--spk-hi,#60a5fa);text-shadow:" + _shadow("var(--spk-border,#1d4ed8)") + ",0 0 .18em var(--spk-glow,rgba(59,130,246,.65));pointer-events:none}",
+      ".sytktv-lyric-sung .sytktv-word{color:var(--spk-hi,#60a5fa)}",
+      ".sytktv-lyric-sung .sytktv-word[data-spk]{text-shadow:" + _shadow("var(--spk-border)") + ",0 2px 6px rgba(0,0,0,.95),0 0 14px var(--spk-glow,rgba(59,130,246,.65))}",
+      ".sytktv-lyric-sung rt{color:var(--spk-hi,#93c5fd)}",
+      ".sytktv-lyric .sytktv-word[data-spk] rt{color:inherit;opacity:.72}",
       ".sytktv-lyric ruby{ruby-position:above}",
       ".sytktv-lyric rt{font-weight:400;color:rgba(255,255,255,.62);white-space:nowrap;line-height:1}",
       ".sytktv-lyric.current rt{color:rgba(255,255,255,.88)}",
@@ -92,6 +104,61 @@
     return { box, pill };
   }
 
+  function _isNoSpaceChar(ch) {
+    return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(ch || "");
+  }
+
+  function _hasHangul(text) {
+    return /[\uac00-\ud7af]/.test(text || "");
+  }
+
+  function _wordSeparator(prev, word, lineHasHangul) {
+    if (/^[,.;:!?%)}\]\u3002\uff0c\u3001\uff01\uff1f\uff1b\uff1a\u300d\u300f\u3011\uff09]/.test(word)) return "";
+    const last = prev.slice(-1);
+    const first = word.charAt(0);
+    if (!lineHasHangul && !_hasHangul(word) && _isNoSpaceChar(last) && _isNoSpaceChar(first)) return "";
+    return " ";
+  }
+
+  function _themeStyle(theme) {
+    return "--spk-base:" + theme.base + ";--spk-hi:" + theme.highlight +
+      ";--spk-border:" + theme.border + ";--spk-glow:" + theme.glow + ";";
+  }
+
+  function _wordTheme(word, lineSpeaker, themes) {
+    const S = globalThis.SYTKTVSpeakers;
+    if (!S || !themes) return null;
+    const label = (word && word.speaker) || lineSpeaker || "";
+    return label ? S.speakerTheme(themes, label) : null;
+  }
+
+  function _renderWordBody(words, lineText, esc, romaji, themes, lineSpeaker) {
+    const raw = words.map((w) => w.text || "").join("");
+    const normSpaces = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    if (normSpaces(raw) === normSpaces(lineText)) {
+      // Word texts already carry the correct spacing (LRCLIB/CC style).
+      return words
+        .map((w) => {
+          const theme = _wordTheme(w, lineSpeaker, themes);
+          const attr = theme ? ' data-spk="1" style="' + _themeStyle(theme) + '"' : "";
+          return `<span class="sytktv-word"${attr}>${romaji ? romaji.annotate(w.text) : esc(w.text || "")}</span>`;
+        })
+        .join("");
+    }
+    // Discrete word tokens (Gemini style): insert separators using the same
+    // rules as the backend (space for Korean/English, no space for ja/zh CJK).
+    const lineHasHangul = words.some((w) => _hasHangul(w.text));
+    let out = "";
+    for (let i = 0; i < words.length; i++) {
+      const text = words[i].text || "";
+      if (i > 0) out += esc(_wordSeparator(words[i - 1].text || "", text, lineHasHangul));
+      const theme = _wordTheme(words[i], lineSpeaker, themes);
+      const attr = theme ? ' data-spk="1" style="' + _themeStyle(theme) + '"' : "";
+      out += `<span class="sytktv-word"${attr}>${romaji ? romaji.annotate(text) : esc(text)}</span>`;
+    }
+    return out;
+  }
+
   function renderLines() {
     const { box, pill } = ensureOverlay();
     if (!state.settings.enabled) {
@@ -138,6 +205,10 @@
       "|" + state.settings.mode + "|" + state.settings.size + "|" + (state.settings.highlight !== false ? 1 : 0);
     const linesEl = box.querySelector(".sytktv-lines");
     if (!linesEl) return;
+    const SpeakerHelpers = globalThis.SYTKTVSpeakers;
+    const themes = SpeakerHelpers && SpeakerHelpers.buildSpeakerThemes
+      ? SpeakerHelpers.buildSpeakerThemes(lyrics.lines)
+      : null;
     if (sig !== state.lastSig) {
       state.lastSig = sig;
       const scale = state.settings.size || 1.0;
@@ -146,9 +217,12 @@
       linesEl.innerHTML = windowLines
         .map((l) => {
           const px = Math.round((l.current ? 28 : 20) * scale);
+          const theme = SpeakerHelpers && themes && l.speaker
+            ? SpeakerHelpers.speakerTheme(themes, l.speaker)
+            : null;
           const body =
             l.words && l.words.length
-              ? l.words.map((w) => `<span class="sytktv-word">${romaji ? romaji.annotate(w.text) : esc(w.text)}</span>`).join("")
+              ? _renderWordBody(l.words, l.text, esc, romaji, themes, l.speaker)
               : romaji
                 ? romaji.annotate(l.text)
                 : esc(l.text);
@@ -159,23 +233,34 @@
             l.current && state.settings.highlight !== false && l.progress != null
               ? `<span class="sytktv-lyric-sung" aria-hidden="true">${body}</span>`
               : "";
-          return `<div class="sytktv-lyric${l.current ? " current" : ""}" style="font-size:${px}px">${body}${sung}</div>`;
+          const speakerAttrs = theme ? ' data-spk="1"' : "";
+          const style = "font-size:" + px + "px;" + (theme ? _themeStyle(theme) : "");
+          return `<div class="sytktv-lyric${l.current ? " current" : ""}"${speakerAttrs} style="${style}">${body}${sung}</div>`;
         })
         .join("");
     }
-    applyProgressClip(windowLines.find((l) => l.current));
+    applyProgressClip(windowLines);
   }
 
-  // Move the karaoke clip edge for the current entry (style write only,
-  // no DOM rebuild). Called from renderLines and the rAF fast loop.
-  function applyProgressClip(cur) {
-    if (state.settings.highlight === false || !cur || cur.progress == null) return;
+  // Move the karaoke clip edge for every current entry (overlap clusters can
+  // have several simultaneous current lines), using style writes only — no
+  // DOM rebuild. Called from renderLines and the rAF fast loop.
+  function applyProgressClip(entries) {
+    if (state.settings.highlight === false || !entries || !entries.length) return;
     const box = document.getElementById(OVERLAY_ID);
-    const sungEl = box && box.querySelector(".sytktv-lyric.current .sytktv-lyric-sung");
-    if (!sungEl) return;
-    const pct = Math.round(Math.min(1, Math.max(0, cur.progress)) * 100);
-    const clip = `inset(0 ${100 - pct}% 0 0)`;
-    if (sungEl.style.clipPath !== clip) sungEl.style.clipPath = clip;
+    if (!box) return;
+    const currentEls = box.querySelectorAll(".sytktv-lyric.current");
+    let ci = 0;
+    for (const entry of entries) {
+      if (!entry || !entry.current) continue;
+      const el = currentEls[ci++];
+      if (!el) continue;
+      const sungEl = el.querySelector(".sytktv-lyric-sung");
+      if (!sungEl || entry.progress == null) continue;
+      const pct = Math.round(Math.min(1, Math.max(0, entry.progress)) * 100);
+      const clip = `inset(0 ${100 - pct}% 0 0)`;
+      if (sungEl.style.clipPath !== clip) sungEl.style.clipPath = clip;
+    }
   }
 
   // Fast progress loop: the 100ms tick is too coarse for a smooth wipe
@@ -195,7 +280,7 @@
             state.settings.mode,
             state.settings.autoScroll
           );
-          applyProgressClip(wl.find((l) => l.current));
+          applyProgressClip(wl);
         }
       }
     } catch (e) { /* never let the loop die */ }

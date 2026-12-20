@@ -7,6 +7,9 @@
     "storage",
     "activeTab"
   ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_popup": "popup.html",
     "default_title": "SYTKTV Lyrics"
@@ -16,6 +19,7 @@
     "*://youtu.be/*",
     "https://lrclib.net/*",
     "https://generativelanguage.googleapis.com/*",
+    "https://*.googlevideo.com/*",
     "http://127.0.0.1/*"
   ],
   "content_scripts": [
@@ -29,6 +33,14 @@
         "lyrics_lrclib.js",
         "lyrics_cc.js",
         "lyrics_llm.js",
+        "lyrics_diarization.js",
+        "lyrics_gemini_common.js",
+        "lyrics_gemini_util.js",
+        "lyrics_gemini_text.js",
+        "lyrics_gemini_align.js",
+        "lyrics_gemini_map.js",
+        "lyrics_gemini_correct.js",
+        "lyrics_gemini_download.js",
         "lyrics.js",
         "romanization_data.js",
         "romanization.js",

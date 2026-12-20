@@ -9,6 +9,9 @@
 
   <label class="row"><span>Show lyrics</span><input type="checkbox" id="enabled" /></label>
 
+  <label class="row"><span>Gemini services (start / finish)</span><input type="checkbox" id="geminiServices" /></label>
+  <div class="hint">Off by default. Turn on to start Gemini title parsing and the Gemini download + Transcribe/correction service for the current tab; turn off to finish active Gemini jobs and skip new ones.</div>
+
   <label class="row">
     <span>Lines shown</span>
     <select id="mode">
@@ -42,16 +45,20 @@
       <option value="auto">Auto (YouTube CC → LRCLIB)</option>
       <option value="lrclib">LRCLIB only</option>
       <option value="cc">YouTube CC only</option>
+      <option value="gemini-download">Gemini download + Transcribe</option>
       <option value="off">Off</option>
     </select>
   </label>
+
+  <label class="row"><span>LLM-correct Gemini Transcribe (speaker-aware)</span><input type="checkbox" id="geminiCorrect" /></label>
+  <div class="hint">The Gemini download source requests speaker diarization and, when enabled above, uses Gemini to correct misheard words while keeping speaker labels and timing.</div>
 
   <div class="section">
     <div class="row"><span>AI parse endpoint (optional)</span></div>
     <input type="text" id="parseEndpoint" placeholder="Custom parse endpoint URL (optional)" style="width:100%" />
     <div class="row"><span>Google API key — direct mode (optional)</span></div>
     <input type="password" id="geminiKey" placeholder="AIza... (stored only in this browser profile)" style="width:100%" />
-    <div class="hint">Title parser: paste a Google API key above for direct mode. Endpoint is an optional custom proxy. Type "off" to disable.</div>
+    <div class="hint">Paste a Google API key for title parsing and the Gemini download + Transcribe source. Endpoint is an optional custom parse proxy. Type "off" to disable.</div>
   </div>
 
   <div class="section">

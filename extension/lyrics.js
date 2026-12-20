@@ -3,7 +3,14 @@
 // before this file (see manifest.json) register on __sytktvLyricsParts.
 (function (global) {
   "use strict";
-  const LYRIC_PARTS = ["lyrics_parse.js", "lyrics_lrclib.js", "lyrics_cc.js", "lyrics_llm.js"];
+  const LYRIC_PARTS = [
+    "lyrics_parse.js", "lyrics_lrclib.js", "lyrics_cc.js", "lyrics_llm.js",
+    "lyrics_diarization.js",
+    "lyrics_gemini_common.js", "lyrics_gemini_util.js",
+    "lyrics_gemini_text.js", "lyrics_gemini_align.js", "lyrics_gemini_map.js",
+    "lyrics_gemini_correct.js",
+    "lyrics_gemini_download.js",
+  ];
 
   // The extension loads the part scripts via manifest.json before this file.
   // When this file is evaluated standalone (VM-based unit tests), load the
@@ -63,21 +70,27 @@
   }
 
   const P = global.__sytktvLyricsParts;
-  if (!P || !P.parseLrc || !P.fetchLrclib || !P.fetchYouTubeCC || !P.fetchLlmParse) {
+  if (!P || !P.parseLrc || !P.fetchLrclib || !P.fetchYouTubeCC || !P.fetchLlmParse ||
+      !P.fetchGeminiDownload || !P.correctGeminiWords || !P.geminiMapCorrectedLines) {
     loadStandaloneParts(LYRIC_PARTS);
   }
   const S = global.__sytktvLyricsParts;
   const { fetchYouTubeCC, fetchLlmParse, fetchLrclib, lineProgress } = S;
 
   async function fetchLyrics(meta, sourcePref, opts) {
-    const pref = ["auto", "lrclib", "cc", "lrc", "off"].includes(sourcePref) ? sourcePref : "auto";
+    opts = opts || {};
+    const pref = [
+      "auto", "lrclib", "cc", "lrc", "gemini-download", "off",
+    ].includes(sourcePref) ? sourcePref : "auto";
     if (pref === "off") return null;
-    if (pref === "cc") return fetchYouTubeCC(meta, "any", opts && opts.ccLanguage);
-    if (opts && (opts.parseEndpoint || opts.geminiApiKey) && !meta.llmParsed) {
+    if (pref === "cc") return fetchYouTubeCC(meta, "any", opts.ccLanguage);
+    const geminiServices = opts.geminiServices !== false;
+    if (geminiServices && (opts.parseEndpoint || opts.geminiApiKey) && !meta.llmParsed) {
       try {
         meta.llmParsed = await fetchLlmParse(meta, opts);
       } catch (e) { /* proxy unreachable — heuristics still apply */ }
     }
+    if (pref === "gemini-download") return S.fetchGeminiDownload(meta, opts);
     if (pref === "lrclib") return fetchLrclib(meta);
     if (pref === "lrc") {
       // Explicit "LRC synced" dropdown choice: LRCLIB only, no CC.
@@ -119,15 +132,59 @@
   // mode 1 = current only, 2 = current+next, 3 = prev+current+next.
   // Synced: line whose timestamp <= pos. Unsynced: proportional to
   // position/duration (KM's plain-text auto-scroll), or static first
-  // lines when autoScroll is off. Returns [{text, current}].
+  // lines when autoScroll is off. Overlapping (simultaneous/diarized)
+  // lines inside an overlap cluster are shown in their own rows and keep
+  // their karaoke highlighting active concurrently, matching the backend.
+  // Returns [{text, current, start, end, words, speaker, progress}].
   function pickLine(lyrics, pos, duration, mode, autoScroll) {
     if (!lyrics || !lyrics.lines || !lyrics.lines.length) return [];
     const lines = lyrics.lines;
+    const at = pos === undefined || pos === null ? 0 : Number(pos) || 0;
+    const Speakers = global.SYTKTVSpeakers || null;
+    const makeEntry = (i, current) => {
+      const line = lines[i];
+      const entry = {
+        text: line[1],
+        current: current,
+        start: line[0],
+        end: line[2] != null ? line[2] : null,
+        words: line[3] || null,
+        speaker: Speakers && Speakers.lineSpeaker ? (Speakers.lineSpeaker(line) || null) : null,
+        progress: null,
+      };
+      if (entry.current && lyrics.synced && !lyrics.live && !lyrics.status) {
+        const nextStart = i + 1 < lines.length ? lines[i + 1][0] : null;
+        entry.progress = lineProgress(line, nextStart, at);
+      }
+      return entry;
+    };
+    const overlap = Speakers && Speakers.overlapInfo ? Speakers.overlapInfo(lines) : null;
+    if (lyrics.synced && overlap) {
+      let activeClusterId = -1;
+      for (let k = 0; k < lines.length; k++) {
+        const cid = overlap.clusterOf[k];
+        if (cid < 0) continue;
+        const st = Number(lines[k][0]) || 0;
+        if (st <= at && at < overlap.ownEnds[k] - 1e-9) {
+          activeClusterId = cid;
+          break;
+        }
+      }
+      if (activeClusterId >= 0) {
+        const active = [];
+        for (let k = 0; k < lines.length; k++) {
+          if (overlap.clusterOf[k] !== activeClusterId) continue;
+          const st = Number(lines[k][0]) || 0;
+          if (st <= at && at < overlap.ownEnds[k] - 1e-9) active.push(k);
+        }
+        if (active.length) return active.map((k) => makeEntry(k, true));
+      }
+    }
     let idx = 0;
     if (lyrics.synced) {
       idx = -1;
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i][0] <= pos) idx = i;
+        if (lines[i][0] <= at) idx = i;
         else break;
       }
       // Lines with end times (CC events, lyricsfile): match YouTube's
@@ -139,12 +196,12 @@
       if (idx < 0) {
         if (lines[0][2] != null) return [];
         idx = 0;
-      } else if (lines[idx][2] != null && pos > lines[idx][2]) {
+      } else if (lines[idx][2] != null && at > lines[idx][2]) {
         const nextStart = idx + 1 < lines.length ? lines[idx + 1][0] : Infinity;
-        if (nextStart - pos > 4.0) return [];
+        if (nextStart - at > 4.0) return [];
       }
     } else if (autoScroll !== false && duration && Number.isFinite(duration) && duration > 0 && pos != null) {
-      idx = Math.min(lines.length - 1, Math.max(0, Math.floor((pos / duration) * lines.length)));
+      idx = Math.min(lines.length - 1, Math.max(0, Math.floor((at / duration) * lines.length)));
     }
     let start = idx;
     let end = idx + 1;
@@ -152,24 +209,14 @@
     if (mode >= 3) start = Math.max(0, idx - 1);
     const out = [];
     for (let i = start; i < Math.min(end, lines.length); i++) {
-      const entry = {
-        text: lines[i][1],
-        current: i === idx,
-        start: lines[i][0],
-        end: lines[i][2] != null ? lines[i][2] : null,
-        words: lines[i][3] || null,
-        progress: null,
-      };
-      if (entry.current && lyrics.synced) {
-        entry.progress = lineProgress(lines[i], i + 1 < lines.length ? lines[i + 1][0] : null, pos);
-      }
-      out.push(entry);
+      out.push(makeEntry(i, i === idx));
     }
     return out;
   }
 
   global.SYTKTVLyrics = {
     fetchLyrics,
+    stopGeminiAudio: S.stopGeminiAudio,
     _internals: {
       cleanTrackTitle: S.cleanTrackTitle,
       cleanArtist: S.cleanArtist,
@@ -203,6 +250,16 @@
       parseLyricsFile: S.parseLyricsFile,
       lineProgress,
       lrclibToResult: S.lrclibToResult,
+      fetchGeminiDownload: S.fetchGeminiDownload,
+      stopGeminiAudio: S.stopGeminiAudio,
+      geminiDownloadWordsToLines: S.geminiDownloadWordsToLines,
+      geminiDownloadParseWords: S.geminiDownloadParseWords,
+      correctGeminiWords: S.correctGeminiWords,
+      geminiPregroupWords: S.geminiPregroupWords,
+      geminiMapCorrectedLines: S.geminiMapCorrectedLines,
+      geminiStructuredLinesToTuples: S.geminiStructuredLinesToTuples,
+      buildSpeakerThemes: S.buildSpeakerThemes,
+      overlapInfo: S.overlapInfo,
     },
   };
 })(globalThis);

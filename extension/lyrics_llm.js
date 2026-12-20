@@ -45,6 +45,7 @@
   }
 
   async function fetchLlmParse(meta, opts) {
+    if (opts && opts.geminiServices === false) return null;
     const cacheKey = llmCacheKey(meta);
     if (llmParseCache.has(cacheKey)) {
       console.info("[sytktv-llm] using cached parse for", meta.title || "");

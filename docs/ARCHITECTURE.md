@@ -42,7 +42,11 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
   snapshot formatting, controller helpers and `Menu`.
 - `src/vr/live/`: live VR separator, mix controller, loopback harness and device CLI.
 - `extension/`: Chrome/Chromium content scripts split into `lyrics_parse.js`,
-  `lyrics_lrclib.js`, `lyrics_cc.js`, `lyrics_llm.js`, `lyrics.js`,
+  `lyrics_lrclib.js`, `lyrics_cc.js`, `lyrics_llm.js`,
+  `lyrics_diarization.js`, `lyrics_gemini_common.js`, `lyrics_gemini_util.js`,
+  `lyrics_gemini_text.js`, `lyrics_gemini_align.js`, `lyrics_gemini_map.js`,
+  `lyrics_gemini_correct.js`,
+  `lyrics_gemini_download.js`, `lyrics.js`,
   `content_state.js`, `content_controls.js`, `content_render.js`,
   `content.js`, plus `romanization*.js`; load order is declared in
   `manifest.json`.

@@ -10,7 +10,7 @@
   if (window.__sytktvLyricsLoaded) return;
   window.__sytktvLyricsLoaded = true;
 
-  const CONTENT_PARTS = ["content_state.js", "content_controls.js", "content_render.js"];
+  const CONTENT_PARTS = ["lyrics_diarization.js", "content_state.js", "content_controls.js", "content_render.js"];
 
   // The extension loads the part scripts via manifest.json before this file.
   // When this file is evaluated standalone (VM-based unit tests), load the
@@ -81,6 +81,33 @@
     onOffsetPointerEnd,
   } = C;
 
+  function stopGeminiSource() {
+    try {
+      const L = globalThis.SYTKTVLyrics;
+      if (L && typeof L.stopGeminiAudio === "function") return !!L.stopGeminiAudio();
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+  let loadSeq = 0;
+
+  // Finish every in-flight extension service (Gemini download/transcribe/
+  // correction) and invalidate any pending lyrics load result.
+  function stopServices() {
+    const stoppedGemini = stopGeminiSource();
+    loadSeq++;
+    state.loading = false;
+    if (stoppedGemini && state.lyrics && state.lyrics.status) {
+      state.lyrics = {
+        synced: true,
+        lines: [[0, "\u266a Gemini services stopped"]],
+        source: "gemini-download",
+        status: true,
+      };
+    }
+    state.lastSig = null;
+    return stoppedGemini;
+  }
+
   // Wait until the DOM title stops changing (YouTube swaps it during SPA
   // navigation, sometimes original-script first and localized form after).
   async function waitForStableTitle(meta, maxMs = 2000) {
@@ -125,6 +152,8 @@
       ccRetry.attempts = 0;
       ccRetry.nextAt = 0;
     }
+    stopGeminiSource();
+    const seq = ++loadSeq;
     state.videoId = id;
     // Same-video refetch (heal/dropdown): keep current lyrics on screen
     // until the new result lands instead of blanking for seconds.
@@ -140,25 +169,40 @@
     }
     state.loading = true;
     let result = null;
+    let streamed = null;
     const override = state.sourceOverride || "";
-    const pref = override === "lrc" ? "lrc" : override.startsWith("cc:") ? "cc" : state.settings.source;
+    const pref = override === "lrc" ? "lrc"
+      : override === "gemini-download" ? override
+      : override.startsWith("cc:") ? "cc" : state.settings.source;
+    const onUpdate = (updated) => {
+      if (seq !== loadSeq || state.videoId !== id) return;
+      streamed = updated;
+      state.lyrics = updated;
+      state.lastSig = null;
+      state.loadDone = true;
+    };
     try {
       result = await globalThis.SYTKTVLyrics.fetchLyrics(meta, pref, {
         parseEndpoint: state.settings.parseEndpoint || "",
         geminiApiKey: state.settings.geminiApiKey || "",
+        geminiCorrect: state.settings.geminiCorrect !== false,
+        geminiServices: state.settings.geminiServices === true,
         ccLanguage: override.startsWith("cc:") ? override.slice(3) : "",
+        onUpdate,
+        video: getVideoEl(),
       });
     } catch (e) {
       result = null;
     }
     state.loading = false;
-    if (state.videoId !== id) return; // navigated away mid-fetch
-    state.lyrics = result;
+    if (seq !== loadSeq || state.videoId !== id) return; // navigated away mid-fetch
+    state.lyrics = streamed || result;
     state.loadDone = true;
     refreshSourceOptions(id);
   }
 
   C.loadForCurrentVideo = loadForCurrentVideo;
+  C.stopServices = stopServices;
 
   // Report transport changes (seek / pause / ended / video change) to the
   // SYTKTV Python app's loopback bridge so its autoplay timer + sync clock
@@ -205,7 +249,8 @@
   const ccRetry = { attempts: 0, nextAt: 0, inflight: false };
   function maybeRetryCC() {
     if (!state.loadDone || state.lyrics || ccRetry.inflight) return;
-    if (state.settings.source === "off" || state.settings.source === "lrclib") return;
+    const activeSrc = state.sourceOverride || state.settings.source;
+    if (["off", "lrclib", "gemini-download"].includes(activeSrc)) return;
     const now = Date.now();
     if (now < ccRetry.nextAt || ccRetry.attempts >= 15) return;
     ccRetry.nextAt = now + 2000;
@@ -228,6 +273,12 @@
   }
 
   function tick() {
+    if (!state.settings.enabled) {
+      // Extension starts disabled: no fetching, bridge reporting, or retries
+      // until the user turns it on (and services are started explicitly).
+      renderLines();
+      return;
+    }
     loadForCurrentVideo(false);
     renderLines();
     reportPosition();

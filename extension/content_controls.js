@@ -98,7 +98,10 @@
       }
     };
     const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-    let opts = '<option value="">Auto</option><option value="lrc">LRC synced</option>';
+    let opts =
+      '<option value="">Auto</option>' +
+      '<option value="lrc">LRC synced</option>' +
+      '<option value="gemini-download">Gemini download</option>';
     const seen = new Set();
     for (const t of tracks || []) {
       const code = t.languageCode;

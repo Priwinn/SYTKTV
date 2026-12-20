@@ -2,7 +2,7 @@
 // applied live by the content script via storage.onChanged.
 (function () {
   "use strict";
-  const DEFAULTS = { enabled: true, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: "", geminiApiKey: "" };
+  const DEFAULTS = { enabled: false, mode: 1, size: 1.0, autoScroll: true, globalOffsetMs: 0, source: "auto", highlight: true, parseEndpoint: "", geminiApiKey: "", geminiCorrect: true, geminiServices: false };
   let settings = { ...DEFAULTS };
   let videoOffsets = {};
   let videoId = null;
@@ -10,6 +10,7 @@
   const $ = (id) => document.getElementById(id);
   const els = {
     enabled: $("enabled"),
+    geminiServices: $("geminiServices"),
     mode: $("mode"),
     size: $("size"),
     autoscroll: $("autoscroll"),
@@ -17,6 +18,7 @@
     source: $("source"),
     parseEndpoint: $("parseEndpoint"),
     geminiKey: $("geminiKey"),
+    geminiCorrect: $("geminiCorrect"),
     offset: $("offset"),
     offsetVal: $("offsetVal"),
     resetOffset: $("resetOffset"),
@@ -69,9 +71,26 @@
     return null;
   }
 
+  function normalizeSource(v) {
+    if (v === "gemini-full") return "gemini-download";
+    if (v === "gemini-live") return "auto";
+    return v;
+  }
+
   async function init() {
     const res = await chrome.storage.local.get(["sytktvSettings", "sytktvVideoOffsets"]);
-    if (res.sytktvSettings) settings = { ...DEFAULTS, ...res.sytktvSettings };
+    if (res.sytktvSettings) {
+      const stored = res.sytktvSettings;
+      const legacy = !Object.prototype.hasOwnProperty.call(stored, "geminiServices");
+      settings = { ...DEFAULTS, ...stored };
+      if (legacy) {
+        // One-time migration to the disabled-by-default start state.
+        settings.enabled = false;
+        settings.geminiServices = false;
+        chrome.storage.local.set({ sytktvSettings: settings });
+      }
+    }
+    settings.source = normalizeSource(settings.source || "auto");
     if (res.sytktvVideoOffsets) videoOffsets = res.sytktvVideoOffsets;
 
     try {
@@ -80,6 +99,7 @@
     } catch (e) { /* activeTab not granted yet */ }
 
     els.enabled.checked = !!settings.enabled;
+    els.geminiServices.checked = settings.geminiServices === true;
     els.mode.value = String(settings.mode || 1);
     els.size.value = String(settings.size || 1.0);
     els.autoscroll.checked = settings.autoScroll !== false;
@@ -87,12 +107,22 @@
     els.source.value = settings.source || "auto";
     els.parseEndpoint.value = settings.parseEndpoint || "";
     els.geminiKey.value = settings.geminiApiKey || "";
+    els.geminiCorrect.checked = settings.geminiCorrect !== false;
     els.offset.value = String(settings.globalOffsetMs || 0);
     els.offsetVal.textContent = fmtMs(settings.globalOffsetMs || 0);
     refreshVideoLabel();
   }
 
   els.enabled.addEventListener("change", () => { settings.enabled = els.enabled.checked; saveSettings(); });
+  els.geminiServices.addEventListener("change", () => {
+    settings.geminiServices = els.geminiServices.checked;
+    // Starting services also lights up the overlay if it was still off.
+    if (settings.geminiServices && !settings.enabled) {
+      settings.enabled = true;
+      els.enabled.checked = true;
+    }
+    saveSettings();
+  });
   els.mode.addEventListener("change", () => { settings.mode = parseInt(els.mode.value, 10); saveSettings(); });
   els.size.addEventListener("change", () => { settings.size = parseFloat(els.size.value); saveSettings(); });
   els.autoscroll.addEventListener("change", () => { settings.autoScroll = els.autoscroll.checked; saveSettings(); });
@@ -100,6 +130,7 @@
   els.source.addEventListener("change", () => { settings.source = els.source.value; saveSettings(); });
   els.parseEndpoint.addEventListener("change", () => { settings.parseEndpoint = els.parseEndpoint.value.trim(); saveSettings(); });
   els.geminiKey.addEventListener("change", () => { settings.geminiApiKey = els.geminiKey.value.trim(); saveSettings(); });
+  els.geminiCorrect.addEventListener("change", () => { settings.geminiCorrect = els.geminiCorrect.checked; saveSettings(); });
   els.offset.addEventListener("input", () => {
     settings.globalOffsetMs = clampOffset(parseInt(els.offset.value, 10) || 0);
     els.offsetVal.textContent = fmtMs(settings.globalOffsetMs);
