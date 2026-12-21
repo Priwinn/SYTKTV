@@ -54,3 +54,10 @@ input[type="checkbox"] {
   width: 16px;
   height: 16px;
 }
+/* Suppress Chrome's lingering focus ring after mouse clicks; keep it for
+   keyboard navigation (:focus-visible). */
+button:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+input:focus:not(:focus-visible) {
+  outline: none;
+}

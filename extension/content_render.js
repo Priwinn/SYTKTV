@@ -55,6 +55,7 @@
       ".sytktv-controls button:hover{background:rgba(0,0,0,.85)}",
       ".sytktv-controls button.active{background:rgba(255,255,255,.85);color:#111}",
       ".sytktv-controls select{pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:12px;padding:6px 12px;font-size:24px;cursor:pointer;max-width:380px}",
+      ".sytktv-controls button:focus:not(:focus-visible),.sytktv-controls select:focus:not(:focus-visible),#sytktv-lyrics-show:focus:not(:focus-visible){outline:none}",
       ".sytktv-offset-val{color:#fff;font-size:24px;text-shadow:0 1px 4px #000;min-width:104px}",
       "#sytktv-lyrics-show{position:absolute;right:14px;bottom:16%;z-index:70;pointer-events:auto;background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:10px 22px;font-size:20px;cursor:pointer;font-family:Roboto,Arial,sans-serif}",
       "#sytktv-lyrics-show:hover{background:rgba(0,0,0,.85)}",
