@@ -20,7 +20,7 @@ _FONT_FILES = {
     "kana": (r"C:\Windows\Fonts\YuGothB.ttc", r"C:\Windows\Fonts\YuGothR.ttc"),
     "arial": ("arial.ttf", r"C:\Windows\Fonts\arial.ttf"),
 }
-_FONT_FACTOR = {"malgun": 0.75, "han": 0.98, "kana": 0.77, "arial": 1.0}
+_FONT_FACTOR = {"malgun": 0.75, "han": 0.776, "kana": 0.77, "arial": 1.0}
 _FONT_FAMILY = {"malgun": "Malgun Gothic", "han": "KaiTi", "kana": "Yu Gothic", "arial": "Arial"}
 
 # Downloaded brush-calligraphy fonts (data/preprocess_models/fonts/) only

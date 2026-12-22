@@ -238,7 +238,17 @@ def _karaoke_current_text(line, speaker_themes=None):
                 if sep is None:
                     prev_t = words[wi - 1]["text"]
                     cur_t = w["text"]
-                    sep = "" if (prev_t and cur_t and _is_nospace_char(prev_t[-1]) and _is_nospace_char(cur_t[0])) else " "
+                    # Ruby-expanded CJK words carry the inserted inter-character
+                    # spacing at the start of the following word. Do not add a
+                    # second separator on top of it, or karaoke/current lines
+                    # render wider than preview/retained lines and ruby text.
+                    if (
+                        (prev_t and prev_t[-1].isspace())
+                        or (cur_t and cur_t[0].isspace())
+                    ):
+                        sep = ""
+                    else:
+                        sep = "" if (prev_t and cur_t and _is_nospace_char(prev_t[-1]) and _is_nospace_char(cur_t[0])) else " "
                 parts.append(sep)
             speaker = word_speaker(w) or default_speaker
             parts.append(_tag(dur_cs, speaker) + _escape_ass_text(w["text"]))
