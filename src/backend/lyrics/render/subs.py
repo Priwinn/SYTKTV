@@ -49,6 +49,54 @@ def _pick_entry_subs(entry_dir, meta, source="auto"):
     return None
 
 
+def _maybe_calibrate_entry_lrc(entry_dir, meta, source="auto"):
+    """One-time playback fallback for older cache entries: if synced LRC
+    lines have not been calibrated against the vocals stem yet, detect and
+    persist a constant timing offset."""
+    try:
+        if source not in ("auto", "lrc") or not isinstance(meta, dict):
+            return
+        if meta.get("lrclib_word_sync") or meta.get("lrc_auto_offset") is not None:
+            return
+        if source == "auto":
+            if os.path.isfile(os.path.join(entry_dir, "lines_asr.json")):
+                return
+            cc = _load_entry_lines(entry_dir, "lines_cc.json")
+            if isinstance(cc, dict) and cc.get("manual"):
+                return
+        lrc_path = os.path.join(entry_dir, "lines_lrc.json")
+        vocals_path = os.path.join(entry_dir, "vocals.wav")
+        if not (os.path.isfile(lrc_path) and os.path.isfile(vocals_path)):
+            return
+        data = _load_entry_lines(entry_dir, "lines_lrc.json")
+        if not isinstance(data, list) or not data:
+            return
+        if any(isinstance(item, dict) and item.get("words") for item in data):
+            return
+        from backend.lyrics.lrc_sync import estimate_lrc_offset, shift_lrc_lines
+
+        offset = estimate_lrc_offset(data, vocals_path)
+        meta["lrc_auto_offset"] = round(float(offset), 2)
+        if offset:
+            data = shift_lrc_lines(data, offset)
+            with open(lrc_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False)
+            _write_ass(
+                _lines_to_ass_events(data, 1),
+                os.path.join(entry_dir, "subs_lrc.ass"),
+            )
+        try:
+            meta_path = os.path.join(entry_dir, "meta.json")
+            tmp = meta_path + ".tmp-lrc"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, meta_path)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 def _render_entry_play_subs(
     entry_dir, meta, source="auto", display_lines=1, romanize="off",
     scale=1.0, play_w=1280, script_family=None,
@@ -57,6 +105,7 @@ def _render_entry_play_subs(
     """Generate subs_play.ass for an entry directory from structured lines;
     falls back to static subtitle files via _pick_entry_subs. When banner
     text is supplied, a top-edge single-line banner is included."""
+    _maybe_calibrate_entry_lrc(entry_dir, meta, source)
     def _banner_for(lines):
         if banner_playing is None and banner_next is None:
             return []

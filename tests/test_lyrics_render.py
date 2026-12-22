@@ -77,6 +77,44 @@ class LyricsRenderTests(unittest.TestCase):
         self.assertEqual(current[0], preview[0])
         self.assertNotIn("  ", current[0])
 
+    def test_lrc_auto_offset_and_playback_calibration(self):
+        import json
+        import numpy as np
+        import soundfile as sf
+        from backend.lyrics.lrc_sync import estimate_lrc_offset, shift_lrc_lines
+        from backend.lyrics.render.subs import _maybe_calibrate_entry_lrc
+
+        with tempfile.TemporaryDirectory() as d:
+            sr = 8000
+            audio = np.zeros(sr * 20, dtype="float32")
+            for start, end in ((5, 7), (10, 12), (15, 17)):
+                i0, i1 = int(start * sr), int(end * sr)
+                t = np.arange(i1 - i0) / float(sr)
+                audio[i0:i1] = 0.3 * np.sin(2 * np.pi * 440 * t)
+            vocals = os.path.join(d, "vocals.wav")
+            sf.write(vocals, audio, sr)
+            lines = [
+                {"start": 0.0, "end": 2.0, "text": "a", "words": None},
+                {"start": 5.0, "end": 7.0, "text": "b", "words": None},
+                {"start": 10.0, "end": 12.0, "text": "c", "words": None},
+            ]
+            self.assertEqual(estimate_lrc_offset(lines, vocals), 5.0)
+            shifted = shift_lrc_lines(lines, 5.0)
+            self.assertEqual(shifted[0]["start"], 5.0)
+            self.assertEqual(shifted[2]["end"], 17.0)
+            self.assertEqual(estimate_lrc_offset(shifted, vocals), 0.0)
+
+            with open(os.path.join(d, "lines_lrc.json"), "w", encoding="utf-8") as fh:
+                json.dump(lines, fh)
+            meta = {"script_family": "zh"}
+            with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as fh:
+                json.dump(meta, fh)
+            _maybe_calibrate_entry_lrc(d, meta, source="auto")
+            with open(os.path.join(d, "lines_lrc.json"), encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved[0]["start"], 5.0)
+            self.assertEqual(meta.get("lrc_auto_offset"), 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

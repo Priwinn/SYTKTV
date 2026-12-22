@@ -180,6 +180,41 @@ class WorkerMixin:
                     os.path.join(tmp, "subs_none.ass"),
                 )
                 selected_subs, selected_source = "subs_none.ass", "none"
+            lrc_auto_offset = None
+            if (
+                selected_source in ("lrclib", "lrclib-low")
+                and lrc_result
+                and lrc_result.get("kind") == "synced"
+                and not lrc_result.get("word_sync")
+            ):
+                try:
+                    from backend.lyrics.lrc_sync import (
+                        estimate_lrc_offset,
+                        shift_lrc_lines,
+                    )
+
+                    lrc_path = os.path.join(tmp, "lines_lrc.json")
+                    with open(lrc_path, encoding="utf-8") as fh:
+                        lrc_lines = json.load(fh)
+                    offset = estimate_lrc_offset(
+                        lrc_lines, os.path.join(tmp, "vocals.wav")
+                    )
+                    if offset:
+                        lrc_lines = shift_lrc_lines(lrc_lines, offset)
+                        with open(lrc_path, "w", encoding="utf-8") as fh:
+                            json.dump(lrc_lines, fh, ensure_ascii=False)
+                        f._write_ass(
+                            f._lines_to_ass_events(lrc_lines, 1),
+                            os.path.join(tmp, "subs_lrc.ass"),
+                        )
+                    lrc_auto_offset = round(float(offset), 2)
+                    if offset:
+                        print(
+                            f"[preprocess] LRC aligned to vocals ({offset:+.2f}s)",
+                            flush=True,
+                        )
+                except Exception:
+                    lrc_auto_offset = None
             _base_lang = f._track_base(song_prefs[0]) if song_prefs else ""
             _sample = ""
             if lrc_result:
@@ -215,6 +250,7 @@ class WorkerMixin:
                     round(float(lrc_result["duration_diff"]), 2)
                     if lrc_result and lrc_result.get("duration_diff") is not None else None
                 ),
+                "lrc_auto_offset": lrc_auto_offset,
                 "processed_at": time.time(),
                 "last_played_at": None,
             }
