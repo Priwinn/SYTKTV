@@ -53,7 +53,7 @@ class _ResizeHook(QObject):
         widget.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Resize:
+        if event.type() in (QEvent.Resize, QEvent.Show):
             try:
                 self._cb()
             except Exception:

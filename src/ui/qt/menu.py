@@ -12,12 +12,13 @@ from typing import Optional
 
 from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-    QSlider, QVBoxLayout, QWidget,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QScrollArea, QSlider, QVBoxLayout, QWidget,
 )
 
 from ui.qt.controller import MenuControllerMixin
 from ui.qt.effects import apply_shadow
+from ui.qt.responsive import ResponsiveLayoutMixin
 from ui.qt.window_chrome import WindowChromeMixin
 from ui.qt.panels.advanced import build_advanced_card
 from ui.qt.panels.lyrics import build_lyrics_card
@@ -30,14 +31,18 @@ from ui.qt.theme import (
 )
 from ui.qt.updates import MenuUpdatesMixin
 from ui.qt.widgets.controls import (
-    GradientStrip, _DropDownStyle, _RootWindow, _UpdateRelay,
+    GradientStrip, _DropDownStyle, _ResizeHook, _RootWindow, _UpdateRelay,
 )
+from ui.qt.widgets.flow_layout import FlowLayout
 from ui.qt.widgets.latest_additions import LatestAdditionsView
 from ui.qt.widgets.queue_view import QueueView
 from ui.qt.widgets.scrolling_line import ScrollingLine
 
 
-class Menu(WindowChromeMixin, MenuControllerMixin, MenuUpdatesMixin):
+class Menu(
+    WindowChromeMixin, MenuControllerMixin, MenuUpdatesMixin,
+    ResponsiveLayoutMixin,
+):
     """PySide6 Next Up window."""
 
     def __init__(self, player):
@@ -89,6 +94,21 @@ class Menu(WindowChromeMixin, MenuControllerMixin, MenuUpdatesMixin):
         self._latest_view: Optional[LatestAdditionsView] = None
         self._top_ticker: Optional[ScrollingLine] = None
         self._np_ticker: Optional[ScrollingLine] = None
+        self._body_host: Optional[QWidget] = None
+        self._body_layout: Optional[QGridLayout] = None
+        self._left_panel: Optional[QWidget] = None
+        self._right_panel: Optional[QWidget] = None
+        self._left_layout: Optional[QVBoxLayout] = None
+        self._right_layout: Optional[QVBoxLayout] = None
+        self._transport_card: Optional[QFrame] = None
+        self._lyrics_card: Optional[QFrame] = None
+        self._advanced_card: Optional[QFrame] = None
+        self._legend_widget: Optional[QWidget] = None
+        self._table_card: Optional[QFrame] = None
+        self._latest_card: Optional[QFrame] = None
+        self._layout_landscape: Optional[bool] = None
+        self._applying_layout = False
+        self._responsive_hook = None
 
     # ---- lifecycle ----
     def start(self):
@@ -262,28 +282,23 @@ class Menu(WindowChromeMixin, MenuControllerMixin, MenuUpdatesMixin):
         outer.addWidget(strip)
         outer.addSpacing(_s(10))
 
-        # ---- Card 1: transport + VR ----
-        outer.addWidget(build_transport_card(self))
-        outer.addSpacing(_s(10))
+        # ---- Build section cards once; orientation decides their placement ----
+        # Card 1: transport + VR
+        self._transport_card = build_transport_card(self)
 
-        # ---- Card 2: lyrics / offset / font ----
-        outer.addWidget(build_lyrics_card(self))
-        outer.addSpacing(_s(10))
+        # Card 2: lyrics / offset / font
+        self._lyrics_card = build_lyrics_card(self)
 
-        # ---- Card 3: Advanced ----
-        outer.addWidget(build_advanced_card(self))
-        outer.addSpacing(_s(10))
+        # Card 3: Advanced
+        self._advanced_card = build_advanced_card(self)
 
-        # ---- Default-visible centered QR cards above Legend ----
-        outer.addWidget(build_qr_container(self))
-        outer.addSpacing(_s(4))
+        # Default-visible centered QR cards above Legend
+        self._qr_widget = build_qr_container(self)
 
-        # ---- Legend ----
-        leg_widget = QWidget()
-        leg = QHBoxLayout(leg_widget)
+        # Legend (wraps and stays centered when the landscape column narrows)
+        self._legend_widget = QWidget()
+        leg = FlowLayout(self._legend_widget, h_spacing=_s(5), v_spacing=_s(4))
         leg.setContentsMargins(0, 0, 0, 0)
-        leg.setSpacing(_s(5))
-        leg.addStretch(1)
         leg_title = QLabel("Legend")
         leg_title.setObjectName("legendTitle")
         leg.addWidget(leg_title)
@@ -298,25 +313,21 @@ class Menu(WindowChromeMixin, MenuControllerMixin, MenuUpdatesMixin):
             )
             chip.setFixedHeight(_s(17))
             leg.addWidget(chip)
-        leg.addStretch(1)
-        outer.addWidget(leg_widget)
-        outer.addSpacing(_s(4))
 
-        # ---- Queue table ----
-        table_card = QFrame()
-        table_card.setObjectName("tableCard")
-        tlay = QVBoxLayout(table_card)
+        # Queue table
+        self._table_card = QFrame()
+        self._table_card.setObjectName("tableCard")
+        tlay = QVBoxLayout(self._table_card)
         tlay.setContentsMargins(_s(14), _s(10), _s(14), _s(10))
         tlay.setSpacing(0)
         self._queue_view = QueueView(self)
         tlay.addWidget(self._queue_view)
-        apply_shadow(table_card, blur=18, y_offset=6, alpha=110)
-        outer.addWidget(table_card, 1)
+        apply_shadow(self._table_card, blur=18, y_offset=6, alpha=110)
 
-        # ---- Latest Additions: three newest tracks added to the queue ----
-        latest_card = QFrame()
-        latest_card.setObjectName("tableCard")
-        llay = QVBoxLayout(latest_card)
+        # Latest Additions: three newest tracks added to the queue
+        self._latest_card = QFrame()
+        self._latest_card.setObjectName("tableCard")
+        llay = QVBoxLayout(self._latest_card)
         llay.setContentsMargins(_s(14), _s(8), _s(14), _s(10))
         llay.setSpacing(_s(4))
         latest_title = QLabel("Latest Additions")
@@ -324,14 +335,30 @@ class Menu(WindowChromeMixin, MenuControllerMixin, MenuUpdatesMixin):
         llay.addWidget(latest_title)
         self._latest_view = LatestAdditionsView()
         llay.addWidget(self._latest_view)
-        apply_shadow(latest_card, blur=16, y_offset=5, alpha=110)
-        outer.addSpacing(_s(10))
-        outer.addWidget(latest_card)
+        apply_shadow(self._latest_card, blur=16, y_offset=5, alpha=110)
+
+        # ---- Responsive body: portrait = one column, landscape = two ----
+        self._body_host = QWidget()
+        self._body_layout = QGridLayout(self._body_host)
+        self._body_layout.setContentsMargins(0, 0, 0, 0)
+        self._body_layout.setSpacing(_s(12))
+        self._left_panel = QWidget()
+        self._left_layout = QVBoxLayout(self._left_panel)
+        self._left_layout.setContentsMargins(0, 0, 0, 0)
+        self._left_layout.setSpacing(_s(10))
+        self._right_panel = QWidget()
+        self._right_layout = QVBoxLayout(self._right_panel)
+        self._right_layout.setContentsMargins(0, 0, 0, 0)
+        self._right_layout.setSpacing(_s(10))
+        outer.addWidget(self._body_host, 1)
 
         # ---- Hover-revealed quit button in the top-right corner ----
         self._create_quit_button(root)
 
-        # Initial state.
+        # Initial state. Choose the layout before first paint, then let resize
+        # events keep it in sync when the window/screen changes orientation.
+        self._apply_responsive_layout(force=True)
+        self._responsive_hook = _ResizeHook(root, self._apply_responsive_layout)
         self._sync_slider_widths()
         self._sync_now_playing()
         self._sync_fullscreen_button()

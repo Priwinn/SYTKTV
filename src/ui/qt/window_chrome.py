@@ -137,6 +137,7 @@ class WindowChromeMixin:
                     except Exception:
                         pass
             self.window.showFullScreen()
+            self._sync_responsive_layout()
             self._sync_fullscreen_button()
             self._position_quit_button()
             self._set_dark_titlebar()
@@ -147,6 +148,16 @@ class WindowChromeMixin:
                     self._windowed_geometry = self._windowed_geometry_for_screen(None)
                 self.window.setGeometry(self._windowed_geometry)
                 self.window.show()
+                self._sync_responsive_layout()
+            except Exception:
+                pass
+
+    def _sync_responsive_layout(self):
+        """Re-evaluate portrait/landscape layout after window state changes."""
+        fn = getattr(self, "_apply_responsive_layout", None)
+        if callable(fn):
+            try:
+                fn()
             except Exception:
                 pass
 
@@ -167,6 +178,7 @@ class WindowChromeMixin:
         self._sync_fullscreen_button()
         if self.window is None:
             return
+        self._sync_responsive_layout()
         try:
             if self.window.isMaximized() and not self.window.isFullScreen():
                 self._schedule_maximize_check()
