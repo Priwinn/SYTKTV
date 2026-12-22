@@ -15,19 +15,66 @@ A small Python utility that queues content from YouTube and Spotify playlists an
 
 ## Setup
 
-### 1. Install dependencies
+### 0. System prerequisites
 
-Install runtime dependencies from `requirements.txt`:
+Recommended: a 64-bit Python install, a recent NVIDIA GPU driver for CUDA, and the repo at a **simple local path without commas or unusual punctuation** (for example `C:\SYTKTV`). Some path characters (e.g. a comma in a synced-folder path) can confuse Qt's plugin lookup and slow down Deno's first start.
 
-```bash
-pip install -r requirements.txt
+On Windows, install the helper tools with `winget` from PowerShell:
+
+```powershell
+winget install --id Gyan.FFmpeg -e --source winget
+winget install --id shinchiro.mpv -e --source winget
+winget install --id DenoLand.Deno -e --source winget
+winget install --id OpenJS.NodeJS.LTS -e --source winget
 ```
 
-Install torch with CUDA (It will be too laggy without CUDA)
+- **ffmpeg / ffprobe** — needed by `yt-dlp` to merge video+audio and by stem/lyrics processing
+- **mpv** — needed for preprocessed / cached playback
+- **Deno** — runs the local bgutil POT server used for YouTube preprocessing
+- **Node.js** — only needed once to install the POT server's npm dependencies
 
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cu126
+If an install fails or is interrupted, re-run that `winget` command. **Close and reopen your terminal / editor afterwards**: already-running shells keep their old `PATH`, so `ffmpeg` or `deno` will look missing until you restart them. Check with `ffmpeg -version`, `mpv --version`, `deno --version` and `node --version`.
+
+### 1. Python environment and dependencies
+
+Use a 64-bit **Python 3.10+** (the pinned requirements resolve on 3.11–3.14). Create and use a virtual environment from the repo root:
+
+```powershell
+python -m venv venv
+venv\Scripts\python.exe -m pip install --upgrade pip wheel setuptools
+venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+`pip install` can take several minutes (some packages may be built from source and `transformers` is large to byte-compile) — let it finish.
+
+Playback/voice removal needs a **CUDA build of PyTorch** (the CPU-only build is too slow). Install PyTorch and, if needed, `torchaudio` from the same CUDA wheel index so the versions stay compatible, for example:
+
+```powershell
+venv\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
+```
+
+If pip resolves mismatched torch/torchaudio versions, pin both to the same release from that index. Verify CUDA is visible:
+
+```powershell
+venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+#### bgutil POT server (used for preprocessed YouTube playback)
+
+The app starts a local POT server from `tools/bgutil-pot-provider/server` through Deno when it needs to download YouTube audio. Set it up once:
+
+1. Download and extract [Brainicism/bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) (use the release matching the `bgutil-ytdlp-pot-provider` pin in `requirements.txt`) into `tools/bgutil-pot-provider` so that `tools\bgutil-pot-provider\server\src\main.ts` exists.
+2. Install its dependencies (keep dev dependencies — Deno expects `@types/node`):
+
+```powershell
+cd tools\bgutil-pot-provider\server
+npm install
+cd ..\..\..
+```
+
+Notes:
+- Deno's **first** start has to compile `youtubei.js` and can take a while; later starts are much faster. The app waits about 20 seconds for it, so the first preprocessed track may log `[preprocess] POT server did not come up` — the server keeps starting in the background and the next check picks it up.
+- `SYTKTV_BGUTIL_HOME` can point at a different `server` folder, and `SYTKTV_DENO_PATH` at an explicit `deno.exe`.
 
 Notes:
 - The pinned `requirements.txt` contains the packages used during development. Some GUI features (image preview for QR codes) require `Pillow`/`qrcode` which are included.
@@ -60,7 +107,7 @@ YOUTUBE_PLAYLIST_URL=https://www.youtube.com/playlist?list=PLxxxxx
 SPOTIFY_PLAYLIST_URL=https://open.spotify.com/playlist/xxxxx
 ```
 
-If the environment variables are not present, the program will prompt you to enter playlist URLs and (if needed) Spotify credentials at startup.
+Configuration is read from `.env` only (there are no interactive prompts). Replace the `----` placeholders with real values — leaving `----` in place makes the app treat them as real playlist URLs/credentials. If both playlist URLs are empty, the app prints a warning and exits.
 
 You can use Spotify collaboration links or standard playlist links. Note: some Spotify collaboration links may expire — verify link behavior with Spotify if you rely on invite links.
 
@@ -100,6 +147,10 @@ https://www.nirsoft.net/utils/sound_volume_view.html
 
 Set `SYTKTV_AUTO_ROUTE=0` in `.env` to disable automatic routing and route audio manually instead.
 
+VB-Cable is a virtual audio driver and requires a **reboot** after installation to finish setting up.
+
+In the Next Up window, leave the VR output device on **Default** (or pick your speakers/headphones). Do **not** pin it to `CABLE Input`: `CABLE Input` is the virtual sink used when VR routing is on, and sending normal/preprocessed playback to it makes audio inaudible through the speakers. In `.env`, `SYTKTV_VR_OUTPUT_DEVICE` should be empty (follow the system default device) or the name of your speakers/headphones.
+
 ## Usage
 
 - Open the Spotify desktop app if you plan to use Spotify playback/lyrics.
@@ -107,13 +158,15 @@ Set `SYTKTV_AUTO_ROUTE=0` in `.env` to disable automatic routing and route audio
 - For best results when using pixel-based automation (voice removal helpers) set display resolution to 1920×1080 and Windows scale to 125% — otherwise pixel coordinates used by the helpers may need manual adjustment.
 
 
-Run the program in powershell in the root of the program:
+Run the program in PowerShell in the root of the program using the virtualenv's Python:
 
-```bash
-python src/playlist_player.py
+```powershell
+venv\Scripts\python.exe src\playlist_player.py
 ```
 
 A "Next Up" window opens automatically to show the upcoming queue and controls.
+
+If the app crashes while printing emoji with a `UnicodeEncodeError` in an older console, run `$env:PYTHONUTF8=1` first (or use Windows Terminal / PowerShell 7).
 
 - Spotify desktop mode: with live VR voice removal (karaoke `bs` separator) we can use the desktop app instead of browser playback. Click **VR ON** in the Next Up window to launch live voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
 
@@ -126,7 +179,8 @@ A "Next Up" window opens automatically to show the upcoming queue and controls.
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.10+ (64-bit)
+- ffmpeg, mpv, Deno, and Node.js (for the bgutil POT server) — see step 0
 - Chrome/Edge/Chromium with the SYTKTV Lyrics extension (step 5) for YouTube lyrics + sync
 - Spotify Desktop App (for Spotify lyrics, optional)
 - Internet connection
@@ -143,6 +197,20 @@ A "Next Up" window opens automatically to show the upcoming queue and controls.
 - Rule of thumb: if the lyrics are more important than the video use spotify, otherwise use youtube
 - Next-track advancement is driven by playback state, not a wall-clock timer: YouTube tracks advance when the SYTKTV Lyrics extension reports the video ended (requires the extension + local-network permission, step 5), and Spotify tracks advance when the API reports the track ended. Scrubbing, rewinding, or pausing directly in the YouTube UI is fine — the extension resyncs the app automatically. A generous watchdog timer remains only as a fallback if the extension is absent.
 - If YouTube tracks stop auto-advancing, check step 5: the browser's local-network permission for YouTube was probably denied.
+
+## Troubleshooting (Windows setup)
+
+- **`ERROR: ... ffmpeg is not installed` from `yt-dlp`** — the terminal/app was started before ffmpeg was installed and still has an old `PATH`. Close and reopen the terminal/editor (or reboot), confirm `where.exe ffmpeg` prints a path, then launch the app from that new shell.
+- **Qt dialog: "This application failed to start because no Qt platform plugin could be initialized"** — often caused by the repo path containing a comma or similar punctuation. Move the project to a simple path such as `C:\SYTKTV` and recreate the venv, or point Qt at the venv's plugins before launching:
+  ```powershell
+  $env:QT_PLUGIN_PATH = "$PWD\venv\Lib\site-packages\PySide6\plugins"
+  $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$PWD\venv\Lib\site-packages\PySide6\plugins\platforms"
+  ```
+- **`torch.cuda.is_available()` is `False`** — a CPU-only PyTorch got installed. Reinstall a CUDA `torch` + matching `torchaudio` pair as shown in step 1.
+- **Qt GUI works but the terminal prints garbled emoji or `UnicodeEncodeError`** — use Windows Terminal / PowerShell 7, or set `$env:PYTHONUTF8=1` before running.
+- **mpv/preprocessed tracks show video but play no audio through the speakers** — make sure the system default playback device is your speakers/headphones, and that `SYTKTV_VR_OUTPUT_DEVICE` in `.env` (or the VR output dropdown) is empty/Default or your speakers — not `CABLE Input`.
+- **POT server is slow or reports unavailable on the first track** — see the notes in step 1. Keeping the repo on a local drive (not a synced folder) helps.
+- **`pip install` seems slow** — building wheels and byte-compiling `transformers` can take a long time; let it finish. Using a recent 64-bit Python (3.11–3.14) avoids most source builds.
 
 ## Test environment
 This app was tested with Windows 11 with display resolution of 1920x1080 and scale 125%.
