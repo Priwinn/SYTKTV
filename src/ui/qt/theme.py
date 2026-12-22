@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import tempfile
 
@@ -38,8 +39,54 @@ LEGEND = [
     ("Spotify ready", "#16a34a", "#ffffff"),
 ]
 
-# Global size multiplier for the Qt UI.
-UI_SCALE = 1.5
+# Global size multiplier for the Qt UI. The base was tuned on the reference
+# logical available area below; other screens scale by area (linear diagonal)
+# so layout proportions stay consistent across resolutions and OS DPI scales.
+_BASE_UI_SCALE = 1.5
+_REF_SCREEN_W = 2048.0
+_REF_SCREEN_H = 1104.0
+_MIN_UI_SCALE = 0.85
+_MAX_UI_SCALE = 3.0
+UI_SCALE = _BASE_UI_SCALE
+
+
+def _scale_for_geometry(width, height) -> float:
+    """Return a linear UI scale matching the target logical screen area."""
+    try:
+        w = float(width)
+        h = float(height)
+    except Exception:
+        return _BASE_UI_SCALE
+    if w <= 0 or h <= 0:
+        return _BASE_UI_SCALE
+    ratio = math.sqrt((w * h) / (_REF_SCREEN_W * _REF_SCREEN_H))
+    return max(_MIN_UI_SCALE, min(_MAX_UI_SCALE, _BASE_UI_SCALE * ratio))
+
+
+def _set_ui_scale(scale) -> float:
+    global UI_SCALE
+    try:
+        value = float(scale)
+    except Exception:
+        value = _BASE_UI_SCALE
+    UI_SCALE = max(_MIN_UI_SCALE, min(_MAX_UI_SCALE, value))
+    return UI_SCALE
+
+
+def apply_ui_scale_for_screen(screen) -> float:
+    """Set the global UI scale from a screen's available geometry."""
+    try:
+        if screen is not None:
+            geo = screen.availableGeometry()
+            if geo.width() > 0 and geo.height() > 0:
+                return _set_ui_scale(_scale_for_geometry(geo.width(), geo.height()))
+    except Exception:
+        pass
+    return _set_ui_scale(_BASE_UI_SCALE)
+
+
+def _ui_scale() -> float:
+    return UI_SCALE
 
 
 def _s(value) -> int:

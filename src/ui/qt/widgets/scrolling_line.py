@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ui.qt.theme import FG, UI_SCALE, _s
+from ui.qt.theme import FG, _s, _ui_scale
 
 
 class ScrollingLine(QWidget):
@@ -70,7 +70,7 @@ class ScrollingLine(QWidget):
                 self.update()
                 return
             cycle = tw + self._gap_text
-            self._offset += 2.5 * UI_SCALE
+            self._offset += 2.5 * _ui_scale()
             if self._offset >= cycle:
                 self._offset -= cycle
             self.update()

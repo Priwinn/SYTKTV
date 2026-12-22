@@ -11,6 +11,7 @@ import threading
 from typing import Optional
 
 from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSlider, QVBoxLayout, QWidget,
@@ -27,7 +28,7 @@ from ui.qt.panels.transport import build_transport_card
 from ui.qt.snapshot import build_update_payload
 from ui.qt.theme import (
     CYAN, LEGEND, PINK, _build_qss, _ensure_chevron_assets, _report, _s,
-    _shade_hex,
+    _shade_hex, apply_ui_scale_for_screen,
 )
 from ui.qt.updates import MenuUpdatesMixin
 from ui.qt.widgets.controls import (
@@ -121,6 +122,13 @@ class Menu(
             app = QApplication(["sytktv"])
             self._owns_app = True
         self.app = app
+        try:
+            target = self._pick_target_screen(
+                QGuiApplication.screens(), QGuiApplication.primaryScreen()
+            )
+            apply_ui_scale_for_screen(target)
+        except Exception as e:
+            _report("UI scale setup failed", e)
         try:
             self._qt_style = _DropDownStyle()
             app.setStyle(self._qt_style)

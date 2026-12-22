@@ -14,7 +14,6 @@ class LatestAdditionsView(QWidget):
     """Read-only three-row table of the latest tracks added to the queue."""
 
     ROWS = 3
-    ROW_H = _s(34)
     ROW_GAP = 1.0
     HEADER_H = 0
 
@@ -22,6 +21,7 @@ class LatestAdditionsView(QWidget):
         super().__init__(parent)
         self.rows: list[dict] = []
         self.show_adder = False
+        self.ROW_H = _s(34)
         self.setFixedHeight(self.ROWS * self.ROW_H + _s(8))
         self._row_font = QFont("Segoe UI")
         self._row_font.setPixelSize(_s(14))

@@ -17,14 +17,14 @@ class QueueView(QAbstractScrollArea):
     """Custom-painted queue table with drag reorder, double-click next,
     per-row cache delete and progress overlays."""
 
-    ROW_H = _s(34)
     ROW_GAP = 1.0
-    HEADER_H = _s(32)
 
     def __init__(self, menu):
         super().__init__()
         self.menu = menu
         self.player = menu.player
+        self.ROW_H = _s(34)
+        self.HEADER_H = _s(32)
         self.rows: list[dict] = []
         self.show_adder = False
         self.selected: Optional[int] = None

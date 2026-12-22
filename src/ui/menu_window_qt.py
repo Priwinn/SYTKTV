@@ -10,6 +10,7 @@ tests import from ``ui.menu_window_qt``.
 
 from __future__ import annotations
 
+from ui.qt import theme as _theme
 from ui.qt.menu import Menu
 from ui.qt.snapshot import _queue_col_layout
 from ui.qt.theme import (
@@ -26,7 +27,6 @@ from ui.qt.theme import (
     PINK,
     RED,
     TREE_BG,
-    UI_SCALE,
     _CAT_PALETTE,
     _assets_dir,
     _build_qss,
@@ -58,3 +58,9 @@ __all__ = [
     "_DropDownStyle", "ReliableComboBox", "FlowLayout", "ThinSlider",
     "ScrollingLine", "QueueView", "LatestAdditionsView", "Menu",
 ]
+
+
+def __getattr__(name):
+    if name == "UI_SCALE":
+        return _theme.UI_SCALE
+    raise AttributeError(name)
