@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 
 from ._compat import resolve_facade_hook
 
@@ -151,8 +152,10 @@ def _load_model(name):
             from backend.services.roformer.msst_mel_band_roformer import MelBandRoformer as cls
 
         d = _model_dir(name)
+        print(f"[karaoke-sep] checking {name} weights in {d}", flush=True)
         _ensure_weights(name, d)
         print(f"[karaoke-sep] loading {name} weights from {d}", flush=True)
+        t_load = time.monotonic()
         with open(os.path.join(d, conf), encoding="utf-8") as f:
             cfg = yaml.load(f, Loader=yaml.UnsafeLoader)
         chunk = int((cfg.get("audio") or {}).get("chunk_size") or 352800)
@@ -174,7 +177,39 @@ def _load_model(name):
         model = model.to(device)
         models[name] = (model, device, chunk)
         print(
-            f"[karaoke-sep] {name} model ready on {device} (chunk {chunk})",
+            f"[karaoke-sep] {name} model ready on {device} "
+            f"(chunk {chunk}, {time.monotonic() - t_load:.1f}s)",
             flush=True,
         )
         return models[name]
+
+
+def _unload_model(name):
+    """Drop a cached model and release its GPU/system memory.
+
+    Existing callers that already hold a reference keep using their model;
+    the cache entry is removed so the next _load_model(name) loads it fresh.
+    """
+    models = resolve_facade_hook("_models", _models)
+    lock = resolve_facade_hook("_models_lock", _models_lock)
+    with lock:
+        removed = models.pop(name, None)
+    if removed is None:
+        return False
+    removed = None
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            try:
+                torch.cuda.ipc_collect()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    print(f"[karaoke-sep] unloaded {name} model from memory", flush=True)
+    return True

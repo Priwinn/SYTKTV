@@ -117,11 +117,8 @@ def main():
         player.set_spotify_available(spotify_available)
     except Exception:
         pass
-    # Preload the live karaoke (bs) separator in the background (VR buttons activate instantly)
-    try:
-        player.prewarm_vr_model()
-    except Exception:
-        pass
+    # The live karaoke separator is loaded lazily only when live VR
+    # separation actually starts (VR ON on unprocessed playback).
     player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)
 
     if not player.all_tracks:

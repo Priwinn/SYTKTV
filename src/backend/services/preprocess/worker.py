@@ -112,11 +112,12 @@ class WorkerMixin:
             )
             song_base = f._track_base(song_prefs[0]) if song_prefs else ""
             has_cc, has_asrcc = self._make_cc_subs(track, tmp, song_prefs)
-            # Run ASR on mixed audio, then start optional LLM correction in
-            # background (with LRC/manual-CC reference and auto audio) so it
-            # overlaps separation.
+            # Start ASR on mixed audio in the background so separation can
+            # begin while transcription is still in flight (Gemini Transcribe
+            # 1 is a network wait; local Cohere is serialized on the GPU
+            # queue). Optional LLM correction also runs in the background.
             self._set_progress(vid, "ASR", 0.44)
-            raw_asr_words, asr_job = self._begin_asr(
+            asr_handle = self._begin_asr_async(
                 track,
                 tmp,
                 llm=llm,
@@ -130,6 +131,14 @@ class WorkerMixin:
             self._make_stems(tmp)
             self._set_progress(vid, "Separator", 0.85)
             self._set_progress(vid, "Lyrics", 0.90)
+            try:
+                raw_asr_words, asr_job = asr_handle.wait()
+            except Exception as e:
+                print(
+                    f"[preprocess] ASR background task failed for {track.title}: {e}",
+                    flush=True,
+                )
+                raw_asr_words, asr_job = [], None
             has_asr, _asr_words = self._finish_asr_subs(
                 track, tmp, raw_asr_words, asr_job
             )

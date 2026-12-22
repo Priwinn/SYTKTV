@@ -18,6 +18,7 @@ from .weights import (
     _model_dir,
     _models,
     _models_lock,
+    _unload_model,
 )
 
 __all__ = [

@@ -2,10 +2,42 @@
 
 import json
 import os
+import threading
+import time
 
 from .. import common
 from . import cohere, gemini
 from .base import extract_asr_wav
+
+
+class _AsyncAsrHandle:
+    """Background handle for _begin_asr so separation can overlap transcription."""
+
+    def __init__(self, fn):
+        self._done = threading.Event()
+        self._result = None
+        self._error = None
+        self._thread = threading.Thread(
+            target=self._run, args=(fn,), daemon=True, name="preprocess-asr"
+        )
+        self._thread.start()
+
+    def _run(self, fn):
+        try:
+            self._result = fn()
+        except BaseException as exc:
+            self._error = exc
+        finally:
+            self._done.set()
+
+    def is_running(self):
+        return not self._done.is_set()
+
+    def wait(self):
+        self._done.wait()
+        if self._error is not None:
+            raise self._error
+        return self._result
 
 
 class AsrServiceMixin:
@@ -60,8 +92,9 @@ class AsrServiceMixin:
         lrc_result=None,
         has_cc=False,
     ):
-        """Run selected ASR (before separation) and start optional LLM
-        correction on a background thread. Returns (raw_words, job)."""
+        """Run selected ASR and start optional LLM correction on a
+        background thread. Returns (raw_words, job). May be called via
+        _begin_asr_async so separation overlaps transcription."""
         try:
             words = self._transcribe_words(
                 track, tmp, audio_path=audio_path, song_prefs=song_prefs
@@ -83,6 +116,46 @@ class AsrServiceMixin:
             tmp_dir=tmp,
             song_prefs=song_prefs,
         )
+
+    def _begin_asr_async(
+        self,
+        track,
+        tmp,
+        audio_path=None,
+        llm=None,
+        duration_hint=None,
+        song_prefs=None,
+        lrc_result=None,
+        has_cc=False,
+    ):
+        """Run _begin_asr on a background thread so separator work can start
+        immediately while the ASR transcription (e.g. Gemini Transcribe 1
+        network wait) is still in flight. Returns a handle whose wait()
+        yields the same (raw_words, correction_job) tuple as _begin_asr."""
+        title = getattr(track, "title", "") or ""
+
+        def _run():
+            t0 = time.monotonic()
+            print(f"[preprocess] ASR started in background for {title}", flush=True)
+            try:
+                return self._begin_asr(
+                    track,
+                    tmp,
+                    audio_path=audio_path,
+                    llm=llm,
+                    duration_hint=duration_hint,
+                    song_prefs=song_prefs,
+                    lrc_result=lrc_result,
+                    has_cc=has_cc,
+                )
+            finally:
+                print(
+                    f"[preprocess] ASR background task finished in "
+                    f"{time.monotonic() - t0:.1f}s",
+                    flush=True,
+                )
+
+        return _AsyncAsrHandle(_run)
 
     def _finish_asr_subs(self, track, tmp, raw_words, corr_job=None):
         """Wait for optional LLM correction and write transcript/lines/ASS."""
@@ -137,9 +210,10 @@ class AsrServiceMixin:
 
         Uses the ASR model selected in Advanced / SYTKTV_COHERE_MODEL:
         Cohere 2, Cohere 2 Nano, or Gemini Transcribe 1. Gemini Transcribe 1
-        requests speaker diarization (words carry optional ``speaker`` labels)
-        and falls back to Cohere 2 if the API call fails or returns no words.
-        Uses video.mp4 by default or audio_path for audio-only entries
+        requests speaker diarization (words carry optional ``speaker`` labels);
+        if it fails, no local Cohere fallback is attempted and the ASR stage is
+        treated as unavailable. Uses video.mp4 by default or audio_path for
+        audio-only entries
         (Spotify cable captures). Serialized by _asr_lock so YouTube and
         Spotify workers don't run ASR concurrently.
         """
@@ -148,15 +222,9 @@ class AsrServiceMixin:
             f = common.facade()
             mid = f.normalize_cohere_model(os.getenv("SYTKTV_COHERE_MODEL", ""))
             if mid == f.GEMINI_TRANSCRIBE_MODEL:
-                try:
-                    return gemini.transcribe_with_gemini(wav, song_prefs, self._asr_lock)
-                except Exception as e:
-                    print(
-                        f"[preprocess] Gemini Transcribe 1 unavailable ({e}); "
-                        "falling back to Cohere 2",
-                        flush=True,
-                    )
-                    mid = f.COHERE_MODEL_2
+                # Gemini Transcribe 1 only: failures propagate to _begin_asr
+                # (reported as ASR unavailable); do not load Cohere as fallback.
+                return gemini.transcribe_with_gemini(wav, song_prefs, self._asr_lock)
 
             hf_home = os.environ.setdefault(
                 "HF_HOME", os.path.join(common._REPO_ROOT, "data", "hf_cache")

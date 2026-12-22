@@ -37,37 +37,6 @@ from models import Track
 
 class VrControllerMixin:
 
-	def prewarm_vr_model(self):
-		"""Load the live karaoke bs separator (+ one warmup inference) in a
-		background thread so the first VR activation is fast. Called once
-		at startup."""
-		if self._vr_sep_prewarm_started:
-			return
-		self._vr_sep_prewarm_started = True
-
-		def _prewarm():
-			try:
-				from backend.services.karaoke_sep import KaraokeStreamSeparator
-
-				separator = KaraokeStreamSeparator(
-					model_name="bs", samplerate=48000, window_sec=1.0, hop_sec=0.25
-				)
-				# Warmup: feed one full window so CUDA kernels are compiled,
-				# then reset streaming state for clean live use.
-				import numpy as _np
-
-				for _ in range(4):
-					separator.separate(_np.zeros((12000, 2), dtype=_np.float32))
-				reset_stream = getattr(separator, "reset_stream", None)
-				if callable(reset_stream):
-					reset_stream()
-				self._prewarmed_separator = separator
-				print("[karaoke-live] separator prewarmed and ready")
-			except Exception as exc:
-				print(f"[karaoke-live] prewarm failed (will load lazily on VR activation): {exc}")
-
-		threading.Thread(target=_prewarm, daemon=True, name="karaoke-prewarm").start()
-
 	def _route_apps_to_cable(self):
 		"""Point Spotify/browsers at the VB-CABLE input so their audio enters
 		the live VR pipeline. Captures the pre-route default device once for
@@ -359,14 +328,15 @@ class VrControllerMixin:
 		# hops (4 hops = 1s max capture depth).
 		segment_sec = 1.0
 		hop_sec = 0.25
-		separator = self._prewarmed_separator
-		self._prewarmed_separator = None
-		if separator is None:
-			from backend.services.karaoke_sep import KaraokeStreamSeparator
+		# Load the live separator lazily, only now that live separation is
+		# actually starting (never at app startup or for processed tracks).
+		from backend.services.karaoke_sep import KaraokeStreamSeparator
 
-			separator = KaraokeStreamSeparator(
-				model_name="bs", samplerate=48000, window_sec=segment_sec, hop_sec=hop_sec
-			)
+		print("[karaoke-live] loading live separator (bs) for live VR separation", flush=True)
+		separator = KaraokeStreamSeparator(
+			model_name="bs", samplerate=48000, window_sec=segment_sec, hop_sec=hop_sec
+		)
+		print("[karaoke-live] live separator ready", flush=True)
 
 		return live_vr.LiveLoopbackHarness(
 			samplerate=48000,
@@ -384,15 +354,29 @@ class VrControllerMixin:
 			bypass_enabled=True,
 		)
 
+	def _unload_live_separator(self, model_name="bs"):
+		"""Drop the live separator model from the shared model cache and
+		release its GPU/system memory."""
+		try:
+			from backend.services.karaoke_sep import _unload_model
+
+			_unload_model(model_name or "bs")
+		except Exception as exc:
+			print(f"[karaoke-live] separator unload failed: {exc}", flush=True)
+
 	def start_vr_live_processing(self):
 		"""Start the live VR processing harness on a background thread."""
 		with self._vr_live_lock:
 			if self._vr_live_thread and self._vr_live_thread.is_alive():
 				return
+			cancel = threading.Event()
+			self._vr_live_cancel = cancel
 
 		def _runner():
 			com_initialized = False
 			ole32 = None
+			harness = None
+			model_name = "bs"
 			try:
 				# WASAPI stream setup can fail in worker threads if COM is not initialized.
 				if os.name == "nt":
@@ -405,6 +389,12 @@ class VrControllerMixin:
 						print(f"[vr-live] COM init warning: {exc}")
 
 				harness = self._build_vr_live_harness()
+				separator = getattr(harness, "separator", None)
+				model_name = getattr(separator, "model_name", "bs") or "bs"
+				if cancel.is_set():
+					harness.stop_event.set()
+					print("[vr-live] cancelled before start", flush=True)
+					return
 				with self._vr_live_lock:
 					self._vr_live_harness = harness
 				print("[vr-live] started")
@@ -418,21 +408,49 @@ class VrControllerMixin:
 					except Exception:
 						pass
 				with self._vr_live_lock:
-					self._vr_live_harness = None
-					self._vr_live_thread = None
+					if self._vr_live_harness is harness:
+						self._vr_live_harness = None
+					if self._vr_live_thread is threading.current_thread():
+						self._vr_live_thread = None
+					if self._vr_live_cancel is cancel:
+						self._vr_live_cancel = None
+				# Drop harness/separator references before unloading the model.
+				if harness is not None:
+					try:
+						harness.separator = None
+					except Exception:
+						pass
+				harness = None
+				separator = None
+				self._unload_live_separator(model_name)
 
 		thread = threading.Thread(target=_runner, daemon=True)
 		self._vr_live_thread = thread
 		thread.start()
 
 	def stop_vr_live_processing(self):
-		"""Stop the live VR processing harness if it's running."""
+		"""Stop the live VR processing harness if it's running and unload
+		the live separator model (used when VR turns off or a processed
+		track starts playing)."""
 		with self._vr_live_lock:
 			harness = self._vr_live_harness
 			thread = self._vr_live_thread
+			cancel = getattr(self, "_vr_live_cancel", None)
 
+		if cancel is not None:
+			cancel.set()
 		if harness is not None:
 			harness.stop_event.set()
 
 		if thread is not None and thread.is_alive():
 			thread.join(timeout=2.0)
+			if thread.is_alive():
+				print(
+					"[vr-live] stop timed out; live separator will unload when "
+					"the harness thread exits",
+					flush=True,
+				)
+
+		# Also handle the case where the model got cached without a live
+		# harness reference (e.g. a failed start): ensure it is not kept.
+		self._unload_live_separator("bs")

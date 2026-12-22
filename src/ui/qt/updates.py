@@ -49,6 +49,7 @@ class MenuUpdatesMixin:
             except Exception:
                 q = []
             self._sync_vr_mix_slider()
+            self._sync_sysvol_slider()
             self.schedule_update(q)
             self._sync_now_playing()
             self._sync_offset_label()
@@ -109,6 +110,26 @@ class MenuUpdatesMixin:
                 scale.blockSignals(False)
                 if self._vr_mix_value_lbl is not None:
                     self._vr_mix_value_lbl.setText(f"{target}%")
+        except Exception:
+            pass
+
+    def _sync_sysvol_slider(self):
+        scale = self._sysvol_scale
+        if scale is None:
+            return
+        try:
+            if scale.isSliderDown():
+                return
+            vol = self.player.get_system_volume()
+            if vol is None:
+                return
+            target = int(round(max(0.0, min(1.0, float(vol))) * 100.0))
+            if target != int(scale.value()):
+                scale.blockSignals(True)
+                scale.setValue(target)
+                scale.blockSignals(False)
+                if self._sysvol_value_lbl is not None:
+                    self._sysvol_value_lbl.setText(f"{target}%")
         except Exception:
             pass
 

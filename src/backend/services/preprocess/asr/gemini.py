@@ -7,7 +7,8 @@ def transcribe_with_gemini(wav, song_prefs, asr_lock):
     """Run diarized Gemini Transcribe 1 on wav and return words.
 
     Each word may carry the API's ``speakerLabel`` in ``speaker``. Raises on
-    import/API failure or empty output so the caller can fall back to Cohere 2.
+    import/API failure or empty output so the caller can report ASR as
+    unavailable (no Cohere fallback).
     """
     from backend.services.gemini_transcribe import (
         transcribe_words as gemini_transcribe_words,

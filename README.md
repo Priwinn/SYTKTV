@@ -37,7 +37,7 @@ If an install fails or is interrupted, re-run that `winget` command. **Close and
 
 ### 1. Python environment and dependencies
 
-Use a 64-bit **Python 3.10+** (the pinned requirements resolve on 3.11–3.14). Create and use a virtual environment from the repo root:
+Use a 64-bit **Python 3.11+** (3.11–3.14 are supported). Create and use a virtual environment from the repo root:
 
 ```powershell
 python -m venv venv
@@ -179,7 +179,7 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 
 ## Requirements
 
-- Python 3.10+ (64-bit)
+- Python 3.11+ (64-bit)
 - ffmpeg, mpv, Deno, and Node.js (for the bgutil POT server) — see step 0
 - Chrome/Edge/Chromium with the SYTKTV Lyrics extension (step 5) for YouTube lyrics + sync
 - Spotify Desktop App (for Spotify lyrics, optional)
@@ -210,7 +210,7 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 - **Qt GUI works but the terminal prints garbled emoji or `UnicodeEncodeError`** — use Windows Terminal / PowerShell 7, or set `$env:PYTHONUTF8=1` before running.
 - **mpv/preprocessed tracks show video but play no audio through the speakers** — make sure the system default playback device is your speakers/headphones, and that `SYTKTV_VR_OUTPUT_DEVICE` in `.env` (or the VR output dropdown) is empty/Default or your speakers — not `CABLE Input`.
 - **POT server is slow or reports unavailable on the first track** — see the notes in step 1. Keeping the repo on a local drive (not a synced folder) helps.
-- **`pip install` seems slow** — building wheels and byte-compiling `transformers` can take a long time; let it finish. Using a recent 64-bit Python (3.11–3.14) avoids most source builds.
+- **`pip install` seems slow** — building wheels and byte-compiling `transformers` can take a long time; let it finish. Using a 64-bit Python 3.11–3.14 avoids most source builds.
 
 ## Test environment
 This app was tested with Windows 11 with display resolution of 1920x1080 and scale 125%.

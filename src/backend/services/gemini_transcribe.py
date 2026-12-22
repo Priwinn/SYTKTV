@@ -294,7 +294,7 @@ def transcribe_words(
     an optional ``speaker`` field.
 
     Raises GeminiTranscribeError on missing key, upload/API failure, or when
-    no timestamped words are returned (so callers can fall back to Cohere).
+    no timestamped words are returned (callers treat ASR as unavailable).
     """
     key = _api_key(api_key)
     if not key:

@@ -1,6 +1,8 @@
 """Offline karaoke separation using the selected ensemble preset."""
 
+import os
 import threading
+import time
 
 import numpy as np
 
@@ -9,7 +11,19 @@ from .coordination import _wait_for_live_idle
 from .weights import _active_ensemble_weights, _load_model
 
 
-def _lead_for_model(audio, model, device, win, batch_size=1):
+def _fmt_secs(seconds):
+    seconds = max(0.0, float(seconds))
+    if seconds < 60.0:
+        return f"{seconds:.1f}s"
+    whole = int(round(seconds))
+    minutes, secs = divmod(whole, 60)
+    if minutes < 60:
+        return f"{minutes}m{secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m{secs:02d}s"
+
+
+def _lead_for_model(audio, model, device, win, batch_size=1, name=""):
     """Chunked inference (50% overlap, cosine crossfade) -> lead [2, n].
     batch_size > 1 groups that many windows into one model forward pass
     (GPU throughput; CPU->GPU input transfer per batch)."""
@@ -64,7 +78,16 @@ def _lead_for_model(audio, model, device, win, batch_size=1):
         wsum[start:start + seg_len] += w
 
     bsz = max(1, int(batch_size or 1))
-    for b0 in range(0, len(starts), bsz):
+    label = name or "model"
+    total = len(starts)
+    t_start = time.monotonic()
+    print(
+        f"[karaoke-sep] {label}: starting inference on {total} windows "
+        f"(chunk {win} samples, batch {bsz}, audio {n / 44100.0:.1f}s)",
+        flush=True,
+    )
+    done = 0
+    for b0 in range(0, total, bsz):
         group = starts[b0:b0 + bsz]
         wait_for_live_idle()
         try:
@@ -77,15 +100,32 @@ def _lead_for_model(audio, model, device, win, batch_size=1):
                     torch.cuda.empty_cache()
                 except Exception:
                     pass
-                print(f"[karaoke-sep] batch OOM (size {len(group)}); retrying one-by-one", flush=True)
+                print(
+                    f"[karaoke-sep] {label}: batch OOM (size {len(group)}); "
+                    f"retrying one-by-one",
+                    flush=True,
+                )
                 for start in group:
                     wait_for_live_idle()
                     stems, lens = _forward([start])
                     _accum(start, stems[0][:, :lens[0]], lens[0])
             else:
                 raise
+        done += len(group)
+        elapsed = time.monotonic() - t_start
+        pct = 100.0 * done / total
+        eta = elapsed / done * (total - done) if done else 0.0
+        print(
+            f"[karaoke-sep] {label}: {done}/{total} windows ({pct:.0f}%) "
+            f"elapsed {_fmt_secs(elapsed)}, ETA {_fmt_secs(eta)}",
+            flush=True,
+        )
     ok = wsum > 1e-6
     acc[:, ok] /= wsum[ok]
+    print(
+        f"[karaoke-sep] {label}: inference done in {_fmt_secs(time.monotonic() - t_start)}",
+        flush=True,
+    )
     return acc
 
 
@@ -95,9 +135,24 @@ def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_s
     preset (default: weighted anvuew/mel/bs ensemble). Serialized through
     the process-wide single GPU queue so Spotify/YouTube workers never run
     model inference concurrently."""
-    from backend.services.gpu_queue import gpu_slot
+    from backend.services.gpu_queue import gpu_queue, gpu_slot
 
+    status = gpu_queue().status()
+    waited = bool(status.get("busy") or status.get("queue"))
+    t_wait = time.monotonic()
+    if waited:
+        print(
+            f"[karaoke-sep] waiting for GPU slot (in use by "
+            f"{status.get('current') or 'unknown'}, queued {len(status.get('queue') or [])})",
+            flush=True,
+        )
     with gpu_slot("sep"):
+        if waited:
+            print(
+                f"[karaoke-sep] acquired GPU slot after "
+                f"{_fmt_secs(time.monotonic() - t_wait)}",
+                flush=True,
+            )
         impl = resolve_facade_hook("_separate_file_impl", _separate_file_impl)
         return impl(
             wav_path, out_lead_path, out_inst_path,
@@ -115,6 +170,7 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
     load_model = resolve_facade_hook("_load_model", _load_model)
     lead_for_model = resolve_facade_hook("_lead_for_model", _lead_for_model)
 
+    t_all = time.monotonic()
     data, sr = sf.read(wav_path, always_2d=True, dtype="float32")
     if sr != 44100:
         raise ValueError(f"karaoke separator expects 44100 Hz, got {sr}")
@@ -123,6 +179,11 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
         audio = np.repeat(audio, 2, axis=0)
     audio = audio[:2]
     n = audio.shape[1]
+    print(
+        f"[karaoke-sep] separator start: {n / sr:.1f}s audio, {sr} Hz, "
+        f"{audio.shape[0]} ch, parallel={bool(parallel)}, batch={batch_size}",
+        flush=True,
+    )
 
     # Load all member models up front (sequential; cached across calls).
     # Wait for live VR idle first so lazy weight loading / CUDA transfer
@@ -130,10 +191,22 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
     wait_for_live_idle()
     members = []
     errors = []
-    for name, weight in active_ensemble_weights():
+    weights = list(active_ensemble_weights())
+    for idx, (name, weight) in enumerate(weights, 1):
         try:
+            print(
+                f"[karaoke-sep] preparing model {idx}/{len(weights)}: {name} "
+                f"(weight {weight:g})",
+                flush=True,
+            )
+            t_model = time.monotonic()
             model, device, win = load_model(name)
             members.append((name, weight, model, device, win))
+            print(
+                f"[karaoke-sep] model {idx}/{len(weights)} ready: {name} "
+                f"in {_fmt_secs(time.monotonic() - t_model)}",
+                flush=True,
+            )
         except Exception as e:
             errors.append((name, e))
             print(f"[karaoke-sep] {name} unavailable ({e}); continuing without it", flush=True)
@@ -146,12 +219,26 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
         use_parallel = bool(parallel) and bool(torch.cuda.is_available()) and len(members) > 1
     except Exception:
         use_parallel = False
+    if bool(parallel) and len(members) <= 1:
+        print(
+            "[karaoke-sep] only one model selected; parallel has no effect, "
+            "running sequentially",
+            flush=True,
+        )
+    print(
+        f"[karaoke-sep] inference setup: {len(members)} model(s) "
+        f"({'parallel' if use_parallel else 'sequential'}), batch={batch_size}",
+        flush=True,
+    )
 
     results = {}
     if use_parallel:
         def _worker(name, weight, model, device, win):
             try:
-                results[name] = lead_for_model(audio, model, device, win, batch_size=batch_size)
+                print(f"[karaoke-sep] {name}: worker started", flush=True)
+                results[name] = lead_for_model(
+                    audio, model, device, win, batch_size=batch_size, name=name
+                )
             except Exception as e:
                 results[name] = e
 
@@ -168,10 +255,18 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
     else:
         for name, weight, model, device, win in members:
             try:
-                results[name] = lead_for_model(audio, model, device, win, batch_size=batch_size)
+                print(f"[karaoke-sep] {name}: worker started", flush=True)
+                results[name] = lead_for_model(
+                    audio, model, device, win, batch_size=batch_size, name=name
+                )
             except Exception as e:
                 results[name] = e
 
+    print(
+        f"[karaoke-sep] combining stems (weights: "
+        f"{', '.join(f'{nm}={wt:g}' for nm, wt, *_ in members)})",
+        flush=True,
+    )
     lead_acc = np.zeros((audio.shape[0], n), dtype=np.float64)
     wsum = 0.0
     for name, weight, *_rest in members:
@@ -190,3 +285,8 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
     # (breaking lead + inst == mix). Float keeps the reconstruction exact.
     sf.write(out_lead_path, lead_acc.T.astype(np.float32), sr, subtype="FLOAT")
     sf.write(out_inst_path, inst_acc.T.astype(np.float32), sr, subtype="FLOAT")
+    print(
+        f"[karaoke-sep] separator done in {_fmt_secs(time.monotonic() - t_all)} "
+        f"-> {os.path.basename(out_lead_path)}, {os.path.basename(out_inst_path)}",
+        flush=True,
+    )

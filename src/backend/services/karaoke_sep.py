@@ -51,6 +51,7 @@ from backend.services.separator import (
     _models,
     _models_lock,
     _separate_file_impl,
+    _unload_model,
     _wait_for_live_idle,
     separate_file,
 )

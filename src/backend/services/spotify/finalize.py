@@ -155,9 +155,9 @@ class FinalizeMixin:
             except Exception:
                 pass
 
-        # Lyrics phase 1: LLM metadata + Cohere ASR run BEFORE separation;
-        # optional LLM ASR correction then continues on a background thread
-        # while the separator runs.
+        # Lyrics phase 1: LLM metadata + start ASR in the background so
+        # transcription overlaps the separator; optional LLM ASR correction
+        # continues on its own background thread.
         lyrics_state = None
         if self._lyrics_manager is not None:
             try:

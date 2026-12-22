@@ -145,7 +145,7 @@ def build_advanced_card(menu) -> QFrame:
     menu._bind_tip(
         cap_cohere,
         "Speech-recognition model used for lyrics: Cohere 2, Cohere 2 Nano, "
-        "or Gemini Transcribe 1 (falls back to Cohere 2 if unavailable).",
+        "or Gemini Transcribe 1 (no automatic fallback if unavailable).",
     )
     menu._cohere_combo.currentTextChanged.connect(menu._on_cohere_model)
 

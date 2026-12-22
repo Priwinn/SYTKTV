@@ -111,10 +111,8 @@ class PlayerCoreMixin:
 		self._vr_mix_controller = None
 		self._vr_live_thread: Optional[threading.Thread] = None
 		self._vr_live_harness = None
+		self._vr_live_cancel: Optional[threading.Event] = None
 		self._vr_live_lock = threading.Lock()
-		# Separator prewarmed at startup (consumed by first harness build)
-		self._prewarmed_separator = None
-		self._vr_sep_prewarm_started = False
 		# Vocal mix level to restore when VR is turned back on
 		self._vr_last_mix: Optional[float] = None
 		# Per-app output routing state (SoundVolumeView)

@@ -19,8 +19,16 @@ from ui.qt.menu import Menu
 
 
 class _FakePlayer:
+    def __init__(self):
+        self.volume = 0.5
+        self.set_volume_calls = []
+
     def get_system_volume(self):
-        return 0.5
+        return self.volume
+
+    def set_system_volume(self, value):
+        self.set_volume_calls.append(value)
+        self.volume = value
 
     def get_vr_mix_controller(self):
         return None
@@ -41,7 +49,8 @@ class ResponsiveLayoutTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.menu = Menu(_FakePlayer())
+        self.player = _FakePlayer()
+        self.menu = Menu(self.player)
         self.menu._build_ui()
         self.win = self.menu.window
         self.win.setMinimumSize(100, 100)
@@ -125,6 +134,28 @@ class ResponsiveLayoutTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.menu._layout_landscape)
         self.assertTrue(self.menu._right_panel.isVisible())
+
+    def test_system_volume_slider_follows_external_change(self):
+        m = self.menu
+        self.assertEqual(m._sysvol_scale.value(), 50)
+        self.assertEqual(m._sysvol_value_lbl.text(), "50%")
+        self.player.volume = 0.73
+        m._sync_sysvol_slider()
+        self.assertEqual(m._sysvol_scale.value(), 73)
+        self.assertEqual(m._sysvol_value_lbl.text(), "73%")
+        # Programmatic sync must not echo back into set_system_volume.
+        self.assertEqual(self.player.set_volume_calls, [])
+
+    def test_system_volume_slider_sync_paused_while_dragging(self):
+        m = self.menu
+        m._sysvol_scale.setSliderDown(True)
+        self.player.volume = 0.8
+        m._sync_sysvol_slider()
+        self.assertEqual(m._sysvol_scale.value(), 50)
+        m._sysvol_scale.setSliderDown(False)
+        m._sync_sysvol_slider()
+        self.assertEqual(m._sysvol_scale.value(), 80)
+        self.assertEqual(m._sysvol_value_lbl.text(), "80%")
 
 
 if __name__ == "__main__":

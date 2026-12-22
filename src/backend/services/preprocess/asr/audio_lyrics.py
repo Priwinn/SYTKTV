@@ -38,7 +38,7 @@ class AudioLyricsMixin:
                 lrc_result, tmp, song_prefs, llm
             )
             song_base = f._track_base(song_prefs[0]) if song_prefs else ""
-            raw_words, corr_job = self._begin_asr(
+            asr_handle = self._begin_asr_async(
                 track,
                 tmp,
                 audio_path=audio_path,
@@ -55,8 +55,7 @@ class AudioLyricsMixin:
                 "song_prefs": song_prefs,
                 "song_base": song_base,
                 "lrc_result": lrc_result,
-                "raw_words": raw_words,
-                "correction_job": corr_job,
+                "asr_handle": asr_handle,
             }
         except Exception as e:
             print(f"[preprocess] audio lyrics prep unavailable for {track.title}: {e}", flush=True)
@@ -81,8 +80,21 @@ class AudioLyricsMixin:
                 lrc_result = self._make_lrc_subs(
                     track, tmp, llm, song_base, duration_override=duration
                 )
+            asr_handle = state.get("asr_handle")
+            if asr_handle is not None:
+                try:
+                    raw_words, corr_job = asr_handle.wait()
+                except Exception as e:
+                    print(
+                        f"[preprocess] ASR background task failed for {track.title}: {e}",
+                        flush=True,
+                    )
+                    raw_words, corr_job = [], None
+            else:
+                raw_words = state.get("raw_words") or []
+                corr_job = state.get("correction_job")
             has_asr, asr_words = self._finish_asr_subs(
-                track, tmp, state.get("raw_words") or [], state.get("correction_job")
+                track, tmp, raw_words, corr_job
             )
             if (
                 lrc_result
