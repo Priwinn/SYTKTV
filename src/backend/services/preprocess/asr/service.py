@@ -121,11 +121,10 @@ class AsrServiceMixin:
 
             if _has_collapsed_timing(words) and job is None:
                 print(
-                    f"[preprocess] ASR collapsed timing and LLM ASR correction "
-                    f"unavailable for {track.title}",
+                    f"[preprocess] ASR collapsed timing kept without LLM ASR "
+                    f"correction for {track.title}",
                     flush=True,
                 )
-                return [], None
         except Exception:
             pass
         return words, job
@@ -196,11 +195,10 @@ class AsrServiceMixin:
 
                         if _has_collapsed_timing(raw_words):
                             print(
-                                f"[preprocess] ASR collapsed timing unusable after "
+                                f"[preprocess] keeping raw ASR timing after "
                                 f"correction failure for {track.title}",
                                 flush=True,
                             )
-                            return False, []
                     except Exception:
                         pass
             with open(os.path.join(tmp, "transcript.json"), "w", encoding="utf-8") as fh:

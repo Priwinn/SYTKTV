@@ -136,7 +136,21 @@ class RemoteCacheTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(self.local_root, "vid1")))
             self.assertTrue(os.path.exists(os.path.join(self.remote_root, "vid1")))
             self.assertEqual(local_mgr.llm_display_meta("vid1"), (None, None))
+            notified = []
+            local_mgr._on_status_change = lambda v: notified.append(v)
+            seen = {}
+            orig_download = local_mgr._remote.download_file
+
+            def _spy_download(vid, name, dest_path, **kwargs):
+                if "title" not in seen:
+                    seen["title"] = local_mgr.llm_display_meta(vid)
+                    seen["notified"] = list(notified)
+                return orig_download(vid, name, dest_path, **kwargs)
+
+            local_mgr._remote.download_file = _spy_download
             self.assertTrue(local_mgr.ensure_local("vid1"))
+            self.assertEqual(seen.get("title"), ("Clean Title", "Clean Artist"))
+            self.assertIn("vid1", seen.get("notified", []))
             self.assertIn("vid1", local_mgr.ready_ids())
             self.assertEqual(
                 local_mgr.llm_display_meta("vid1"), ("Clean Title", "Clean Artist")

@@ -3,7 +3,7 @@ import json
 import os
 
 from backend.lyrics.render.ass import _ass_dialogue_line, _lines_to_ass_events, _write_ass
-from backend.lyrics.render.lines import _banner_events
+from backend.lyrics.render.lines import _banner_events, split_cjk_lrc_lines
 
 def _load_entry_lines(entry_dir, filename):
     try:
@@ -158,6 +158,8 @@ def _render_entry_play_subs(
             continue
         lines = data.get(subkey) if subkey else data
         if lines:
+            if filename == "lines_lrc.json" and script_family == "zh":
+                lines = split_cjk_lrc_lines(lines, "zh", max_chars=8)
             events = _lines_to_ass_events(
                 lines, display_lines, romanize, scale,
                 play_w=play_w, script_family=script_family,

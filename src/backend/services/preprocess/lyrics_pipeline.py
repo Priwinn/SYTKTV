@@ -51,6 +51,13 @@ class LyricsPipelineMixin:
                 ]
             if not lines:
                 return None
+            if common.infer_script_family(
+                song_base or "",
+                "\n".join(str(l.get("text") or "") for l in lines),
+            ) == "zh":
+                from backend.lyrics.render.lines import split_cjk_lrc_lines
+
+                lines = split_cjk_lrc_lines(lines, "zh", max_chars=8)
             with open(os.path.join(tmp, "lines_lrc.json"), "w", encoding="utf-8") as fh:
                 json.dump(lines, fh, ensure_ascii=False)
             f._write_ass(f._lines_to_ass_events(lines, 1), os.path.join(tmp, "subs_lrc.ass"))

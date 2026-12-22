@@ -279,6 +279,26 @@ class RemoteCacheMixin:
             except Exception:
                 pass
 
+    def _seed_remote_display_meta(self, vid, meta):
+        """Apply the cleaned LLM title/artist from the remote entry metadata
+        at download start so the row updates before large files finish."""
+        if not isinstance(meta, dict):
+            return
+        llm = meta.get("llm")
+        if not isinstance(llm, dict):
+            return
+        title = str(llm.get("title") or "").strip() or None
+        artist = str(llm.get("artist") or "").strip() or None
+        if not (title or artist):
+            return
+        vid = str(vid)
+        with self._mu:
+            self._llm_meta_cache[vid] = (title, artist)
+        try:
+            self._notify(vid)
+        except Exception:
+            pass
+
     def _remote_fetch_entry(self, vid):
         t0 = time.monotonic()
         manifest = self._remote.get_entry(vid, timeout=60.0)
@@ -298,6 +318,7 @@ class RemoteCacheMixin:
         downloaded = 0
         total_bytes = 0
         self._set_remote_progress(vid, "Downloading", 0.0)
+        self._seed_remote_display_meta(vid, manifest.get("meta"))
         try:
             print(f"[remote-cache] downloading {vid} ({len(files)} files)", flush=True)
             for item in files:

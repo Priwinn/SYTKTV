@@ -1,4 +1,5 @@
 """Lyrics line parsing (LRC/VTT/CC), word grouping, karaoke text and banner events."""
+import math
 import re
 
 from backend.lyrics.diarization import (
@@ -200,6 +201,64 @@ def _words_to_lines(words):
             entry["speaker"] = line_sp
         out.append(entry)
     return out
+
+def split_cjk_lrc_lines(lines, family="zh", max_chars=8):
+    """Split overlong synced LRC lines for no-space CJK scripts (currently
+    Chinese) into <= max_chars chunks, distributing each line's duration by
+    chunk length. Lines with no overlong text are returned unchanged."""
+    if family != "zh":
+        return lines
+    out = []
+    for line in lines or []:
+        if not isinstance(line, dict):
+            continue
+        text = str(line.get("text") or "").strip()
+        if not text or line.get("words"):
+            out.append(line)
+            continue
+        tokens = text.split()
+        chunks = []
+        for token in tokens:
+            if len(token) <= max_chars:
+                chunks.append(token)
+                continue
+            n = int(math.ceil(len(token) / float(max_chars)))
+            base = len(token) // n
+            rem = len(token) % n
+            pos = 0
+            for i in range(n):
+                size = base + (1 if i < rem else 0)
+                part = token[pos:pos + size]
+                if part:
+                    chunks.append(part)
+                pos += size
+        if not chunks or all(len(c) <= max_chars for c in chunks) and len(chunks) == 1:
+            out.append(line)
+            continue
+        try:
+            start = float(line.get("start") or 0.0)
+            end = float(line.get("end") or (start + 1.0))
+        except Exception:
+            out.append(line)
+            continue
+        if end <= start:
+            end = start + 0.5
+        total = float(sum(max(1, len(c)) for c in chunks)) or 1.0
+        cur = start
+        for ci, chunk in enumerate(chunks):
+            if ci == len(chunks) - 1:
+                cend = end
+            else:
+                cend = cur + (end - start) * max(1, len(chunk)) / total
+            item = dict(line)
+            item["text"] = chunk
+            item["start"] = round(cur, 3)
+            item["end"] = round(max(cend, cur + 0.05), 3)
+            item["words"] = None
+            out.append(item)
+            cur = cend
+    return out
+
 
 def _karaoke_current_text(line, speaker_themes=None):
     """Full-size karaoke text for the current-line segment.

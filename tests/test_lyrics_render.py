@@ -77,6 +77,33 @@ class LyricsRenderTests(unittest.TestCase):
         self.assertEqual(current[0], preview[0])
         self.assertNotIn("  ", current[0])
 
+    def test_chinese_lrc_lines_are_split_to_eight_chars(self):
+        from backend.lyrics.render.lines import split_cjk_lrc_lines
+
+        lines = [
+            {
+                "start": 10.0,
+                "end": 20.0,
+                "text": "\u6211\u9084\u5728\u5c0b\u627e \u4e00\u500b\u4f9d\u9760 \u548c\u4e00\u500b\u64c1\u62b1",
+                "words": None,
+            },
+            {
+                "start": 20.0,
+                "end": 25.0,
+                "text": "\u5c0f\u9152\u7aa9\u9577\u776b\u6bdb\u662f\u4f60\u6700\u7f8e\u7684\u8a18\u865f",
+                "words": None,
+            },
+        ]
+        out = split_cjk_lrc_lines(lines, "zh", 8)
+        self.assertEqual(
+            [l["text"] for l in out[:3]],
+            ["\u6211\u9084\u5728\u5c0b\u627e", "\u4e00\u500b\u4f9d\u9760", "\u548c\u4e00\u500b\u64c1\u62b1"],
+        )
+        self.assertTrue(all(len(l["text"]) <= 8 for l in out))
+        self.assertEqual([l["start"] for l in out[:4]], [10.0, 13.571, 16.429, 20.0])
+        self.assertEqual(out[-1]["end"], 25.0)
+        self.assertEqual(split_cjk_lrc_lines(lines, "ja", 8), lines)
+
     def test_lrc_auto_offset_and_playback_calibration(self):
         import json
         import numpy as np
