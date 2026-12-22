@@ -88,12 +88,9 @@ class SpotifyRemoteCacheMixin:
         return self._remote_has(track_id)
 
     def ready_ids(self) -> set[str]:
-        local = super().ready_ids()
-        if self._remote is None:
-            return local
-        with self._remote_lock:
-            remote_ids = set(self._remote_entries.keys())
-        return set(local) | remote_ids
+        """Locally cached entries only. Remote-only entries remain playable
+        via is_cached() but rows only show cached once downloaded locally."""
+        return super().ready_ids()
 
     def _remote_file_size(self, entry):
         try:
@@ -251,6 +248,10 @@ class SpotifyRemoteCacheMixin:
             with self._remote_lock:
                 self._remote_inflight.pop(sid, None)
             event.set()
+            try:
+                self._clear_progress(sid)
+            except Exception:
+                pass
 
     def _remote_fetch_entry(self, sid):
         t0 = time.monotonic()
@@ -264,8 +265,15 @@ class SpotifyRemoteCacheMixin:
         )
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
+        total_plan = sum(
+            int(item.get("size") or 0)
+            for item in files
+            if isinstance(item, dict)
+        )
+        downloaded = 0
         total_bytes = 0
         try:
+            self._set_progress(sid, "Downloading", 0.0)
             try:
                 self.log(f"[remote-cache] downloading spotify {sid} ({len(files)} files)")
             except Exception:
@@ -279,6 +287,14 @@ class SpotifyRemoteCacheMixin:
                 if "/" in name or "\\" in name or name.startswith("."):
                     continue
                 dest_path = os.path.join(tmp, name)
+                base_bytes = downloaded
+
+                def _progress(read_bytes, _total=None, _base=base_bytes):
+                    if total_plan <= 0:
+                        return
+                    frac = (_base + int(read_bytes or 0)) / float(total_plan)
+                    self._set_progress(sid, "Downloading", frac)
+
                 result = self._remote.download_file(
                     sid,
                     name,
@@ -286,12 +302,21 @@ class SpotifyRemoteCacheMixin:
                     expected_size=item.get("size"),
                     expected_sha256=item.get("sha256"),
                     kind="spotify",
+                    progress_cb=_progress,
                 )
-                total_bytes += int(result.get("size") or 0)
+                got = int(result.get("size") or 0)
+                downloaded += got
+                total_bytes += got
+                if total_plan > 0:
+                    self._set_progress(sid, "Downloading", downloaded / float(total_plan))
             for req in ("raw.wav", "vocals.wav", "instrumental.wav", "meta.json"):
                 p = os.path.join(tmp, req)
                 if not (os.path.isfile(p) and os.path.getsize(p) > 0):
                     raise RuntimeError(f"remote spotify entry {sid} missing {req}")
+            if not self._remote_has(sid):
+                # Entry was deleted (from this client or the remote) while
+                # the download was in flight; do not resurrect it locally.
+                return
             dest = self.cache_dir(sid)
             if os.path.isdir(dest):
                 shutil.rmtree(dest, ignore_errors=True)

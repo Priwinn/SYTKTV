@@ -17,7 +17,10 @@ def _expand_text_for_ruby_zh(text, groups, font_key="han", ruby_key=None, ruby_f
     ruby_script = ruby_key or font_key
     space_w = _text_width(" ", 52, script=font_key) or 15.0
     infos = []
-    uniform_n = 0
+    # Always separate Han characters by at least one uniform regular space
+    # when pinyin ruby is shown, then add more only when a wide adjacent
+    # syllable pair needs extra room.
+    uniform_n = 1
     for _base, reading, cs, clen in groups:
         seg = text[cs:cs + clen] if clen > 0 else ""
         syllables = [s for s in str(reading or "").split(" ") if s] if reading else []

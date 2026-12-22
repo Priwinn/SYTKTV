@@ -86,12 +86,22 @@ class RemoteCacheMixin:
         return self._remote_has(vid)
 
     def ready_ids(self):
-        local = super().ready_ids()
-        if self._remote is None:
-            return local
-        with self._remote_lock:
-            remote_ids = set(self._remote_entries.keys())
-        return set(local) | remote_ids
+        """Locally ready entries only. Remote-only entries stay available
+        for playback/prefetch via is_ready(), but rows should only show the
+        cached colour once the local mirror has been downloaded."""
+        return super().ready_ids()
+
+    def clear_entry(self, vid, protected=frozenset()):
+        """Delete the local mirror copy only; the remote cache entry is
+        kept so the sync loop can download it again later."""
+        vid = str(vid or "")
+        if not vid:
+            return (0, 0)
+        removed, failed = super().clear_entry(vid, protected)
+        with self._mu:
+            self._llm_cache.pop(vid, None)
+            self._llm_meta_cache.pop(vid, None)
+        return removed, failed
 
     def _remote_file_size(self, entry):
         try:
@@ -148,6 +158,8 @@ class RemoteCacheMixin:
                     with self._mu:
                         self._ready.discard(vid)
                         self._failed.pop(vid, None)
+                        self._llm_cache.pop(vid, None)
+                        self._llm_meta_cache.pop(vid, None)
                 if notify:
                     try:
                         self._notify(vid)
@@ -220,6 +232,12 @@ class RemoteCacheMixin:
                     break
             self._remote_sync_stop.wait(5.0)
 
+    def _set_remote_progress(self, vid, stage, frac):
+        with self._mu:
+            self._progress = (
+                str(vid), str(stage), max(0.0, min(1.0, float(frac)))
+            )
+
     def ensure_local(self, vid, timeout=600.0):
         """Ensure vid's cache entry exists locally (downloading from remote
         if needed). Returns True when local playback files are ready."""
@@ -253,6 +271,10 @@ class RemoteCacheMixin:
                 self._remote_inflight.pop(vid, None)
             event.set()
             try:
+                self._clear_progress(vid)
+            except Exception:
+                pass
+            try:
                 self._notify(vid)
             except Exception:
                 pass
@@ -268,7 +290,14 @@ class RemoteCacheMixin:
         )
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
+        total_plan = sum(
+            int(item.get("size") or 0)
+            for item in files
+            if isinstance(item, dict)
+        )
+        downloaded = 0
         total_bytes = 0
+        self._set_remote_progress(vid, "Downloading", 0.0)
         try:
             print(f"[remote-cache] downloading {vid} ({len(files)} files)", flush=True)
             for item in files:
@@ -280,18 +309,35 @@ class RemoteCacheMixin:
                 if "/" in name or "\\" in name or name.startswith("."):
                     continue
                 dest_path = os.path.join(tmp, name)
+                base_bytes = downloaded
+
+                def _progress(read_bytes, _total=None, _base=base_bytes):
+                    if total_plan <= 0:
+                        return
+                    frac = (_base + int(read_bytes or 0)) / float(total_plan)
+                    self._set_remote_progress(vid, "Downloading", frac)
+
                 result = self._remote.download_file(
                     vid,
                     name,
                     dest_path,
                     expected_size=item.get("size"),
                     expected_sha256=item.get("sha256"),
+                    progress_cb=_progress,
                 )
-                total_bytes += int(result.get("size") or 0)
+                got = int(result.get("size") or 0)
+                downloaded += got
+                total_bytes += got
+                if total_plan > 0:
+                    self._set_remote_progress(vid, "Downloading", downloaded / float(total_plan))
             for req in ("video.mp4", "vocals.wav", "instrumental.wav"):
                 p = os.path.join(tmp, req)
                 if not (os.path.isfile(p) and os.path.getsize(p) > 0):
                     raise RuntimeError(f"remote entry {vid} missing {req}")
+            if not self._remote_has(vid):
+                # Entry was deleted (from this client or the remote) while
+                # the download was in flight; do not resurrect it locally.
+                return
             dest = self._entry_dir(vid)
             if os.path.isdir(dest):
                 shutil.rmtree(dest, ignore_errors=True)
@@ -301,6 +347,8 @@ class RemoteCacheMixin:
             with self._mu:
                 self._ready.add(vid)
                 self._failed.pop(vid, None)
+                self._llm_cache.pop(vid, None)
+                self._llm_meta_cache.pop(vid, None)
             print(
                 f"[remote-cache] cached {vid} locally "
                 f"({total_bytes / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s)",
@@ -342,6 +390,8 @@ class RemoteCacheMixin:
             with self._mu:
                 self._ready.discard(ev)
                 self._failed.pop(ev, None)
+                self._llm_cache.pop(ev, None)
+                self._llm_meta_cache.pop(ev, None)
             changed = True
             try:
                 self._notify(ev)

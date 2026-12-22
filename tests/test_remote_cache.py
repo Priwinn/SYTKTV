@@ -108,6 +108,45 @@ class RemoteCacheTests(unittest.TestCase):
         self.assertIsNotNone(after)
         self.assertNotEqual(before, after)
 
+    def test_local_mirror_clear_entry_keeps_remote_and_refreshes_meta(self):
+        meta_path = os.path.join(self.remote_root, "vid1", "meta.json")
+        with open(meta_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "video_id": "vid1",
+                "processed_at": 10,
+                "llm": {"title": "Clean Title", "artist": "Clean Artist"},
+            }, fh)
+        os.environ["SYTKTV_PREPROCESS_CACHE_DIR"] = self.local_root
+        os.environ["SYTKTV_PREPROCESS"] = "0"
+        os.environ["SYTKTV_REMOTE_CACHE_URL"] = f"http://127.0.0.1:{self.server.port}"
+        os.environ["SYTKTV_REMOTE_CACHE_TOKEN"] = "secret"
+        local_mgr = PreprocessManager(queue_provider=lambda: [])
+        try:
+            self.assertTrue(local_mgr.is_ready("vid1"))
+            self.assertNotIn("vid1", local_mgr.ready_ids())
+            self.assertTrue(local_mgr.ensure_local("vid1"))
+            self.assertIn("vid1", local_mgr.ready_ids())
+            self.assertEqual(
+                local_mgr.llm_display_meta("vid1"), ("Clean Title", "Clean Artist")
+            )
+            removed, failed = local_mgr.clear_entry("vid1")
+            self.assertEqual((removed, failed), (1, 0))
+            self.assertNotIn("vid1", local_mgr.ready_ids())
+            self.assertTrue(local_mgr.is_ready("vid1"))
+            self.assertFalse(os.path.exists(os.path.join(self.local_root, "vid1")))
+            self.assertTrue(os.path.exists(os.path.join(self.remote_root, "vid1")))
+            self.assertEqual(local_mgr.llm_display_meta("vid1"), (None, None))
+            self.assertTrue(local_mgr.ensure_local("vid1"))
+            self.assertIn("vid1", local_mgr.ready_ids())
+            self.assertEqual(
+                local_mgr.llm_display_meta("vid1"), ("Clean Title", "Clean Artist")
+            )
+        finally:
+            try:
+                local_mgr.stop()
+            except Exception:
+                pass
+
     def test_played_centralizes_eviction_on_remote(self):
         # Two ~1 MB entries; the old one is evicted when over the 1 MB cap.
         pad = b"x" * 800  # each stem/video = ~320 KB -> ~1 MB per entry
@@ -128,7 +167,7 @@ class RemoteCacheTests(unittest.TestCase):
         local_mgr = PreprocessManager(queue_provider=lambda: [])
         try:
             self.assertTrue(local_mgr.is_ready("vid1"))
-            self.assertIn("vid1", local_mgr.ready_ids())
+            self.assertNotIn("vid1", local_mgr.ready_ids())
             self.assertFalse(os.path.exists(os.path.join(self.local_root, "vid1", "video.mp4")))
             self.assertTrue(local_mgr.ensure_local("vid1"))
             local_entry = os.path.join(self.local_root, "vid1")
@@ -222,7 +261,7 @@ class SpotifyRemoteCacheTests(unittest.TestCase):
         )
         try:
             self.assertTrue(local_mgr.is_cached("sptrack1"))
-            self.assertIn("sptrack1", local_mgr.ready_ids())
+            self.assertNotIn("sptrack1", local_mgr.ready_ids())
             self.assertFalse(os.path.exists(os.path.join(self.local_root, "sptrack1", "raw.wav")))
             self.assertTrue(local_mgr.ensure_local("sptrack1"))
             self.assertTrue(os.path.isfile(os.path.join(self.local_root, "sptrack1", "raw.wav")))
@@ -230,6 +269,36 @@ class SpotifyRemoteCacheTests(unittest.TestCase):
             local_mgr.mark_played("sptrack1")
             meta = self.remote_mgr._cache_meta("sptrack1")
             self.assertIsNotNone(meta.get("last_played_at"))
+        finally:
+            try:
+                local_mgr.shutdown()
+            except Exception:
+                pass
+
+    def test_spotify_clear_entry_removes_local_only_and_can_redownload(self):
+        url = f"http://127.0.0.1:{self.server.port}"
+        os.environ["SYTKTV_REMOTE_CACHE_URL"] = url
+        os.environ["SYTKTV_REMOTE_CACHE_TOKEN"] = "secret"
+        local_mgr = self.SpotifyCaptureManager(
+            cache_root=self.local_root,
+            queue_provider=lambda: [],
+            cache_limit_provider=lambda: 100 * 1024 * 1024,
+            lyrics_manager=None,
+            log_fn=lambda *_a: None,
+        )
+        try:
+            self.assertTrue(local_mgr.ensure_local("sptrack1"))
+            self.assertIn("sptrack1", local_mgr.ready_ids())
+            removed, failed = local_mgr.clear_entry("sptrack1")
+            self.assertEqual((removed, failed), (1, 0))
+            self.assertNotIn("sptrack1", local_mgr.ready_ids())
+            self.assertTrue(local_mgr.is_cached("sptrack1"))
+            self.assertFalse(os.path.exists(os.path.join(self.local_root, "sptrack1")))
+            self.assertTrue(os.path.exists(os.path.join(self.remote_root, "sptrack1")))
+            self.assertTrue(local_mgr.ensure_local("sptrack1"))
+            self.assertIn("sptrack1", local_mgr.ready_ids())
+            client = RemoteCacheClient(url, token="secret", timeout=5)
+            self.assertIn("sptrack1", client.list_entries(kind="spotify"))
         finally:
             try:
                 local_mgr.shutdown()

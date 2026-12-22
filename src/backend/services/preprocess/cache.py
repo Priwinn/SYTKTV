@@ -125,6 +125,7 @@ class CacheMixin:
             with self._mu:
                 self._ready.discard(vid)
                 self._failed.pop(vid, None)
+                self._llm_cache.pop(vid, None)
                 self._llm_meta_cache.pop(vid, None)
             self._wake.set()
         return removed, failed
@@ -139,6 +140,7 @@ class CacheMixin:
         with self._mu:
             self._ready.clear()
             self._failed.clear()
+            self._llm_cache.clear()
             self._llm_meta_cache.clear()
         removed = self._cleanup_stale_tmp(
             keep=({self._processing} if self._processing else ())
@@ -262,6 +264,7 @@ class CacheMixin:
             with self._mu:
                 self._ready.discard(vid)
                 self._failed.pop(vid, None)
+                self._llm_cache.pop(vid, None)
                 self._llm_meta_cache.pop(vid, None)
         print(f"[preprocess] evicted {vid} ({size/1e6:.0f}MB) {reason}", flush=True)
         return size

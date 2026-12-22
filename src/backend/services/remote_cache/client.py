@@ -92,7 +92,8 @@ class RemoteCacheClient:
         return self._request_json("GET", path, timeout=timeout)
 
     def download_file(self, vid, filename, dest_path, expected_size=None,
-                      expected_sha256=None, timeout=None, kind="preprocess"):
+                      expected_sha256=None, timeout=None, kind="preprocess",
+                      progress_cb=None):
         prefix = api_prefix(kind)
         path = (
             f"{prefix}/entries/{urllib.parse.quote(str(vid), safe='')}"
@@ -109,9 +110,15 @@ class RemoteCacheClient:
         h = hashlib.sha256()
         size = 0
         try:
+            total_hint = expected_size
             with urllib.request.urlopen(
                 req, timeout=timeout if timeout is not None else self.download_timeout
             ) as resp, open(part_path, "wb") as out:
+                if total_hint is None:
+                    try:
+                        total_hint = int(resp.headers.get("Content-Length") or 0) or None
+                    except Exception:
+                        total_hint = None
                 while True:
                     chunk = resp.read(1024 * 1024)
                     if not chunk:
@@ -119,6 +126,11 @@ class RemoteCacheClient:
                     out.write(chunk)
                     h.update(chunk)
                     size += len(chunk)
+                    if progress_cb is not None:
+                        try:
+                            progress_cb(size, total_hint)
+                        except Exception:
+                            pass
             if expected_size is not None and int(expected_size) != size:
                 raise RemoteCacheError(
                     f"size mismatch for {vid}/{filename}: got {size}, expected {expected_size}"

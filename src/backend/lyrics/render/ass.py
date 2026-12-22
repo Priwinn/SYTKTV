@@ -233,25 +233,15 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
                 cx = int(round(play_x - total_w / 2 + pw + gw / 2))
                 subs.append((cx, reading, ts, te))
             for cx, sub_reading, sts, ste in subs:
-                tag_x = cx
                 lead = 0
                 dur = 1
                 if kind == "current":
                     lead = max(0, int(round((sts - seg_start) * 100)))
                     dur = max(1, int(round((ste - sts) * 100)))
-                    if lead > 1:
-                        # The karaoke lead is rendered as a literal leading
-                        # space; center the tag as if it were absent so the
-                        # syllable itself stays centered over its character.
-                        _sp_w = _text_width(
-                            " ", ruby_fs,
-                            script=("kana" if script_family == "zh" else fk),
-                        ) or 0.0
-                        tag_x = int(round(cx - _sp_w / 2.0))
                 if moving:
-                    tag = "\\move(%d,%d,%d,%d,0,%d)" % (tag_x, y_from - dy, tag_x, y_to - dy, shift_ms)
+                    tag = "\\move(%d,%d,%d,%d,0,%d)" % (cx, y_from - dy, cx, y_to - dy, shift_ms)
                 else:
-                    tag = "\\pos(%d,%d)" % (tag_x, y_from - dy)
+                    tag = "\\pos(%d,%d)" % (cx, y_from - dy)
                 esc = _escape_ass_text(sub_reading)
                 span_speaker = speaker_at_time(
                     lines[i], (sts + ste) / 2.0, line_speaker(lines[i])
