@@ -148,6 +148,7 @@ class PlayerCoreMixin:
 		self._mpv_last_vid = None
 		self._mpv_last_spid = None
 		self._preprocess = None
+		self._remote_cache_server = None
 		try:
 			self._preprocess = PreprocessManager(
 				queue_provider=self._queue_snapshot,
@@ -157,8 +158,38 @@ class PlayerCoreMixin:
 			self._preprocess.start()
 		except Exception as e:
 			print(f"[preprocess] unavailable: {e}")
+		# Optional remote cache service hosted on this (preprocessing) machine.
+		# SYTKTV_REMOTE_CACHE_SERVE=1 exposes the cache over HTTP; eviction
+		# stays centralized here because clients report played events.
+		if str(os.getenv("SYTKTV_REMOTE_CACHE_SERVE", "0")).strip().lower() in (
+			"1", "true", "yes", "on"
+		) and self._preprocess is not None:
+			try:
+				from backend.services.remote_cache import RemoteCacheServer
+
+				_host = os.getenv("SYTKTV_REMOTE_CACHE_HOST", "0.0.0.0").strip() or "0.0.0.0"
+				_port = int(os.getenv("SYTKTV_REMOTE_CACHE_PORT", "8790") or 8790)
+				_token = os.getenv("SYTKTV_REMOTE_CACHE_TOKEN", "").strip()
+				if _host not in ("127.0.0.1", "localhost", "::1") and not _token:
+					raise RuntimeError(
+						"SYTKTV_REMOTE_CACHE_TOKEN is required when binding a "
+						"non-loopback host"
+					)
+				_server = RemoteCacheServer(
+					self._preprocess, host=_host, port=_port, token=_token
+				)
+				_server.start()
+				self._remote_cache_server = _server
+				print(
+					f"[remote-cache] serving preprocess cache on "
+					f"{_host}:{_server.port}",
+					flush=True,
+				)
+			except Exception as e:
+				print(f"[remote-cache] server failed to start: {e}", flush=True)
 		# Spotify-only cable capture + background separation cache (optional;
 		# toggled in Next Up > Preprocess or SYTKTV_SPOTIFY_CAPTURE=1).
+		self._spotify_capture_pref = True
 		try:
 			from backend.services.spotify_capture import SpotifyCaptureManager
 
@@ -179,6 +210,12 @@ class PlayerCoreMixin:
 				pause_fn=self._spotify_bg_pause,
 				protected_provider=self._cache_protected_ids,
 			)
+			self._spotify_capture_pref = bool(self._spotify_capture.get_enabled())
+			# Master preprocessing off: keep the capture manager (cache
+			# scanning/cached playback) but stop live capture/prefetch.
+			if self._preprocess is not None and not self.get_preprocess_enabled():
+				if self._spotify_capture_pref:
+					self._spotify_capture.set_enabled(False)
 		except Exception as e:
 			print(f"[spotify-capture] unavailable: {e}")
 		# Lyrics source (auto/lrc/asr) + per-video subtitle offsets for
@@ -217,6 +254,12 @@ class PlayerCoreMixin:
 					pause()
 				except Exception:
 					pass
+		if getattr(self, "_remote_cache_server", None) is not None:
+			try:
+				self._remote_cache_server.stop()
+			except Exception:
+				pass
+			self._remote_cache_server = None
 		if getattr(self, "_spotify_capture", None) is not None:
 			try:
 				self._spotify_capture.shutdown()

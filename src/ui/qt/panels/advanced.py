@@ -118,6 +118,11 @@ def build_advanced_card(menu) -> QFrame:
         "Save Spotify songs automatically for lyrics and vocal removal.",
     )
     menu._sp_cap_combo.currentTextChanged.connect(menu._on_sp_cap)
+    try:
+        pre_enabled_init = bool(menu.player.get_preprocess_enabled())
+    except Exception:
+        pre_enabled_init = True
+    menu._sp_cap_combo.setEnabled(pre_enabled_init)
 
     try:
         llm_fix_init = bool(menu.player.get_preprocess_llm_asr_correct())
@@ -272,6 +277,18 @@ def build_advanced_card(menu) -> QFrame:
 
     for col in range(4):
         grid.setColumnStretch(col, 1)
+
+    menu._pre_enabled_combo, cap_pre_en = menu._make_field(
+        grid, 3, 0, "Preprocess", "combo", values=["Off", "On"],
+    )
+    menu._pre_enabled_combo.setCurrentText("On" if pre_enabled_init else "Off")
+    menu._bind_tip(
+        cap_pre_en,
+        "Master switch for new background preprocessing (YouTube download/"
+        "ASR/separation and Spotify capture/prefetch). Off still plays "
+        "already-cached processed songs.",
+    )
+    menu._pre_enabled_combo.currentTextChanged.connect(menu._on_preprocess)
 
     adv_btns = QHBoxLayout()
     # Align with the input row (caption height + caption/input gap).

@@ -78,7 +78,12 @@ class CaptureControllerMixin:
 	def set_spotify_capture_enabled(self, enabled):
 		if self._spotify_capture is None:
 			return False
-		val = self._spotify_capture.set_enabled(bool(enabled))
+		enabled = bool(enabled)
+		self._spotify_capture_pref = enabled
+		master_on = True
+		if getattr(self, "_preprocess", None) is not None:
+			master_on = bool(getattr(self._preprocess, "enabled", True))
+		val = self._spotify_capture.set_enabled(enabled and master_on)
 		print(
 			f"[spotify-capture] {'ON' if val else 'OFF'} "
 			"(live capture + silent background prefetch)"

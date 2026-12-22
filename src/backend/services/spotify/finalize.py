@@ -196,12 +196,19 @@ class FinalizeMixin:
             parallel, batch = True, 1
         vocals_path = os.path.join(tmpdir, "vocals.wav")
         inst_path = os.path.join(tmpdir, "instrumental.wav")
-        self._set_progress(job["track_id"], "Separator", None)
+        self._set_progress(job["track_id"], "Separator", 0.0)
         self.log(
             f"[spotify-capture] separating '{title}' "
             f"({seconds44:.1f}s, parallel={parallel}, batch={batch})"
         )
         from backend.services.karaoke_sep import separate_file
+
+        def _on_sep_progress(frac):
+            try:
+                f = max(0.0, min(1.0, float(frac)))
+            except Exception:
+                return
+            self._set_progress(job["track_id"], "Separator", f)
 
         separate_file(
             raw_path,
@@ -209,6 +216,7 @@ class FinalizeMixin:
             inst_path,
             parallel=parallel,
             batch_size=batch,
+            progress_cb=_on_sep_progress,
         )
         for p in (raw_path, vocals_path, inst_path):
             if not os.path.exists(p) or os.path.getsize(p) <= 0:

@@ -181,6 +181,26 @@ class MenuControllerMixin:
         except Exception as e:
             _report("Spotify capture toggle failed", e)
 
+    def _on_preprocess(self, text: str):
+        try:
+            enabled = str(text).strip().lower() == "on"
+            self.player.set_preprocess_enabled(enabled)
+            combo = getattr(self, "_sp_cap_combo", None)
+            if combo is not None:
+                try:
+                    combo.setEnabled(enabled)
+                    combo.blockSignals(True)
+                    try:
+                        sp_on = bool(self.player.get_spotify_capture_enabled())
+                    except Exception:
+                        sp_on = False
+                    combo.setCurrentText("On" if sp_on else "Off")
+                finally:
+                    combo.blockSignals(False)
+            print(f"Preprocessing: {text}")
+        except Exception as e:
+            _report("Preprocess toggle failed", e)
+
     def _on_llm_fix(self, text: str):
         try:
             enabled = str(text).strip().lower() == "on"

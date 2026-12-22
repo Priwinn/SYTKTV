@@ -23,7 +23,7 @@ def _peak_of_mix(vocals_path, inst_path):
 class StemsMixin:
     """Stem separation method mixed into PreprocessManager."""
 
-    def _make_stems(self, tmp):
+    def _make_stems(self, tmp, progress_cb=None):
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         video = os.path.join(tmp, "video.mp4")
         wav = os.path.join(tmp, "audio.wav")
@@ -41,6 +41,7 @@ class StemsMixin:
                 os.path.join(tmp, "instrumental.wav"),
                 parallel=getattr(self, "sep_parallel", True),
                 batch_size=getattr(self, "sep_batch", 1),
+                progress_cb=progress_cb,
             )
             print("[preprocess] karaoke separation ok", flush=True)
         finally:

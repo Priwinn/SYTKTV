@@ -23,10 +23,11 @@ def _fmt_secs(seconds):
     return f"{hours}h{minutes:02d}m{secs:02d}s"
 
 
-def _lead_for_model(audio, model, device, win, batch_size=1, name=""):
+def _lead_for_model(audio, model, device, win, batch_size=1, name="", progress_cb=None):
     """Chunked inference (50% overlap, cosine crossfade) -> lead [2, n].
     batch_size > 1 groups that many windows into one model forward pass
-    (GPU throughput; CPU->GPU input transfer per batch)."""
+    (GPU throughput; CPU->GPU input transfer per batch). progress_cb(fraction)
+    is called after each batch/window group completes."""
     import torch
 
     wait_for_live_idle = resolve_facade_hook("_wait_for_live_idle", _wait_for_live_idle)
@@ -86,6 +87,15 @@ def _lead_for_model(audio, model, device, win, batch_size=1, name=""):
         f"(chunk {win} samples, batch {bsz}, audio {n / 44100.0:.1f}s)",
         flush=True,
     )
+
+    def _report_progress(done_count):
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(done_count / float(max(1, total)))
+        except Exception:
+            pass
+
     done = 0
     for b0 in range(0, total, bsz):
         group = starts[b0:b0 + bsz]
@@ -120,6 +130,7 @@ def _lead_for_model(audio, model, device, win, batch_size=1, name=""):
             f"elapsed {_fmt_secs(elapsed)}, ETA {_fmt_secs(eta)}",
             flush=True,
         )
+        _report_progress(done)
     ok = wsum > 1e-6
     acc[:, ok] /= wsum[ok]
     print(
@@ -129,12 +140,14 @@ def _lead_for_model(audio, model, device, win, batch_size=1, name=""):
     return acc
 
 
-def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1):
+def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1,
+                  progress_cb=None):
     """Separate a 44.1kHz stereo wav into lead vocals + instrumental
     (backing vocals kept in the instrumental) using the selected separator
     preset (default: weighted anvuew/mel/bs ensemble). Serialized through
     the process-wide single GPU queue so Spotify/YouTube workers never run
-    model inference concurrently."""
+    model inference concurrently. progress_cb(fraction) receives overall
+    0..1 inference progress after each processed batch."""
     from backend.services.gpu_queue import gpu_queue, gpu_slot
 
     status = gpu_queue().status()
@@ -156,11 +169,12 @@ def separate_file(wav_path, out_lead_path, out_inst_path, parallel=True, batch_s
         impl = resolve_facade_hook("_separate_file_impl", _separate_file_impl)
         return impl(
             wav_path, out_lead_path, out_inst_path,
-            parallel=parallel, batch_size=batch_size,
+            parallel=parallel, batch_size=batch_size, progress_cb=progress_cb,
         )
 
 
-def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1):
+def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, batch_size=1,
+                        progress_cb=None):
     import soundfile as sf
 
     wait_for_live_idle = resolve_facade_hook("_wait_for_live_idle", _wait_for_live_idle)
@@ -231,13 +245,41 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
         flush=True,
     )
 
+    progress_lock = threading.Lock()
+    member_progress = {name: 0.0 for name, *_ in members}
+
+    def _emit_progress(frac):
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(max(0.0, min(1.0, float(frac))))
+        except Exception:
+            pass
+
+    def _member_progress(name, frac):
+        if progress_cb is None:
+            return
+        with progress_lock:
+            try:
+                value = max(0.0, min(1.0, float(frac)))
+            except Exception:
+                return
+            if value < member_progress.get(name, 0.0):
+                value = member_progress.get(name, 0.0)
+            member_progress[name] = value
+            overall = sum(member_progress.values()) / max(1, len(member_progress))
+        _emit_progress(overall)
+
+    _emit_progress(0.0)
     results = {}
     if use_parallel:
         def _worker(name, weight, model, device, win):
             try:
                 print(f"[karaoke-sep] {name}: worker started", flush=True)
+                cb = (lambda frac, _n=name: _member_progress(_n, frac)) if progress_cb else None
                 results[name] = lead_for_model(
-                    audio, model, device, win, batch_size=batch_size, name=name
+                    audio, model, device, win, batch_size=batch_size, name=name,
+                    progress_cb=cb,
                 )
             except Exception as e:
                 results[name] = e
@@ -256,11 +298,14 @@ def _separate_file_impl(wav_path, out_lead_path, out_inst_path, parallel=True, b
         for name, weight, model, device, win in members:
             try:
                 print(f"[karaoke-sep] {name}: worker started", flush=True)
+                cb = (lambda frac, _n=name: _member_progress(_n, frac)) if progress_cb else None
                 results[name] = lead_for_model(
-                    audio, model, device, win, batch_size=batch_size, name=name
+                    audio, model, device, win, batch_size=batch_size, name=name,
+                    progress_cb=cb,
                 )
             except Exception as e:
                 results[name] = e
+    _emit_progress(1.0)
 
     print(
         f"[karaoke-sep] combining stems (weights: "

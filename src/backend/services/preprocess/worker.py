@@ -18,6 +18,8 @@ class WorkerMixin:
             return self._progress
 
     def _set_progress(self, vid, stage, frac):
+        if not getattr(self, "enabled", True):
+            return
         with self._mu:
             self._progress = (vid, stage, max(0.0, min(1.0, float(frac))))
 
@@ -27,6 +29,8 @@ class WorkerMixin:
                 self._progress = None
 
     def _pick_next(self, queue):
+        if not getattr(self, "enabled", True):
+            return None, None
         f = common.facade()
         youtube_video_id = f.youtube_video_id
         now = time.time()
@@ -43,7 +47,7 @@ class WorkerMixin:
         return None, None
 
     def _worker_loop(self):
-        while not self._stop.is_set():
+        while not self._stop.is_set() and getattr(self, "enabled", True):
             track = vid = None
             try:
                 queue = self._queue_provider() or []
@@ -128,7 +132,15 @@ class WorkerMixin:
             )
             self._set_progress(vid, "ASR", 0.48)
             self._set_progress(vid, "Separator", 0.50)
-            self._make_stems(tmp)
+
+            def _on_sep_progress(frac):
+                try:
+                    f = max(0.0, min(1.0, float(frac)))
+                except Exception:
+                    return
+                self._set_progress(vid, "Separator", 0.50 + 0.35 * f)
+
+            self._make_stems(tmp, progress_cb=_on_sep_progress)
             self._set_progress(vid, "Separator", 0.85)
             self._set_progress(vid, "Lyrics", 0.90)
             try:

@@ -94,6 +94,9 @@ class SettingsMixin:
 			"SPOTIFY_PLAYLIST_URL": self.get_spotify_playlist_url(),
 		}
 		if pre is not None:
+			values["SYTKTV_PREPROCESS"] = "1" if bool(
+				getattr(pre, "enabled", True)
+			) else "0"
 			values["SYTKTV_PREPROCESS_HEIGHT"] = str(
 				int(getattr(pre, "height", 720) or 720)
 			)
@@ -111,7 +114,9 @@ class SettingsMixin:
 			) else "0"
 		if sp is not None:
 			try:
-				enabled = bool(sp.get_enabled())
+				enabled = bool(
+					getattr(self, "_spotify_capture_pref", sp.get_enabled())
+				)
 			except Exception:
 				enabled = False
 			values["SYTKTV_SPOTIFY_CAPTURE"] = "1" if enabled else "0"
@@ -160,6 +165,27 @@ class SettingsMixin:
 			update_env_file(env_path, self._ui_env_values())
 		except Exception as e:
 			print(f"[config] failed to save .env settings: {e}")
+
+	def get_preprocess_enabled(self):
+		if self._preprocess is None:
+			return False
+		return bool(getattr(self._preprocess, "enabled", True))
+
+	def set_preprocess_enabled(self, enabled):
+		enabled = bool(enabled)
+		if self._preprocess is not None:
+			self._preprocess.set_enabled(enabled)
+		sp = getattr(self, "_spotify_capture", None)
+		if sp is not None:
+			pref = bool(getattr(self, "_spotify_capture_pref", True))
+			try:
+				sp.set_enabled(bool(enabled) and pref)
+			except Exception:
+				pass
+		print(
+			f"[preprocess] master {'ON' if enabled else 'OFF (cache-only)'}",
+			flush=True,
+		)
 
 	def get_preprocess_height(self):
 		return self._preprocess.height if self._preprocess else 720

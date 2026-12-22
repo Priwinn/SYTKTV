@@ -10,11 +10,13 @@ from .download import DownloadMixin
 from .entries import EntryMixin
 from .lyrics_pipeline import LyricsPipelineMixin
 from .pot_server import PotServerMixin
+from .remote_sync import RemoteCacheMixin
 from .stems import StemsMixin
 from .worker import WorkerMixin
 
 
 class PreprocessManager(
+    RemoteCacheMixin,
     CacheMixin,
     EntryMixin,
     PotServerMixin,
@@ -34,6 +36,12 @@ class PreprocessManager(
             common._REPO_ROOT, "data", "preprocess_cache"
         )
         os.makedirs(self.root, exist_ok=True)
+        # Master preprocessing switch (SYTKTV_PREPROCESS=0): keep scanning
+        # and playing existing cache entries, but do not start the
+        # background download/ASR/separation worker.
+        self.enabled = os.getenv("SYTKTV_PREPROCESS", "1").strip().lower() not in (
+            "0", "false", "no", "off"
+        )
         try:
             self.height = int(os.getenv("SYTKTV_PREPROCESS_HEIGHT", "720") or 720)
         except ValueError:
@@ -71,6 +79,7 @@ class PreprocessManager(
         self._llm_cache = {}
         self._llm_meta_cache = {}
         self._progress = None  # (video_id, stage_label, fraction 0..1)
+        self._init_remote_cache()
         self._cleanup_stale_tmp()
         self._scan_ready()
 
@@ -101,7 +110,41 @@ class PreprocessManager(
         self.llm_asr_correct = bool(enabled)
 
     # ---------- worker lifecycle ----------
+    def get_enabled(self):
+        return bool(getattr(self, "enabled", True))
+
+    def set_enabled(self, enabled):
+        """Enable/disable background preprocessing at runtime. Existing cache
+        entries remain available for playback either way."""
+        enabled = bool(enabled)
+        if enabled == self.get_enabled():
+            return
+        self.enabled = enabled
+        if enabled:
+            self._stop.clear()
+            self.start()
+            print("[preprocess] ON (background worker resumed)", flush=True)
+            return
+        self._stop.set()
+        self._wake.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                print(
+                    "[preprocess] OFF; current track will stop after it finishes",
+                    flush=True,
+                )
+            else:
+                self._thread = None
+        with self._mu:
+            self._progress = None
+        print("[preprocess] OFF (cache-only; no new downloads/ASR/separation)", flush=True)
+
     def start(self):
+        self._start_remote_sync()
+        if not self.get_enabled():
+            print("[preprocess] disabled (cache-only mode)", flush=True)
+            return
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
@@ -112,6 +155,8 @@ class PreprocessManager(
         print("[preprocess] worker started", flush=True)
 
     def wake(self):
+        if not self.get_enabled():
+            return
         self._wake.set()
 
     def stop(self):
@@ -120,4 +165,5 @@ class PreprocessManager(
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None
+        self._stop_remote_sync()
         self.stop_pot_server()

@@ -210,6 +210,9 @@ class MpvBackendMixin:
 			if not find_mpv():
 				print("[preprocess] mpv not found; using browser playback")
 				return False
+			ensure_local = getattr(self._preprocess, "ensure_local", None)
+			if callable(ensure_local) and not ensure_local(vid):
+				raise RuntimeError("preprocessed cache entry is not available locally")
 			paths = self._preprocess.entry_paths(vid)
 			self._stop_mpv_player()
 			gen = self._mpv_generation

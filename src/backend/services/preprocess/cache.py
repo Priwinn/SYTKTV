@@ -78,7 +78,8 @@ class CacheMixin:
             "meta": os.path.join(d, "meta.json"),
         }
 
-    def is_ready(self, vid):
+    def _is_local_ready(self, vid):
+        """True when this machine has a complete local entry for vid."""
         if not vid:
             return False
         p = self.entry_paths(vid)
@@ -86,6 +87,9 @@ class CacheMixin:
             os.path.exists(p[k]) and os.path.getsize(p[k]) > 0
             for k in ("video", "vocals", "instrumental")
         )
+
+    def is_ready(self, vid):
+        return self._is_local_ready(vid)
 
     def ready_ids(self):
         with self._mu:
