@@ -64,7 +64,6 @@ class PreprocessManager(
         self._pot_owned = False
         self._pot_job = None
         self._pot_log = None
-        self._demucs_model = None
         self._cohere_model = None
         self._cohere_processor = None
         self._cohere_model_id = None

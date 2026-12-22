@@ -95,7 +95,7 @@ def build_transport_card(menu) -> QFrame:
     menu._vr_mix_value_lbl = mix_val
     menu._vr_mix_box = mix_box
     try:
-        menu._vr_mix_controller = menu.player.get_demucs_mix_controller()
+        menu._vr_mix_controller = menu.player.get_vr_mix_controller()
     except Exception:
         menu._vr_mix_controller = None
     mix_init = 0.2

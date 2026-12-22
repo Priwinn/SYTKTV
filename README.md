@@ -10,7 +10,7 @@ A small Python utility that queues content from YouTube and Spotify playlists an
 - 🌐 Opens YouTube videos and Spotify songs in your default browser and (optionally) focuses the Spotify desktop app to show lyrics
 - ✨ Built-in SYTKTV Lyrics browser extension: synced lyric overlay on YouTube (LRCLIB / YouTube CC sources, CJK romanization) that also reports seek/pause/end back to the app so playback stays in sync when you use the YouTube UI directly
 - 💾 Persists a play-count file so tracks with the lowest counts are prioritized (delete the file to reset)
-- Live voice removal using demucs
+- Live voice removal using the karaoke `bs` RoFormer separator
 
 
 ## Setup
@@ -27,12 +27,6 @@ Install torch with CUDA (It will be too laggy without CUDA)
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cu126
-```
-
-Install demucs with no deps (can be problematic with 3.13+)
-
-```bash
-pip install --no-deps demucs
 ```
 
 Notes:
@@ -96,9 +90,9 @@ If you dismissed or blocked the prompt, nothing breaks loudly — lyrics still s
 
 Privacy/cost notes: the video title, channel name, and description are sent to Google's Gemini API; the Gemini download source also sends the downloaded audio to Gemini Transcribe 1 and (when LLM correction is enabled) to the Gemini correction model. Nothing is sent anywhere else. Free-tier quotas are ample for personal use.
 
-### 6. Install VB-Cable and SoundVolumeView (Optional, for Demucs voice removal)
+### 6. Install VB-Cable and SoundVolumeView (Optional, for live VR voice removal)
 
-If you want to use the demucs voice removal you will need to install VB-cable
+If you want to use live VR voice removal (karaoke `bs` separator) you will need to install VB-cable
 https://vb-audio.com/Cable/
 
 For automatic per-app audio routing to the cable when VR voice removal is turned on, also place NirSoft's `SoundVolumeView.exe` in the repo's `tools/` folder (or set `SYTKTV_SVV_PATH` in `.env`):
@@ -121,7 +115,7 @@ python src/playlist_player.py
 
 A "Next Up" window opens automatically to show the upcoming queue and controls.
 
-- Spotify desktop mode: with Demucs voice removal we can use the desktop app instead of browser playback. Click **VR ON** in the Next Up window to launch Demucs voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
+- Spotify desktop mode: with live VR voice removal (karaoke `bs` separator) we can use the desktop app instead of browser playback. Click **VR ON** in the Next Up window to launch live voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
 
 ## How It Works
 

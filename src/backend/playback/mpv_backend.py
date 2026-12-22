@@ -239,7 +239,7 @@ class MpvBackendMixin:
 				p for p in ("SYTKTV", _disp_title, _disp_artist) if p
 			)
 			player = SyncPlayer(
-				controller=self.get_demucs_mix_controller(),
+				controller=self.get_vr_mix_controller(),
 				video_path=paths["video"],
 				vocals_path=paths["vocals"],
 				inst_path=paths["instrumental"],
@@ -335,7 +335,7 @@ class MpvBackendMixin:
 				p for p in ("SYTKTV", _disp_title, _disp_artist) if p
 			)
 			player = SyncPlayer(
-				controller=self.get_demucs_mix_controller(),
+				controller=self.get_vr_mix_controller(),
 				video_path=video_path,
 				vocals_path=paths["vocals"],
 				inst_path=paths["instrumental"],

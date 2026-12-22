@@ -35,7 +35,7 @@ class ForegroundMixin:
         tmpdir = None
         try:
             self._route_spotify_to_cable()
-            from vr.rt_audio_harness_demucs import find_vb_cable_input
+            from vr.rt_audio_harness import find_vb_cable_input
 
             input_dev = find_vb_cable_input(preferred_host_name="Windows WASAPI")
             if input_dev is None:

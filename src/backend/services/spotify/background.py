@@ -181,7 +181,7 @@ class BackgroundMixin:
                 self.log(f"[spotify-capture] background routing failed for '{title}': {exc}")
                 self._bg_failed[sid] = time.time()
                 return
-            from vr.rt_audio_harness_demucs import find_vb_cable_input
+            from vr.rt_audio_harness import find_vb_cable_input
 
             input_dev = find_vb_cable_input(preferred_host_name="Windows WASAPI")
             if input_dev is None:

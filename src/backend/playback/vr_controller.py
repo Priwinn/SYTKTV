@@ -37,14 +37,13 @@ from models import Track
 
 class VrControllerMixin:
 
-	def prewarm_demucs_model(self):
-		"""Load the live karaoke separator (+ one warmup inference) in a
+	def prewarm_vr_model(self):
+		"""Load the live karaoke bs separator (+ one warmup inference) in a
 		background thread so the first VR activation is fast. Called once
-		at startup. (Live path now uses the karaoke bs model instead of
-		Demucs; method name kept for callers.)"""
-		if self._demucs_sep_prewarm_started:
+		at startup."""
+		if self._vr_sep_prewarm_started:
 			return
-		self._demucs_sep_prewarm_started = True
+		self._vr_sep_prewarm_started = True
 
 		def _prewarm():
 			try:
@@ -71,7 +70,7 @@ class VrControllerMixin:
 
 	def _route_apps_to_cable(self):
 		"""Point Spotify/browsers at the VB-CABLE input so their audio enters
-		the Demucs pipeline. Captures the pre-route default device once for
+		the live VR pipeline. Captures the pre-route default device once for
 		later restore. No-op when already routed."""
 		if self._vr_apps_routed:
 			return
@@ -133,7 +132,7 @@ class VrControllerMixin:
 					hostnames = [h["name"] for h in sd.query_hostapis()]
 					pinned = app_audio.match_wasapi_output_index(friendly, sd.query_devices(), hostnames)
 				if pinned is None:
-					from vr.rt_audio_harness_demucs import get_system_default_output_index
+					from vr.rt_audio_harness import get_system_default_output_index
 
 					pinned = int(get_system_default_output_index())
 			except Exception:
@@ -181,8 +180,8 @@ class VrControllerMixin:
 		return devices
 
 	def resolve_vr_output_index(self) -> int:
-		"""Playback device for the Demucs harness: GUI override, else env
-		name pref, else pre-route captured device, else WASAPI default."""
+		"""Playback device for the live VR harness (karaoke bs): GUI override,
+		else env name pref, else pre-route captured device, else WASAPI default."""
 		if self._vr_output_override is not None:
 			return int(self._vr_output_override)
 		if self._vr_output_device_pref:
@@ -197,19 +196,19 @@ class VrControllerMixin:
 				pass
 		if self._vr_restore_output_index is not None:
 			return int(self._vr_restore_output_index)
-		from vr.rt_audio_harness_demucs import get_system_default_output_index
+		from vr.rt_audio_harness import get_system_default_output_index
 
 		return int(get_system_default_output_index())
 
-	def _restart_demucs_if_running(self):
-		if self._demucs_live_thread and self._demucs_live_thread.is_alive():
-			self.stop_demucs_live_processing()
-			self.start_demucs_live_processing()
+	def _restart_vr_if_running(self):
+		if self._vr_live_thread and self._vr_live_thread.is_alive():
+			self.stop_vr_live_processing()
+			self.start_vr_live_processing()
 
 	def set_vr_output_override(self, idx):
 		"""Pin harness playback to a sounddevice index (None = auto)."""
 		self._vr_output_override = int(idx) if idx is not None else None
-		self._restart_demucs_if_running()
+		self._restart_vr_if_running()
 
 	def set_vr_output_by_name(self, name: str):
 		"""Pin harness playback to the first WASAPI output whose name
@@ -230,7 +229,7 @@ class VrControllerMixin:
 		if not label or label.lower() == "default":
 			self._vr_output_device_pref = None
 			self._vr_output_override = None
-			self._restart_demucs_if_running()
+			self._restart_vr_if_running()
 			return None
 		res = self.set_vr_output_by_name(label)
 		if res:
@@ -277,11 +276,11 @@ class VrControllerMixin:
 				except Exception:
 					pass
 			self._route_apps_to_cable()
-			self.start_demucs_live_processing()
+			self.start_vr_live_processing()
 			return
 		if getattr(self, "_vr_live_active", False):
 			self._vr_live_active = False
-			self.stop_demucs_live_processing()
+			self.stop_vr_live_processing()
 			self._restore_app_routing()
 			if self._spotify_capture is not None:
 				try:
@@ -293,72 +292,71 @@ class VrControllerMixin:
 				except Exception:
 					pass
 
-	def activate_demucs_vr(self):
+	def activate_vr(self):
 		"""VR ON: enable VR. For unprocessed browser/desktop playback, route
 		apps to CABLE and start live karaoke separation; for processed mpv+
 		stems playback only restore the saved Voice Mix."""
 		self._vr_on = True
-		controller = self.get_demucs_mix_controller()
+		controller = self.get_vr_mix_controller()
 		if self._vr_last_mix is not None:
 			controller.set_vocal_mix(self._vr_last_mix)
 		self._sync_vr_runtime()
 		mode = "live" if self._vr_live_active else "processed-only"
 		print(
-			f"[demucs-vr] ON ({mode}, vocal mix "
+			f"[vr-live] ON ({mode}, vocal mix "
 			f"{controller.get_vocal_mix():.2f})"
 		)
 
-	def deactivate_demucs_vr(self):
+	def deactivate_vr(self):
 		"""VR OFF: save mix, set passthrough 1.0, stop live VR streaming and
 		restore routing/background prefetch."""
-		controller = self._demucs_mix_controller
+		controller = self._vr_mix_controller
 		if controller is None:
-			print("[demucs-vr] OFF (was not active)")
+			print("[vr-live] OFF (was not active)")
 			self._vr_on = False
 			self._sync_vr_runtime()
 			return
 		self._vr_last_mix = controller.get_vocal_mix()
 		controller.set_vocal_mix(1.0)
-		print("[demucs-vr] OFF (passthrough)")
+		print("[vr-live] OFF (passthrough)")
 		self._vr_on = False
 		self._sync_vr_runtime()
 
-	def _build_demucs_live_harness(self):
+	def _build_vr_live_harness(self):
 		"""Create a configured LiveLoopbackHarness connected to shared mix controller."""
 		if sys.platform != "win32":
-			raise RuntimeError("Live Demucs harness currently targets Windows WASAPI.")
+			raise RuntimeError("Live VR harness currently targets Windows WASAPI.")
 
-		from vr import rt_audio_harness_demucs as demucs_live
+		from vr import rt_audio_harness as live_vr
 
-		if "Windows WASAPI" not in [api["name"] for api in demucs_live.sd.query_hostapis()]:
+		if "Windows WASAPI" not in [api["name"] for api in live_vr.sd.query_hostapis()]:
 			raise RuntimeError("Windows WASAPI host API was not found.")
 
 		# Playback device: GUI override > env pref > pre-route captured
 		# device > WASAPI system default. Never blindly use the current
 		# system default: VR routing may have switched it to CABLE Input.
 		output_index = self.resolve_vr_output_index()
-		preferred_input_host = demucs_live.hostapi_name_for_device(output_index)
-		input_index = demucs_live.find_vb_cable_input(preferred_host_name=preferred_input_host)
+		preferred_input_host = live_vr.hostapi_name_for_device(output_index)
+		input_index = live_vr.find_vb_cable_input(preferred_host_name=preferred_input_host)
 		if input_index is None:
-			input_index = demucs_live.find_wasapi_loopback_input(output_index)
+			input_index = live_vr.find_wasapi_loopback_input(output_index)
 		if input_index is None:
 			raise RuntimeError("No VB-CABLE input or WASAPI loopback input found.")
 
-		devices = demucs_live.sd.query_devices()
+		devices = live_vr.sd.query_devices()
 		print(
-			f"[demucs-live] input [{input_index}]: {devices[input_index]['name']} "
-			f"({demucs_live.hostapi_name_for_device(input_index)})"
+			f"[vr-live] input [{input_index}]: {devices[input_index]['name']} "
+			f"({live_vr.hostapi_name_for_device(input_index)})"
 		)
 		print(
-			f"[demucs-live] output [{output_index}]: {devices[output_index]['name']} "
-			f"({demucs_live.hostapi_name_for_device(output_index)})"
+			f"[vr-live] output [{output_index}]: {devices[output_index]['name']} "
+			f"({live_vr.hostapi_name_for_device(output_index)})"
 		)
 
 		# Latency tuning: streaming mode, 1s windows, 0.25s hops, center-emit
-		# (same protocol as before, now with the karaoke bs model instead of
-		# Demucs). Every sample keeps full 1s context; output delay is ~0.375s
-		# lookahead + inference. Queues are sized in hops (4 hops = 1s max
-		# capture depth).
+		# using the karaoke bs separator. Every sample keeps full 1s context;
+		# output delay is ~0.375s lookahead + inference. Queues are sized in
+		# hops (4 hops = 1s max capture depth).
 		segment_sec = 1.0
 		hop_sec = 0.25
 		separator = self._prewarmed_separator
@@ -370,7 +368,7 @@ class VrControllerMixin:
 				model_name="bs", samplerate=48000, window_sec=segment_sec, hop_sec=hop_sec
 			)
 
-		return demucs_live.LiveLoopbackHarness(
+		return live_vr.LiveLoopbackHarness(
 			samplerate=48000,
 			channels=2,
 			blocksize=int(48000 * hop_sec),
@@ -379,17 +377,17 @@ class VrControllerMixin:
 			input_device=input_index,
 			output_device=output_index,
 			separator=separator,
-			mix_controller=self.get_demucs_mix_controller(),
+			mix_controller=self.get_vr_mix_controller(),
 			output_delay_sec=0.0,
 			bypass_high_watermark=3,
 			bypass_low_watermark=1,
 			bypass_enabled=True,
 		)
 
-	def start_demucs_live_processing(self):
-		"""Start the live Demucs processing harness on a background thread."""
-		with self._demucs_live_lock:
-			if self._demucs_live_thread and self._demucs_live_thread.is_alive():
+	def start_vr_live_processing(self):
+		"""Start the live VR processing harness on a background thread."""
+		with self._vr_live_lock:
+			if self._vr_live_thread and self._vr_live_thread.is_alive():
 				return
 
 		def _runner():
@@ -404,34 +402,34 @@ class VrControllerMixin:
 						if hr in (0, 1):  # S_OK / S_FALSE
 							com_initialized = True
 					except Exception as exc:
-						print(f"[demucs-live] COM init warning: {exc}")
+						print(f"[vr-live] COM init warning: {exc}")
 
-				harness = self._build_demucs_live_harness()
-				with self._demucs_live_lock:
-					self._demucs_live_harness = harness
-				print("[demucs-live] started")
+				harness = self._build_vr_live_harness()
+				with self._vr_live_lock:
+					self._vr_live_harness = harness
+				print("[vr-live] started")
 				harness.run(duration=0.0, verbose_interval=2.0)
 			except Exception as exc:
-				print(f"[demucs-live] failed: {exc}")
+				print(f"[vr-live] failed: {exc}")
 			finally:
 				if com_initialized and ole32 is not None:
 					try:
 						ole32.CoUninitialize()
 					except Exception:
 						pass
-				with self._demucs_live_lock:
-					self._demucs_live_harness = None
-					self._demucs_live_thread = None
+				with self._vr_live_lock:
+					self._vr_live_harness = None
+					self._vr_live_thread = None
 
 		thread = threading.Thread(target=_runner, daemon=True)
-		self._demucs_live_thread = thread
+		self._vr_live_thread = thread
 		thread.start()
 
-	def stop_demucs_live_processing(self):
-		"""Stop the live Demucs processing harness if it's running."""
-		with self._demucs_live_lock:
-			harness = self._demucs_live_harness
-			thread = self._demucs_live_thread
+	def stop_vr_live_processing(self):
+		"""Stop the live VR processing harness if it's running."""
+		with self._vr_live_lock:
+			harness = self._vr_live_harness
+			thread = self._vr_live_thread
 
 		if harness is not None:
 			harness.stop_event.set()

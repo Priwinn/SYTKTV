@@ -93,13 +93,13 @@ class MenuControllerMixin:
 
     def _vr_on(self):
         try:
-            self.player.activate_demucs_vr()
+            self.player.activate_vr()
         except Exception as e:
             _report("VR ON failed", e)
 
     def _vroff(self):
         try:
-            self.player.deactivate_demucs_vr()
+            self.player.deactivate_vr()
         except Exception as e:
             _report("VR OFF failed", e)
 

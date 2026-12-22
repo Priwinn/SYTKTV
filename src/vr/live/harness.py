@@ -18,7 +18,7 @@ def _resolve_create_wasapi_input_settings():
     # Preserve legacy monkeypatching through the facade module when loaded.
     import sys
 
-    facade = sys.modules.get("vr.rt_audio_harness_demucs")
+    facade = sys.modules.get("vr.rt_audio_harness")
     if facade is not None:
         fn = getattr(facade, "create_wasapi_input_settings", None)
         if fn is not None:

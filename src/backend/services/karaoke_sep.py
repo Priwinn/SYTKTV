@@ -28,8 +28,9 @@ for the 3-model ensemble on a 3.5-minute track); pass parallel=False for
 sequential member execution and batch_size > 1 to group windows per
 model forward pass. Background separation yields while the live VR
 streaming separator is active so live audio keeps its 250ms/hop deadline.
-Weights download into data/preprocess_models/ on first use. Demucs remains
-the fallback in preprocess when separation itself fails.
+Weights download into data/preprocess_models/ on first use. Preprocessing
+uses only these RoFormer separators; if the selected separator fails,
+preprocessing fails and retries.
 
 Implementation lives in ``backend.services.separator``.
 """

@@ -130,7 +130,7 @@ class SettingsMixin:
 			data["__display_lines__"] = int(getattr(self, "_display_lines", 1) or 1)
 			data["__romanization_mode__"] = str(getattr(self, "_romanization_mode", "above"))
 			data["__show_adder_nextup__"] = bool(getattr(self, "_show_adder_nextup", False))
-			_mix_ctrl = getattr(self, "_demucs_mix_controller", None)
+			_mix_ctrl = getattr(self, "_vr_mix_controller", None)
 			_vm = getattr(self, "_vr_last_mix", None)
 			if _vm is None and _mix_ctrl is not None:
 				try:

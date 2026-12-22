@@ -117,9 +117,9 @@ def main():
         player.set_spotify_available(spotify_available)
     except Exception:
         pass
-    # Preload the Demucs separator in the background (VR buttons activate instantly)
+    # Preload the live karaoke (bs) separator in the background (VR buttons activate instantly)
     try:
-        player.prewarm_demucs_model()
+        player.prewarm_vr_model()
     except Exception:
         pass
     player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)

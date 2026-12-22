@@ -8,9 +8,8 @@ from .weights import _load_model
 
 
 class KaraokeStreamSeparator:
-    """Streaming live separator around the karaoke `bs` model (replaces
-    Demucs in the live VR path). Same center-emit streaming protocol as
-    the old DemucsVocalsInstSeparator:
+    """Streaming live separator around the karaoke `bs` model.
+    Center-emit streaming protocol:
     - harness blocks are hop-sized at 48 kHz (1.0 s window / 0.25 s hop),
     - a full window is resampled 48k -> 44.1k for the model,
     - the model's lead stem is resampled back to 48 kHz,

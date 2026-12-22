@@ -107,14 +107,14 @@ class PlayerCoreMixin:
 			pass
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
-		# Optional Demucs live mix slider integration for the main menu UI.
-		self._demucs_mix_controller = None
-		self._demucs_live_thread: Optional[threading.Thread] = None
-		self._demucs_live_harness = None
-		self._demucs_live_lock = threading.Lock()
+		# Optional live VR mix controller UI.
+		self._vr_mix_controller = None
+		self._vr_live_thread: Optional[threading.Thread] = None
+		self._vr_live_harness = None
+		self._vr_live_lock = threading.Lock()
 		# Separator prewarmed at startup (consumed by first harness build)
 		self._prewarmed_separator = None
-		self._demucs_sep_prewarm_started = False
+		self._vr_sep_prewarm_started = False
 		# Vocal mix level to restore when VR is turned back on
 		self._vr_last_mix: Optional[float] = None
 		# Per-app output routing state (SoundVolumeView)
@@ -251,7 +251,7 @@ class PlayerCoreMixin:
 	def stop_menu_window(self):
 		"""Stop the Next Up (Menu) GUI window if running."""
 		self._restore_app_routing()
-		self.stop_demucs_live_processing()
+		self.stop_vr_live_processing()
 		if self._next_up_window:
 			self._next_up_window.stop()
 			self._next_up_window = None
@@ -337,13 +337,13 @@ class PlayerCoreMixin:
 		except Exception:
 			return None
 
-	def get_demucs_mix_controller(self):
+	def get_vr_mix_controller(self):
 		"""Return a shared StemMixController instance for live voice-mix UI."""
-		if self._demucs_mix_controller is not None:
-			return self._demucs_mix_controller
+		if self._vr_mix_controller is not None:
+			return self._vr_mix_controller
 
-		from vr.rt_audio_harness_demucs import StemMixController
+		from vr.rt_audio_harness import StemMixController
 
 		_mix = self._saved_voice_mix if getattr(self, "_saved_voice_mix", None) is not None else 0.2
-		self._demucs_mix_controller = StemMixController(vocal_mix=_mix, mode="add-vocals")
-		return self._demucs_mix_controller
+		self._vr_mix_controller = StemMixController(vocal_mix=_mix, mode="add-vocals")
+		return self._vr_mix_controller

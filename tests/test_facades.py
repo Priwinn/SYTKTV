@@ -42,7 +42,7 @@ class FacadeImportTests(unittest.TestCase):
         self.assertTrue(callable(aa.get_system_volume))
 
     def test_vr_and_separator_facades(self):
-        vr = importlib.import_module("vr.rt_audio_harness_demucs")
+        vr = importlib.import_module("vr.rt_audio_harness")
         ks = importlib.import_module("backend.services.karaoke_sep")
         self.assertTrue(hasattr(vr, "StemMixController"))
         self.assertTrue(hasattr(vr, "get_system_default_output_index"))

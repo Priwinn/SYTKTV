@@ -67,7 +67,7 @@ Historical import paths remain stable while callers migrate:
 - `backend.services.romanization` package
 - `backend.services.mpv_ipc` / `backend.services.asr_config`
 - `ui.menu_window_qt.Menu`
-- `vr.rt_audio_harness_demucs` facade/CLI
+- `vr.rt_audio_harness` facade/CLI
 
 New code should import from the specific implementation module; facades are
 for backwards compatibility and tests. Imports use package names rooted at
