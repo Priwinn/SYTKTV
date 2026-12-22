@@ -279,7 +279,7 @@ def build_advanced_card(menu) -> QFrame:
         grid.setColumnStretch(col, 1)
 
     menu._pre_enabled_combo, cap_pre_en = menu._make_field(
-        grid, 3, 0, "Preprocess", "combo", values=["Off", "On"],
+        grid, 4, 0, "Preprocess", "combo", values=["Off", "On"],
     )
     menu._pre_enabled_combo.setCurrentText("On" if pre_enabled_init else "Off")
     menu._bind_tip(
@@ -296,7 +296,7 @@ def build_advanced_card(menu) -> QFrame:
         remote_role_init = "off"
     remote_labels = {"off": "Off", "server": "Server", "client": "Client"}
     menu._remote_role_combo, cap_remote_role = menu._make_field(
-        grid, 3, 1, "Remote Cache", "combo", values=["Off", "Server", "Client"],
+        grid, 4, 1, "Remote Cache", "combo", values=["Off", "Server", "Client"],
     )
     menu._remote_role_combo.setCurrentText(remote_labels.get(remote_role_init, "Off"))
     menu._bind_tip(
@@ -310,7 +310,7 @@ def build_advanced_card(menu) -> QFrame:
     except Exception:
         remote_url_init = ""
     menu._remote_url_entry, cap_remote_url = menu._make_field(
-        grid, 4, 0, "Remote URL", "entry", remote_url_init,
+        grid, 4, 2, "Remote URL", "entry", remote_url_init,
     )
     try:
         menu._remote_url_entry.setPlaceholderText("http://prep-host:8790")
@@ -325,7 +325,7 @@ def build_advanced_card(menu) -> QFrame:
     except Exception:
         remote_token_init = ""
     menu._remote_token_entry, cap_remote_token = menu._make_field(
-        grid, 4, 1, "Remote Token", "entry", remote_token_init, password=True,
+        grid, 4, 3, "Remote Token", "entry", remote_token_init, password=True,
     )
     menu._bind_tip(
         cap_remote_token,
