@@ -1,4 +1,4 @@
-"""HTTP server exposing a local preprocess cache and centralizing eviction."""
+"""HTTP server exposing local preprocess/Spotify caches and centralizing eviction."""
 
 from __future__ import annotations
 
@@ -11,11 +11,15 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .protocol import (
-    API_PREFIX,
+    KINDS,
     PROTOCOL_VERSION,
+    api_prefix,
+    entry_dir,
+    entry_paths,
     local_entry_ready,
     local_ready_ids,
     manifest_summary,
+    read_entry_meta,
     safe_entry_name,
     sha256_file,
 )
@@ -68,6 +72,16 @@ class _Handler(BaseHTTPRequestHandler):
         raw = urllib.parse.urlsplit(self.path).path
         return [urllib.parse.unquote(p) for p in raw.strip("/").split("/") if p]
 
+    def _route(self, parts):
+        """Return (kind, rest, manager) for a /v1/<kind>/... API path."""
+        if len(parts) < 2 or parts[0] != "v1":
+            return None, None, None
+        kind = parts[1]
+        mgr = self.svc.manager_for(kind)
+        if mgr is None:
+            return kind, None, None
+        return kind, parts[2:], mgr
+
     def do_GET(self):
         try:
             if not self._authorized():
@@ -77,18 +91,16 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, {
                     "ok": True,
                     "protocol": PROTOCOL_VERSION,
-                    "kind": "preprocess",
+                    "kinds": sorted(self.svc.managers.keys()),
                 })
-            prefix = API_PREFIX.strip("/").split("/")
-            if parts[:2] != prefix:
+            kind, rest, mgr = self._route(parts)
+            if mgr is None or rest is None:
                 return self._error(404, "not found")
-            rest = parts[2:]
-            mgr = self.svc.manager
             if rest == ["entries"]:
                 with self.svc.op_lock:
                     entries = {}
-                    for vid in local_ready_ids(mgr):
-                        summary = manifest_summary(mgr, vid)
+                    for vid in local_ready_ids(mgr, kind):
+                        summary = manifest_summary(mgr, vid, kind)
                         if summary is not None:
                             entries[vid] = summary
                 return self._send_json(200, {"entries": entries})
@@ -97,34 +109,39 @@ class _Handler(BaseHTTPRequestHandler):
                     prog = mgr.progress_snapshot()
                 except Exception:
                     prog = None
+                enabled = True
+                if hasattr(mgr, "get_enabled"):
+                    enabled = bool(mgr.get_enabled())
+                elif hasattr(mgr, "get_preprocess_enabled"):
+                    enabled = bool(mgr.get_preprocess_enabled())
                 return self._send_json(200, {
                     "ok": True,
-                    "enabled": bool(mgr.get_enabled()) if hasattr(mgr, "get_enabled") else True,
+                    "kind": kind,
+                    "enabled": enabled,
                     "progress": prog,
                 })
             if len(rest) == 2 and rest[0] == "entries":
                 vid = rest[1]
                 with self.svc.op_lock:
-                    if not local_entry_ready(mgr, vid):
+                    if not local_entry_ready(mgr, vid, kind):
                         return self._error(404, "entry not found")
-                    manifest = self.svc.entry_manifest(vid)
+                    manifest = self.svc.entry_manifest(kind, vid)
                 return self._send_json(200, manifest)
             if len(rest) == 4 and rest[0] == "entries" and rest[2] == "files":
-                return self._serve_file(rest[1], rest[3])
+                return self._serve_file(kind, mgr, rest[1], rest[3])
             return self._error(404, "not found")
         except Exception as exc:
             return self._error(500, f"server error: {exc}")
 
-    def _serve_file(self, vid, filename):
+    def _serve_file(self, kind, mgr, vid, filename):
         name = safe_entry_name(filename)
         if not name:
             return self._error(400, "invalid filename")
-        mgr = self.svc.manager
-        if not local_entry_ready(mgr, vid):
+        if not local_entry_ready(mgr, vid, kind):
             return self._error(404, "entry not found")
-        entry_dir = os.path.realpath(mgr._entry_dir(vid))
-        path = os.path.realpath(os.path.join(entry_dir, name))
-        if os.path.dirname(path) != entry_dir or not os.path.isfile(path):
+        base = os.path.realpath(entry_dir(mgr, vid, kind))
+        path = os.path.realpath(os.path.join(base, name))
+        if os.path.dirname(path) != base or not os.path.isfile(path):
             return self._error(404, "file not found")
         try:
             size = os.path.getsize(path)
@@ -149,18 +166,16 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 return self._error(401, "unauthorized")
             parts = self._parts()
-            prefix = API_PREFIX.strip("/").split("/")
-            if parts[:2] != prefix:
+            kind, rest, mgr = self._route(parts)
+            if mgr is None or rest is None:
                 return self._error(404, "not found")
-            rest = parts[2:]
             if len(rest) == 3 and rest[0] == "entries" and rest[2] == "played":
-                return self._mark_played(rest[1])
+                return self._mark_played(kind, mgr, rest[1])
             return self._error(404, "not found")
         except Exception as exc:
             return self._error(500, f"server error: {exc}")
 
-    def _mark_played(self, vid):
-        mgr = self.svc.manager
+    def _mark_played(self, kind, mgr, vid):
         length = int(self.headers.get("Content-Length") or 0)
         body = {}
         if length > 0:
@@ -175,18 +190,20 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             played_at = time.time()
         with self.svc.op_lock:
-            if not local_entry_ready(mgr, vid):
+            if not local_entry_ready(mgr, vid, kind):
                 return self._error(404, "entry not found")
-            meta = mgr._read_meta(vid) or {}
+            meta = read_entry_meta(mgr, vid, kind) or {}
             meta["last_played_at"] = played_at
-            meta_path = mgr.entry_paths(vid)["meta"]
+            meta_path = entry_paths(mgr, vid, kind).get("meta")
+            if not meta_path:
+                return self._error(500, "entry has no meta path")
             tmp = os.path.join(
                 os.path.dirname(meta_path),
                 f".meta.{os.getpid()}.{threading.get_ident()}.tmp",
             )
             try:
                 with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(meta, fh, ensure_ascii=False, indent=1)
+                    json.dump(meta, fh, ensure_ascii=False, indent=2)
                 os.replace(tmp, meta_path)
             except Exception as exc:
                 try:
@@ -195,17 +212,20 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 return self._error(500, f"could not update meta: {exc}")
-            before = set(local_ready_ids(mgr))
+            before = set(local_ready_ids(mgr, kind))
             try:
                 mgr.enforce_limit()
             except Exception as exc:
                 return self._error(500, f"eviction failed: {exc}")
-            after = set(local_ready_ids(mgr))
+            after = set(local_ready_ids(mgr, kind))
             evicted = sorted(before - after)
         if evicted:
-            self.svc.log(f"[remote-cache] played {vid}; evicted {', '.join(evicted)}")
+            self.svc.log(
+                f"[remote-cache] {kind} played {vid}; evicted {', '.join(evicted)}"
+            )
         return self._send_json(200, {
             "ok": True,
+            "kind": kind,
             "id": vid,
             "played_at": played_at,
             "evicted": evicted,
@@ -214,10 +234,18 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class RemoteCacheServer:
-    """Background HTTP service around a PreprocessManager cache."""
+    """Background HTTP service around local preprocess (+ optional Spotify) caches."""
 
-    def __init__(self, manager, host="0.0.0.0", port=8790, token="", log=print):
+    def __init__(self, manager=None, spotify_manager=None, host="0.0.0.0", port=8790,
+                 token="", log=print):
         self.manager = manager
+        self.managers = {}
+        if manager is not None:
+            self.managers["preprocess"] = manager
+        if spotify_manager is not None:
+            self.managers["spotify"] = spotify_manager
+        if not self.managers:
+            raise ValueError("at least one cache manager is required")
         self.host = str(host or "0.0.0.0")
         self.port = int(8790 if port is None else port)
         self.token = str(token or "").strip()
@@ -226,6 +254,9 @@ class RemoteCacheServer:
         self._httpd = None
         self._thread = None
         self.log = log or (lambda *_a, **_k: None)
+
+    def manager_for(self, kind):
+        return self.managers.get(str(kind or "").strip().lower())
 
     def file_sha256(self, path):
         try:
@@ -242,19 +273,20 @@ class RemoteCacheServer:
             self._hash_cache[key] = digest
         return digest
 
-    def entry_manifest(self, vid):
-        if not local_entry_ready(self.manager, vid):
+    def entry_manifest(self, kind, vid):
+        mgr = self.manager_for(kind)
+        if mgr is None or not local_entry_ready(mgr, vid, kind):
             return None
-        entry_dir = self.manager._entry_dir(vid)
+        d = entry_dir(mgr, vid, kind)
         files = []
         try:
-            names = sorted(os.listdir(entry_dir))
+            names = sorted(os.listdir(d))
         except Exception:
             names = []
         for name in names:
             if name.startswith("."):
                 continue
-            path = os.path.join(entry_dir, name)
+            path = os.path.join(d, name)
             try:
                 if not os.path.isfile(path):
                     continue
@@ -270,11 +302,11 @@ class RemoteCacheServer:
                 files.append(item)
             except Exception:
                 continue
-        try:
-            meta = self.manager._read_meta(vid)
-        except Exception:
-            meta = {}
-        return {"id": str(vid), "files": files, "meta": meta}
+        return {
+            "id": str(vid),
+            "files": files,
+            "meta": read_entry_meta(mgr, vid, kind),
+        }
 
     def start(self):
         if self._httpd is not None:

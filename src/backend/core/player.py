@@ -177,18 +177,6 @@ class PlayerCoreMixin:
 			self._preprocess.start()
 		except Exception as e:
 			print(f"[preprocess] unavailable: {e}")
-		# Optional remote cache service hosted on this (preprocessing) machine.
-		# Eviction stays centralized here because clients report played events.
-		if self._remote_cache_role == "server" and self._preprocess is not None:
-			try:
-				# If the same .env also has a client URL, server role wins.
-				self._preprocess.configure_remote_cache("", "")
-			except Exception:
-				pass
-			try:
-				self._start_remote_cache_server()
-			except Exception as e:
-				print(f"[remote-cache] server failed to start: {e}", flush=True)
 		# Spotify-only cable capture + background separation cache (optional;
 		# toggled in Next Up > Preprocess or SYTKTV_SPOTIFY_CAPTURE=1).
 		self._spotify_capture_pref = True
@@ -220,6 +208,23 @@ class PlayerCoreMixin:
 					self._spotify_capture.set_enabled(False)
 		except Exception as e:
 			print(f"[spotify-capture] unavailable: {e}")
+		# Optional remote cache service hosted on this (preprocessing) machine.
+		# Eviction stays centralized here because clients report played events.
+		if self._remote_cache_role == "server" and self._preprocess is not None:
+			try:
+				# If the same .env also has a client URL, server role wins.
+				self._preprocess.configure_remote_cache("", "")
+			except Exception:
+				pass
+			if self._spotify_capture is not None:
+				try:
+					self._spotify_capture.configure_remote_cache("", "")
+				except Exception:
+					pass
+			try:
+				self._start_remote_cache_server()
+			except Exception as e:
+				print(f"[remote-cache] server failed to start: {e}", flush=True)
 		# Lyrics source (auto/lrc/asr) + per-video subtitle offsets for
 		# preprocessed (mpv) playback, mirroring the extension controls.
 		self._lyrics_source = "auto"
@@ -268,12 +273,16 @@ class PlayerCoreMixin:
 				"remote cache token is required when binding a non-loopback host"
 			)
 		server = RemoteCacheServer(
-			self._preprocess, host=host, port=port, token=token
+			self._preprocess,
+			spotify_manager=getattr(self, "_spotify_capture", None),
+			host=host,
+			port=port,
+			token=token,
 		)
 		server.start()
 		self._remote_cache_server = server
 		print(
-			f"[remote-cache] serving preprocess cache on {host}:{server.port}",
+			f"[remote-cache] serving preprocess + spotify cache on {host}:{server.port}",
 			flush=True,
 		)
 		return server

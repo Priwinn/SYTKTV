@@ -306,19 +306,24 @@ def build_advanced_card(menu) -> QFrame:
         "remote server). Server/Client also switch Preprocess On/Off.",
     )
     try:
-        remote_url_init = str(menu.player.get_remote_cache_url() or "")
+        remote_url_init = str(menu.player.get_remote_cache_url_display() or "")
     except Exception:
-        remote_url_init = ""
+        try:
+            remote_url_init = str(menu.player.get_remote_cache_url() or "")
+        except Exception:
+            remote_url_init = ""
     menu._remote_url_entry, cap_remote_url = menu._make_field(
         grid, 4, 2, "Remote URL", "entry", remote_url_init,
     )
     try:
-        menu._remote_url_entry.setPlaceholderText("http://prep-host:8790")
+        menu._remote_url_entry.setPlaceholderText("100.x.y.z or prep-host")
     except Exception:
         pass
     menu._bind_tip(
         cap_remote_url,
-        "Server URL used when Remote Cache is Client (e.g. Tailscale address).",
+        "Server IP or hostname used when Remote Cache is Client (e.g. the "
+        "Tailscale IP). http:// and :8790 are added automatically; a full "
+        "URL is also accepted.",
     )
     try:
         remote_token_init = str(menu.player.get_remote_cache_token() or "")

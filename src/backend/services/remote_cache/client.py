@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .protocol import API_PREFIX
+from .protocol import api_prefix
 
 
 class RemoteCacheError(RuntimeError):
@@ -78,21 +78,24 @@ class RemoteCacheClient:
     def health(self, timeout=5.0):
         return self._request_json("GET", "/v1/health", timeout=timeout)
 
-    def list_entries(self, timeout=None):
-        data = self._request_json("GET", f"{API_PREFIX}/entries", timeout=timeout)
+    def list_entries(self, timeout=None, kind="preprocess"):
+        prefix = api_prefix(kind)
+        data = self._request_json("GET", f"{prefix}/entries", timeout=timeout)
         entries = data.get("entries") if isinstance(data, dict) else None
         if not isinstance(entries, dict):
             return {}
         return entries
 
-    def get_entry(self, vid, timeout=None):
-        path = f"{API_PREFIX}/entries/{urllib.parse.quote(str(vid), safe='')}"
+    def get_entry(self, vid, timeout=None, kind="preprocess"):
+        prefix = api_prefix(kind)
+        path = f"{prefix}/entries/{urllib.parse.quote(str(vid), safe='')}"
         return self._request_json("GET", path, timeout=timeout)
 
     def download_file(self, vid, filename, dest_path, expected_size=None,
-                      expected_sha256=None, timeout=None):
+                      expected_sha256=None, timeout=None, kind="preprocess"):
+        prefix = api_prefix(kind)
         path = (
-            f"{API_PREFIX}/entries/{urllib.parse.quote(str(vid), safe='')}"
+            f"{prefix}/entries/{urllib.parse.quote(str(vid), safe='')}"
             f"/files/{urllib.parse.quote(str(filename), safe='')}"
         )
         req = urllib.request.Request(
@@ -149,14 +152,15 @@ class RemoteCacheClient:
             except Exception:
                 pass
 
-    def mark_played(self, vid, played_at=None, timeout=None):
-        path = (
-            f"{API_PREFIX}/entries/{urllib.parse.quote(str(vid), safe='')}/played"
-        )
+    def mark_played(self, vid, played_at=None, timeout=None, kind="preprocess"):
+        prefix = api_prefix(kind)
+        path = f"{prefix}/entries/{urllib.parse.quote(str(vid), safe='')}/played"
         payload = {}
         if played_at is not None:
             payload["played_at"] = float(played_at)
         return self._request_json("POST", path, payload=payload, timeout=timeout)
 
-    def status(self, timeout=None):
-        return self._request_json("GET", f"{API_PREFIX}/status", timeout=timeout)
+    def status(self, timeout=None, kind="preprocess"):
+        return self._request_json(
+            "GET", f"{api_prefix(kind)}/status", timeout=timeout
+        )

@@ -18,10 +18,12 @@ from backend.services.spotify.desktop_audio import (
 )
 from backend.services.spotify.finalize import FinalizeMixin
 from backend.services.spotify.foreground import ForegroundMixin
+from backend.services.spotify.remote_sync import SpotifyRemoteCacheMixin
 from backend.services.spotify.routing import RoutingMixin
 
 
 class SpotifyCaptureManager(
+    SpotifyRemoteCacheMixin,
     CacheMixin,
     RoutingMixin,
     ForegroundMixin,
@@ -102,6 +104,7 @@ class SpotifyCaptureManager(
             target=self._background_loop, daemon=True, name="spotify-bg-capture"
         )
         self._bg_thread.start()
+        self._init_spotify_remote_cache()
 
     # ---------- settings ----------
     def get_enabled(self) -> bool:
@@ -284,3 +287,7 @@ class SpotifyCaptureManager(
             pass
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=2.0)
+        try:
+            self._stop_remote_sync()
+        except Exception:
+            pass

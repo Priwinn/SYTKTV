@@ -25,6 +25,7 @@ _ENV_KEYS = (
     "SYTKTV_REMOTE_CACHE_TOKEN",
     "SYTKTV_REMOTE_CACHE_SERVE",
     "SYTKTV_REMOTE_CACHE_TIMEOUT",
+    "SYTKTV_SPOTIFY_CAPTURE",
 )
 
 
@@ -141,6 +142,97 @@ class RemoteCacheTests(unittest.TestCase):
         finally:
             try:
                 local_mgr.stop()
+            except Exception:
+                pass
+
+
+class SpotifyRemoteCacheTests(unittest.TestCase):
+    def setUp(self):
+        self._old_env = {k: os.environ.get(k) for k in _ENV_KEYS}
+        self.tmp = tempfile.mkdtemp(prefix="syt_rc_sp_")
+        self.remote_root = os.path.join(self.tmp, "remote")
+        self.local_root = os.path.join(self.tmp, "local")
+        os.makedirs(self.remote_root)
+        os.makedirs(self.local_root)
+        os.environ["SYTKTV_SPOTIFY_CAPTURE"] = "0"
+        for k in ("SYTKTV_REMOTE_CACHE_URL", "SYTKTV_REMOTE_CACHE_TOKEN"):
+            os.environ.pop(k, None)
+        d = os.path.join(self.remote_root, "sptrack1")
+        os.makedirs(d)
+        for name, data in {
+            "raw.wav": b"raw" * 200,
+            "vocals.wav": b"voc" * 200,
+            "instrumental.wav": b"ins" * 200,
+            "meta.json": json.dumps({"track_id": "sptrack1", "title": "Song", "processed_at": 1}).encode(),
+            "video.mp4": b"vid" * 100,
+        }.items():
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(data)
+        from backend.services.spotify_capture import SpotifyCaptureManager
+
+        self.SpotifyCaptureManager = SpotifyCaptureManager
+        self.remote_mgr = SpotifyCaptureManager(
+            cache_root=self.remote_root,
+            queue_provider=lambda: [],
+            cache_limit_provider=lambda: 100 * 1024 * 1024,
+            lyrics_manager=None,
+            log_fn=lambda *_a: None,
+        )
+        self.server = RemoteCacheServer(
+            spotify_manager=self.remote_mgr,
+            host="127.0.0.1", port=0, token="secret", log=lambda *_a: None,
+        ).start()
+
+    def tearDown(self):
+        for obj in (getattr(self, "server", None), getattr(self, "remote_mgr", None)):
+            if obj is None:
+                continue
+            try:
+                if hasattr(obj, "stop"):
+                    obj.stop()
+                else:
+                    obj.shutdown()
+            except Exception:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_spotify_manifest_mirror_and_played(self):
+        url = f"http://127.0.0.1:{self.server.port}"
+        client = RemoteCacheClient(url, token="secret", timeout=5)
+        self.assertIn("spotify", client.health()["kinds"])
+        entries = client.list_entries(kind="spotify")
+        self.assertIn("sptrack1", entries)
+        manifest = client.get_entry("sptrack1", kind="spotify")
+        names = {f["name"] for f in manifest["files"]}
+        self.assertTrue({"raw.wav", "vocals.wav", "instrumental.wav", "meta.json"} <= names)
+
+        os.environ["SYTKTV_REMOTE_CACHE_URL"] = url
+        os.environ["SYTKTV_REMOTE_CACHE_TOKEN"] = "secret"
+        local_mgr = self.SpotifyCaptureManager(
+            cache_root=self.local_root,
+            queue_provider=lambda: [],
+            cache_limit_provider=lambda: 100 * 1024 * 1024,
+            lyrics_manager=None,
+            log_fn=lambda *_a: None,
+        )
+        try:
+            self.assertTrue(local_mgr.is_cached("sptrack1"))
+            self.assertIn("sptrack1", local_mgr.ready_ids())
+            self.assertFalse(os.path.exists(os.path.join(self.local_root, "sptrack1", "raw.wav")))
+            self.assertTrue(local_mgr.ensure_local("sptrack1"))
+            self.assertTrue(os.path.isfile(os.path.join(self.local_root, "sptrack1", "raw.wav")))
+            self.assertTrue(local_mgr.is_cached("sptrack1"))
+            local_mgr.mark_played("sptrack1")
+            meta = self.remote_mgr._cache_meta("sptrack1")
+            self.assertIsNotNone(meta.get("last_played_at"))
+        finally:
+            try:
+                local_mgr.shutdown()
             except Exception:
                 pass
 

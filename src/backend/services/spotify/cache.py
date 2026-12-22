@@ -30,7 +30,7 @@ class CacheMixin:
             "meta": os.path.join(d, "meta.json"),
         }
 
-    def is_cached(self, track_id: str) -> bool:
+    def _is_local_cached(self, track_id: str) -> bool:
         if not track_id:
             return False
         p = self.cache_entry_paths(track_id)
@@ -38,6 +38,9 @@ class CacheMixin:
             os.path.exists(p[k]) and os.path.getsize(p[k]) > 0
             for k in ("raw", "vocals", "instrumental", "meta")
         )
+
+    def is_cached(self, track_id: str) -> bool:
+        return self._is_local_cached(track_id)
 
     def ready_ids(self) -> set[str]:
         """Track ids with complete cached stems (for the UI legend/rows)."""

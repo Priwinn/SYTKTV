@@ -304,6 +304,9 @@ class MpvBackendMixin:
 
 			if self._spotify_capture is None:
 				return False
+			ensure_local = getattr(self._spotify_capture, "ensure_local", None)
+			if callable(ensure_local) and not ensure_local(sp_id):
+				raise RuntimeError("cached Spotify entry is not available locally")
 			paths = self._spotify_capture.cache_entry_paths(sp_id)
 			for key in ("vocals", "instrumental"):
 				if not (os.path.exists(paths[key]) and os.path.getsize(paths[key]) > 0):
