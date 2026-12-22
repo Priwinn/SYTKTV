@@ -144,8 +144,13 @@ def _words_to_lines(words):
             gap = w["start"] - cur[-1]["end"]
             dur = w["end"] - cur[0]["start"]
             chars = sum(len(x["text"]) + 1 for x in cur)
+            cur_text = "".join(str(x.get("text") or "") for x in cur)
+            has_han = any("\u3400" <= c <= "\u9fff" or "\uf900" <= c <= "\ufaff" for c in cur_text)
+            has_kana = any("\u3040" <= c <= "\u30ff" or "\uff66" <= c <= "\uff9d" for c in cur_text)
+            has_hangul = any("\uac00" <= c <= "\ud7a3" for c in cur_text)
+            over_limit = (len(cur_text) > 8) if (has_han and not has_kana and not has_hangul) else (chars > 48)
             speaker_changed = word_speaker(w) != word_speaker(cur[-1])
-            if gap > 0.7 or dur > 6.5 or chars > 48 or speaker_changed:
+            if gap > 0.7 or dur > 6.5 or over_limit or speaker_changed:
                 grouped.append(cur)
                 cur = []
         cur.append(w)

@@ -1,4 +1,5 @@
 """Romanization/ruby expansion, layout and reading text helpers."""
+import math
 import re
 
 from backend.lyrics.diarization import (
@@ -9,6 +10,7 @@ from backend.lyrics.diarization import (
 )
 from backend.lyrics.render.fonts import _line_font_key, _text_width
 from backend.lyrics.render.lines import _despace_cjk_text, _join_cjk_words
+from backend.lyrics.render.ruby_zh import _expand_text_for_ruby_zh
 
 _RUBY_FS = 30
 _RUBY_FS_ZH = _RUBY_FS - 6  # Chinese pinyin ruby renders 6pt smaller than romaji (24 vs 30)
@@ -296,9 +298,14 @@ def _expand_line_for_ruby(line, family=None, prev_text=None, next_text=None):
         if family == "ja":
             groups = _fix_split_counter_groups(groups, display_text, prev_text, next_text)
         fk = _line_font_key(display_text, family)
-        exp_text, espans, ins = _expand_text_for_ruby(
-            display_text, groups, fk, ruby_key=("kana" if fk == "han" else None),
-            ruby_fs=(_RUBY_FS_ZH if family == "zh" else _RUBY_FS))
+        if family == "zh":
+            exp_text, espans, ins = _expand_text_for_ruby_zh(
+                display_text, groups, fk, ruby_key=("kana" if fk == "han" else None),
+                ruby_fs=_RUBY_FS_ZH)
+        else:
+            exp_text, espans, ins = _expand_text_for_ruby(
+                display_text, groups, fk, ruby_key=("kana" if fk == "han" else None),
+                ruby_fs=_RUBY_FS)
         pref = [0]
         for _v in ins:
             pref.append(pref[-1] + _v)

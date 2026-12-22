@@ -21,7 +21,9 @@
     if (!lineWords || !lineWords.length) return [];
     const fam = base === "ja" || base === "zh" ? base : null;
     let maxChars, maxDur, minToks;
-    if (base === "zh" || base === "ja") {
+    if (base === "zh") {
+      maxChars = 8; maxDur = 6.8; minToks = 2;
+    } else if (base === "ja") {
       maxChars = 16; maxDur = 6.8; minToks = 2;
     } else if (base === "ko") {
       maxChars = 32; maxDur = 6.8; minToks = 2;

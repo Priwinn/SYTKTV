@@ -56,7 +56,9 @@ def _split_overlong_line_words(line_words, lang_base):
     if not line_words:
         return []
     fam = lang_base if lang_base in ("ja", "zh") else None
-    if lang_base in ("zh", "ja"):
+    if lang_base == "zh":
+        max_chars, max_dur, min_toks = 8, 6.8, 2
+    elif lang_base == "ja":
         max_chars, max_dur, min_toks = 16, 6.8, 2
     elif lang_base == "ko":
         max_chars, max_dur, min_toks = 32, 6.8, 2
