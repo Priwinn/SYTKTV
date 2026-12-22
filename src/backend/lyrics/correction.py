@@ -114,6 +114,39 @@ def _llm_correct_asr_words(
             lrc_clean = _zh_to_simplified(lrc_clean)
         if cc_clean:
             cc_clean = _zh_to_simplified(cc_clean)
+    try:
+        from backend.services.gemini_transcribe import _has_collapsed_timing
+
+        if _has_collapsed_timing(words):
+            from backend.lyrics.asr_repair import repair_collapsed_asr_timing
+
+            ref_lines = None
+            if tmp_dir:
+                lrc_path = os.path.join(tmp_dir, "lines_lrc.json")
+                if os.path.isfile(lrc_path):
+                    with open(lrc_path, encoding="utf-8") as fh:
+                        ref_lines = json.load(fh)
+            repaired = repair_collapsed_asr_timing(words, ref_lines)
+            if not repaired or _has_collapsed_timing(repaired):
+                print(
+                    f"[preprocess] LLM ASR correction could not repair collapsed "
+                    f"timing for '{title}'",
+                    flush=True,
+                )
+                return None
+            words = repaired
+            print(
+                f"[preprocess] LLM ASR correction repaired collapsed timing from "
+                f"reference for '{title}'",
+                flush=True,
+            )
+    except Exception as e:
+        print(
+            f"[preprocess] LLM ASR collapsed timing repair failed for "
+            f"'{title}': {e}",
+            flush=True,
+        )
+        return None
     input_lines = _pregroup_asr_words(words)
     if not input_lines:
         return None

@@ -286,6 +286,7 @@ def transcribe_words(
     retries=3,
     language_codes=None,
     diarization=True,
+    allow_collapsed=False,
 ):
     """Transcribe ``wav_path`` with Gemini Transcribe 1 and word timestamps.
 
@@ -341,7 +342,7 @@ def transcribe_words(
         words = _parse_words(data)
         if not words:
             raise GeminiTranscribeError("no timestamped words returned")
-        if _has_collapsed_timing(words):
+        if _has_collapsed_timing(words) and not allow_collapsed:
             raise GeminiTranscribeError("collapsed word timestamps returned")
         return words
     finally:

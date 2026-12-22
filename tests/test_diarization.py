@@ -281,7 +281,6 @@ class SpeakerCorrectionTests(unittest.TestCase):
         )
         self.assertEqual(meta.get("speaker_genders"), {"spk:0": "male", "spk:1": "female"})
 
-
 class SpeakerRenderTests(unittest.TestCase):
     def test_speaker_palette_and_per_word_colors(self):
         line = {

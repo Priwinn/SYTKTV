@@ -34,7 +34,8 @@ def transcribe_with_gemini(wav, song_prefs, asr_lock):
             lang_hints = _bases
     with asr_lock:
         words = gemini_transcribe_words(
-            wav, language_codes=lang_hints, diarization=True
+            wav, language_codes=lang_hints, diarization=True,
+            allow_collapsed=True,
         )
     if not words:
         raise RuntimeError("Gemini Transcribe 1 returned no words")

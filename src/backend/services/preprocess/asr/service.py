@@ -105,7 +105,7 @@ class AsrServiceMixin:
         if not words:
             return [], None
         src_audio = audio_path or os.path.join(tmp, "video.mp4")
-        return words, self._start_asr_correction(
+        job = self._start_asr_correction(
             track,
             words,
             llm=llm,
@@ -116,6 +116,19 @@ class AsrServiceMixin:
             tmp_dir=tmp,
             song_prefs=song_prefs,
         )
+        try:
+            from backend.services.gemini_transcribe import _has_collapsed_timing
+
+            if _has_collapsed_timing(words) and job is None:
+                print(
+                    f"[preprocess] ASR collapsed timing and LLM ASR correction "
+                    f"unavailable for {track.title}",
+                    flush=True,
+                )
+                return [], None
+        except Exception:
+            pass
+        return words, job
 
     def _begin_asr_async(
         self,
@@ -175,6 +188,21 @@ class AsrServiceMixin:
                         pass
                     words = corrected
                     lines = getattr(corr_job, "lines_result", None) or None
+                else:
+                    try:
+                        from backend.services.gemini_transcribe import (
+                            _has_collapsed_timing,
+                        )
+
+                        if _has_collapsed_timing(raw_words):
+                            print(
+                                f"[preprocess] ASR collapsed timing unusable after "
+                                f"correction failure for {track.title}",
+                                flush=True,
+                            )
+                            return False, []
+                    except Exception:
+                        pass
             with open(os.path.join(tmp, "transcript.json"), "w", encoding="utf-8") as fh:
                 json.dump({"words": words}, fh, ensure_ascii=False)
             if not lines:
