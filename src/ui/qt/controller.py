@@ -201,6 +201,39 @@ class MenuControllerMixin:
         except Exception as e:
             _report("Preprocess toggle failed", e)
 
+    def _on_remote_role(self, text: str):
+        try:
+            role = str(text).strip().lower()
+            actual = self.player.set_remote_cache_role(role)
+            labels = {"off": "Off", "server": "Server", "client": "Client"}
+            url_entry = getattr(self, "_remote_url_entry", None)
+            if url_entry is not None:
+                url_entry.setEnabled(actual == "client")
+            token_entry = getattr(self, "_remote_token_entry", None)
+            if token_entry is not None:
+                token_entry.setEnabled(actual in ("server", "client"))
+            pre_combo = getattr(self, "_pre_enabled_combo", None)
+            if pre_combo is not None:
+                pre_combo.blockSignals(True)
+                try:
+                    pre_on = bool(self.player.get_preprocess_enabled())
+                    pre_combo.setCurrentText("On" if pre_on else "Off")
+                finally:
+                    pre_combo.blockSignals(False)
+            sp_combo = getattr(self, "_sp_cap_combo", None)
+            if sp_combo is not None:
+                sp_enabled = bool(self.player.get_preprocess_enabled())
+                sp_combo.setEnabled(sp_enabled)
+                sp_combo.blockSignals(True)
+                try:
+                    sp_on = bool(self.player.get_spotify_capture_enabled())
+                    sp_combo.setCurrentText("On" if sp_on else "Off")
+                finally:
+                    sp_combo.blockSignals(False)
+            print(f"Remote cache role: {labels.get(actual, 'Off')}")
+        except Exception as e:
+            _report("Remote cache role change failed", e)
+
     def _on_llm_fix(self, text: str):
         try:
             enabled = str(text).strip().lower() == "on"

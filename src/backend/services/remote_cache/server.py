@@ -219,7 +219,7 @@ class RemoteCacheServer:
     def __init__(self, manager, host="0.0.0.0", port=8790, token="", log=print):
         self.manager = manager
         self.host = str(host or "0.0.0.0")
-        self.port = int(port or 8790)
+        self.port = int(8790 if port is None else port)
         self.token = str(token or "").strip()
         self.op_lock = threading.RLock()
         self._hash_cache = {}

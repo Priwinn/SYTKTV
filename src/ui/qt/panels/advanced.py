@@ -290,6 +290,66 @@ def build_advanced_card(menu) -> QFrame:
     )
     menu._pre_enabled_combo.currentTextChanged.connect(menu._on_preprocess)
 
+    try:
+        remote_role_init = str(menu.player.get_remote_cache_role() or "off").lower()
+    except Exception:
+        remote_role_init = "off"
+    remote_labels = {"off": "Off", "server": "Server", "client": "Client"}
+    menu._remote_role_combo, cap_remote_role = menu._make_field(
+        grid, 3, 1, "Remote Cache", "combo", values=["Off", "Server", "Client"],
+    )
+    menu._remote_role_combo.setCurrentText(remote_labels.get(remote_role_init, "Off"))
+    menu._bind_tip(
+        cap_remote_role,
+        "Remote preprocess cache role: Off, Server (host the cache for other "
+        "machines and evict centrally), or Client (cache-only mirror of a "
+        "remote server). Server/Client also switch Preprocess On/Off.",
+    )
+    try:
+        remote_url_init = str(menu.player.get_remote_cache_url() or "")
+    except Exception:
+        remote_url_init = ""
+    menu._remote_url_entry, cap_remote_url = menu._make_field(
+        grid, 4, 0, "Remote URL", "entry", remote_url_init,
+    )
+    try:
+        menu._remote_url_entry.setPlaceholderText("http://prep-host:8790")
+    except Exception:
+        pass
+    menu._bind_tip(
+        cap_remote_url,
+        "Server URL used when Remote Cache is Client (e.g. Tailscale address).",
+    )
+    try:
+        remote_token_init = str(menu.player.get_remote_cache_token() or "")
+    except Exception:
+        remote_token_init = ""
+    menu._remote_token_entry, cap_remote_token = menu._make_field(
+        grid, 4, 1, "Remote Token", "entry", remote_token_init, password=True,
+    )
+    menu._bind_tip(
+        cap_remote_token,
+        "Shared bearer token for the remote cache server/client. Required for "
+        "non-loopback server bind addresses.",
+    )
+    menu._remote_url_entry.setEnabled(remote_role_init == "client")
+    menu._remote_token_entry.setEnabled(remote_role_init in ("server", "client"))
+    menu._remote_role_combo.currentTextChanged.connect(menu._on_remote_role)
+    menu._bind_text_apply(
+        menu._remote_url_entry,
+        menu.player.get_remote_cache_url,
+        menu.player.set_remote_cache_url,
+        "Remote cache URL updated.",
+        "Remote cache URL",
+    )
+    menu._bind_text_apply(
+        menu._remote_token_entry,
+        menu.player.get_remote_cache_token,
+        menu.player.set_remote_cache_token,
+        "Remote cache token updated.",
+        "Remote cache token",
+    )
+
     adv_btns = QHBoxLayout()
     # Align with the input row (caption height + caption/input gap).
     adv_btns.setContentsMargins(0, _s(15), 0, 0)

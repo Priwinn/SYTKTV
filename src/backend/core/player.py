@@ -89,6 +89,25 @@ class PlayerCoreMixin:
 		# directly instead of the SYTKTV UI)
 		self._bridge_lock = threading.Lock()
 		self._position_bridge_server = None
+		# Remote preprocess cache role/settings (Advanced UI): off|server|client
+		self._remote_cache_url = os.getenv("SYTKTV_REMOTE_CACHE_URL", "").strip()
+		self._remote_cache_token = os.getenv("SYTKTV_REMOTE_CACHE_TOKEN", "").strip()
+		self._remote_cache_host = (
+			os.getenv("SYTKTV_REMOTE_CACHE_HOST", "0.0.0.0").strip() or "0.0.0.0"
+		)
+		try:
+			self._remote_cache_port = int(
+				os.getenv("SYTKTV_REMOTE_CACHE_PORT", "8790") or 8790
+			)
+		except Exception:
+			self._remote_cache_port = 8790
+		_remote_serve_env = str(
+			os.getenv("SYTKTV_REMOTE_CACHE_SERVE", "0")
+		).strip().lower() in ("1", "true", "yes", "on")
+		self._remote_cache_role = (
+			"server" if _remote_serve_env
+			else ("client" if self._remote_cache_url else "off")
+		)
 		self._gemini_api_key_value = os.getenv("SYTKTV_GEMINI_API_KEY", "").strip()
 		self._cohere_asr_model = normalize_cohere_model(
 			os.getenv("SYTKTV_COHERE_MODEL", "")
@@ -159,32 +178,15 @@ class PlayerCoreMixin:
 		except Exception as e:
 			print(f"[preprocess] unavailable: {e}")
 		# Optional remote cache service hosted on this (preprocessing) machine.
-		# SYTKTV_REMOTE_CACHE_SERVE=1 exposes the cache over HTTP; eviction
-		# stays centralized here because clients report played events.
-		if str(os.getenv("SYTKTV_REMOTE_CACHE_SERVE", "0")).strip().lower() in (
-			"1", "true", "yes", "on"
-		) and self._preprocess is not None:
+		# Eviction stays centralized here because clients report played events.
+		if self._remote_cache_role == "server" and self._preprocess is not None:
 			try:
-				from backend.services.remote_cache import RemoteCacheServer
-
-				_host = os.getenv("SYTKTV_REMOTE_CACHE_HOST", "0.0.0.0").strip() or "0.0.0.0"
-				_port = int(os.getenv("SYTKTV_REMOTE_CACHE_PORT", "8790") or 8790)
-				_token = os.getenv("SYTKTV_REMOTE_CACHE_TOKEN", "").strip()
-				if _host not in ("127.0.0.1", "localhost", "::1") and not _token:
-					raise RuntimeError(
-						"SYTKTV_REMOTE_CACHE_TOKEN is required when binding a "
-						"non-loopback host"
-					)
-				_server = RemoteCacheServer(
-					self._preprocess, host=_host, port=_port, token=_token
-				)
-				_server.start()
-				self._remote_cache_server = _server
-				print(
-					f"[remote-cache] serving preprocess cache on "
-					f"{_host}:{_server.port}",
-					flush=True,
-				)
+				# If the same .env also has a client URL, server role wins.
+				self._preprocess.configure_remote_cache("", "")
+			except Exception:
+				pass
+			try:
+				self._start_remote_cache_server()
 			except Exception as e:
 				print(f"[remote-cache] server failed to start: {e}", flush=True)
 		# Spotify-only cable capture + background separation cache (optional;
@@ -239,6 +241,43 @@ class PlayerCoreMixin:
 			)
 		)
 
+	def _stop_remote_cache_server(self):
+		server = getattr(self, "_remote_cache_server", None)
+		self._remote_cache_server = None
+		if server is not None:
+			try:
+				server.stop()
+			except Exception:
+				pass
+			print("[remote-cache] server stopped", flush=True)
+
+	def _start_remote_cache_server(self):
+		if self._preprocess is None:
+			raise RuntimeError("preprocess manager unavailable")
+		self._stop_remote_cache_server()
+		from backend.services.remote_cache import RemoteCacheServer
+
+		host = str(getattr(self, "_remote_cache_host", "0.0.0.0") or "0.0.0.0")
+		try:
+			port = int(getattr(self, "_remote_cache_port", 8790) or 8790)
+		except Exception:
+			port = 8790
+		token = str(getattr(self, "_remote_cache_token", "") or "").strip()
+		if host not in ("127.0.0.1", "localhost", "::1") and not token:
+			raise RuntimeError(
+				"remote cache token is required when binding a non-loopback host"
+			)
+		server = RemoteCacheServer(
+			self._preprocess, host=host, port=port, token=token
+		)
+		server.start()
+		self._remote_cache_server = server
+		print(
+			f"[remote-cache] serving preprocess cache on {host}:{server.port}",
+			flush=True,
+		)
+		return server
+
 	def shutdown(self):
 		"""Stop mpv playback and the preprocess worker/POT server (app exit)."""
 		try:
@@ -254,12 +293,7 @@ class PlayerCoreMixin:
 					pause()
 				except Exception:
 					pass
-		if getattr(self, "_remote_cache_server", None) is not None:
-			try:
-				self._remote_cache_server.stop()
-			except Exception:
-				pass
-			self._remote_cache_server = None
+		self._stop_remote_cache_server()
 		if getattr(self, "_spotify_capture", None) is not None:
 			try:
 				self._spotify_capture.shutdown()

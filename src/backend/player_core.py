@@ -7,6 +7,7 @@ The implementation is split by concern into mixin modules under
 
 from backend.core.player import PlayerCoreMixin
 from backend.core.queue import QueueMixin
+from backend.core.remote_settings import RemoteCacheSettingsMixin
 from backend.core.settings import SettingsMixin
 from backend.playback.auto_advance import AutoAdvanceMixin
 from backend.playback.browser import BrowserAutomationMixin
@@ -18,6 +19,7 @@ from backend.playback.vr_controller import VrControllerMixin
 
 class RandomPlayer(
     PlayerCoreMixin,
+    RemoteCacheSettingsMixin,
     SettingsMixin,
     QueueMixin,
     CaptureControllerMixin,

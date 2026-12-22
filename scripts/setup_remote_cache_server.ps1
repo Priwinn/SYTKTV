@@ -65,27 +65,42 @@ function Set-EnvValues([string]$Path, $Updates) {
         $lines = [System.IO.File]::ReadAllLines($Path)
     }
     $seen = @{}
+    $changed = New-Object System.Collections.Generic.List[string]
+    $preservedSettings = 0
     $out = New-Object System.Collections.Generic.List[string]
     foreach ($line in $lines) {
         if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=') {
             $key = $Matches[1]
             if ($Updates.Contains($key)) {
                 if (-not $seen.ContainsKey($key)) {
-                    $out.Add($key + "=" + (Format-EnvValue ([string]$Updates[$key])))
+                    $newLine = $key + "=" + (Format-EnvValue ([string]$Updates[$key]))
+                    if ($line.Trim() -ne $newLine) { $changed.Add($key) }
+                    $out.Add($newLine)
                     $seen[$key] = $true
                 }
                 continue
             }
+            $preservedSettings++
         }
         $out.Add($line)
     }
     foreach ($key in $Updates.Keys) {
         if (-not $seen.ContainsKey($key)) {
             $out.Add($key + "=" + (Format-EnvValue ([string]$Updates[$key])))
+            $changed.Add($key)
         }
+    }
+    if ($changed.Count -gt 0 -and (Test-Path -LiteralPath $Path)) {
+        $backup = Join-Path $env:TEMP ("sytktv-env-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".env")
+        try { Copy-Item -LiteralPath $Path -Destination $backup -Force } catch { $backup = "" }
+        if ($backup) { Write-Host "Previous .env backed up to: $backup" }
     }
     $text = (($out -join "`n").TrimEnd("`n")) + "`n"
     [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+    return @{
+        Changed = @($changed)
+        Preserved = $preservedSettings
+    }
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -115,13 +130,15 @@ if ($CacheMB -gt 0) {
     $updates["SYTKTV_PREPROCESS_CACHE_MB"] = [string]$CacheMB
 }
 
-Set-EnvValues -Path $EnvPath -Updates $updates
+$result = Set-EnvValues -Path $EnvPath -Updates $updates
 # Ensure a fresh .env exists if the repo had none.
 if (-not (Test-Path -LiteralPath $EnvPath)) {
     throw "Failed to create $EnvPath"
 }
 
 Write-Host "Configured remote cache SERVER in $EnvPath"
+Write-Host ("  Changed keys: " + ($(if ($result.Changed.Count) { $result.Changed -join ", " } else { "(none)" })))
+Write-Host ("  Preserved " + $result.Preserved + " existing unrelated .env setting(s) untouched.")
 Write-Host "  Bind:  $BindAddress`:$Port"
 Write-Host "  Token: $Token"
 if ($CacheMB -gt 0) {

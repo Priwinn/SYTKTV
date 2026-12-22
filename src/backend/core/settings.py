@@ -97,6 +97,13 @@ class SettingsMixin:
 			values["SYTKTV_PREPROCESS"] = "1" if bool(
 				getattr(pre, "enabled", True)
 			) else "0"
+		_role = self.get_remote_cache_role()
+		values["SYTKTV_REMOTE_CACHE_SERVE"] = "1" if _role == "server" else "0"
+		values["SYTKTV_REMOTE_CACHE_URL"] = (
+			self.get_remote_cache_url() if _role == "client" else ""
+		)
+		values["SYTKTV_REMOTE_CACHE_TOKEN"] = self.get_remote_cache_token()
+		if pre is not None:
 			values["SYTKTV_PREPROCESS_HEIGHT"] = str(
 				int(getattr(pre, "height", 720) or 720)
 			)

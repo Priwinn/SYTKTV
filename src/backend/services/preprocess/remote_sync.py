@@ -31,19 +31,46 @@ class RemoteCacheMixin:
         self._remote_manifest_ts = 0.0
         if not self.remote_url:
             return
+        timeout = None
+        try:
+            timeout = float(os.getenv("SYTKTV_REMOTE_CACHE_TIMEOUT", "30") or 30)
+        except Exception:
+            timeout = 30.0
+        self.configure_remote_cache(self.remote_url, self.remote_token, timeout=timeout)
+
+    def configure_remote_cache(self, url, token="", timeout=None):
+        """Reconfigure the remote cache client at runtime (None/empty URL
+        disables it). Keeps existing local cache files intact."""
+        self._stop_remote_sync()
+        with self._remote_lock:
+            self._remote_entries = {}
+            self._remote = None
+        self.remote_url = str(url or "").strip()
+        self.remote_token = str(token or "").strip()
+        self._remote_manifest_ts = 0.0
+        if not self.remote_url:
+            return
         try:
             from backend.services.remote_cache import RemoteCacheClient
 
-            timeout = float(os.getenv("SYTKTV_REMOTE_CACHE_TIMEOUT", "30") or 30)
-            self._remote = RemoteCacheClient(
+            if timeout is None:
+                try:
+                    timeout = float(os.getenv("SYTKTV_REMOTE_CACHE_TIMEOUT", "30") or 30)
+                except Exception:
+                    timeout = 30.0
+            client = RemoteCacheClient(
                 self.remote_url, token=self.remote_token, timeout=timeout
             )
-            self.refresh_remote_entries(timeout=min(3.0, timeout), announce=False, notify=False)
+            self._remote = client
+            self.refresh_remote_entries(
+                timeout=min(3.0, timeout), announce=False, notify=False
+            )
             print(
                 f"[remote-cache] configured {self.remote_url} "
                 f"({len(self._remote_entries)} remote entries)",
                 flush=True,
             )
+            self._start_remote_sync()
         except Exception as exc:
             print(f"[remote-cache] unavailable at {self.remote_url}: {exc}", flush=True)
 
