@@ -260,10 +260,19 @@ def _cc_to_lines(data):
     for ev in data.get("events", []) or []:
         segs = ev.get("segs") or []
         text = " ".join("".join(s.get("utf8") or "" for s in segs).split())
-        if not text or (lines and lines[-1]["text"] == text):
+        if not text:
             continue
         ev_start = float(ev.get("tStartMs", 0) or 0) / 1000.0
         ev_dur = float(ev.get("dDurationMs", 0) or 0) / 1000.0
+        # The same text while the previous line is still up is a re-sent
+        # event; once that line has ended it is a lyric sung again.
+        prev = lines[-1] if lines else None
+        if prev and prev["text"] == text and ev_start < prev["end"] - 0.05:
+            if ev_start + ev_dur > prev["end"]:
+                prev["end"] = ev_start + ev_dur
+                if len(prev["words"]) == 1:
+                    prev["words"][0]["end"] = prev["end"]
+            continue
         words = []
         for seg in segs:
             wtext = " ".join((seg.get("utf8") or "").split())

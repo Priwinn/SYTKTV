@@ -156,9 +156,19 @@
       const segs = e.segs || [];
       const text = segs.map((s) => s.utf8 || "").join("").replace(/[\n\r]+/g, " ").replace(/\s+/g, " ").trim();
       if (!text) continue;
-      if (lines.length && lines[lines.length - 1][1] === text) continue;
       const start = Number(e.tStartMs || 0) / 1000;
       const durMs = Number(e.dDurationMs || 0);
+      // The same text while the previous line is still up is a re-sent
+      // event; once that line has ended it is a lyric sung again.
+      const prev = lines[lines.length - 1];
+      if (prev && prev[1] === text) {
+        const prevEnd = prev[2] != null ? prev[2] : (prev[3] ? prev[3][prev[3].length - 1].end : prev[0] + 1);
+        if (start < prevEnd - 0.05) {
+          const end = start + durMs / 1000;
+          if (end > prevEnd) prev[2] = end;
+          continue;
+        }
+      }
       // Third element = event end (seconds), CC only: lets pickLine match
       // YouTube's display windows (blank between events) instead of
       // holding the last line until the next one starts.

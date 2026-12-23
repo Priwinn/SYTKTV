@@ -1,4 +1,5 @@
 [
  {"kind": "json3", "name": "auto captions use segment offsets", "input": {"events": [{"tStartMs": 1000, "dDurationMs": 2000, "segs": [{"utf8": "never"}, {"utf8": " gonna", "tOffsetMs": 500}]}, {"tStartMs": 2900, "segs": [{"utf8": "\n"}]}]}, "expected": [[1, 3, "never gonna", [[1, 1.5, "never"], [1.5, 3, "gonna"]]]]},
- {"kind": "json3", "name": "manual captions fill the whole event, duplicates dropped", "input": {"events": [{"tStartMs": 4000, "dDurationMs": 3000, "segs": [{"utf8": "사랑해\n널"}]}, {"tStartMs": 7000, "dDurationMs": 1000, "segs": [{"utf8": "사랑해 널"}]}]}, "expected": [[4, 7, "사랑해 널", [[4, 7, "사랑해 널"]]]]}
+ {"kind": "json3", "name": "manual captions fill the whole event, a line sung twice is kept", "input": {"events": [{"tStartMs": 4000, "dDurationMs": 3000, "segs": [{"utf8": "사랑해\n널"}]}, {"tStartMs": 7000, "dDurationMs": 1000, "segs": [{"utf8": "사랑해 널"}]}]}, "expected": [[4, 7, "사랑해 널", [[4, 7, "사랑해 널"]]], [7, 8, "사랑해 널", [[7, 8, "사랑해 널"]]]]},
+ {"kind": "json3", "name": "overlapping duplicate is merged and extends the line", "input": {"events": [{"tStartMs": 1000, "dDurationMs": 3000, "segs": [{"utf8": "la la"}]}, {"tStartMs": 2000, "dDurationMs": 4000, "segs": [{"utf8": "la la"}]}, {"tStartMs": 3000, "dDurationMs": 1000, "segs": [{"utf8": "la la"}]}]}, "expected": [[1, 6, "la la", [[1, 6, "la la"]]]]}
 ]
