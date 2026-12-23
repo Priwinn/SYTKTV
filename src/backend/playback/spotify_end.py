@@ -66,8 +66,9 @@ class SpotifyEndTracker:
 				ended = True  # stopped and rewound after the end
 			elif (
 				near and playing and self.playing and progress < last
-				and progress <= gap + RESET_MS
-				and dur - last <= gap + CHANGE_SLACK_MS
+				# there was time to finish, and to play this far again
+				and dur - last <= gap + RESET_MS
+				and progress <= gap - (dur - last) + RESET_MS
 			):
 				ended = True  # started over (repeat)
 		if seeked and progress > RESET_MS:

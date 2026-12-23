@@ -65,6 +65,13 @@ class TrackerTests(unittest.TestCase):
         self.at(193, pb(194))
         self.assertEqual(self.at(8, pb(2)), "ended")
 
+    def test_rewind_to_the_start_near_the_end_is_not_an_end(self):
+        self.tracker = SpotifyEndTracker("A", 95000, clock=lambda: self.now)
+        self.at(1, pb(1, duration=95))
+        self.at(85, pb(86, duration=95))
+        # 9s were left and only 5s passed: the song cannot have finished
+        self.assertEqual(self.at(5, pb(6.2, duration=95)), "transport")
+
     def test_no_item_midway_is_ignored(self):
         self.at(1, pb(1))
         self.assertEqual(self.at(5, None), "")
