@@ -12,6 +12,15 @@ class _UnusablePage(Exception):
     """A playlist response without the tracks it should have."""
 
 
+PAGE_SIZE = 50  # the most Spotify returns per request
+
+
+def _entry_key(item: dict) -> tuple:
+    """What identifies one playlist entry between two refreshes."""
+    track = item.get("track") or item.get("item") or {}
+    return track.get("uri") or track.get("id"), item.get("added_at")
+
+
 class SpotifyPlaylist:
     """Handles Spotify playlist extraction."""
 
@@ -29,6 +38,8 @@ class SpotifyPlaylist:
         self._endpoint = "items"
         # Rate limited: no requests before this time.monotonic() value.
         self._retry_at = 0.0
+        # Every entry of the last complete load, in playlist order.
+        self._entries: list[tuple] = []
 
     def extract_playlist_id(self) -> Optional[str]:
         """Extract playlist ID from URL."""
@@ -42,16 +53,19 @@ class SpotifyPlaylist:
                 return match.group(1)
         return None
 
-    def _request_first_page(self, sp, playlist_id: str, endpoint: str):
-        """Fetch one endpoint's first page; raise if it holds no track list."""
+    def _request_page(self, sp, playlist_id: str, endpoint: str, **offset):
+        """Fetch a page from one endpoint; raise if it holds no track list."""
         if endpoint == "items":
-            page = sp.playlist_items(playlist_id, additional_types=("track",))
+            page = sp.playlist_items(
+                playlist_id, additional_types=("track",), **offset
+            )
         else:
             # The older endpoint, which spotipy >= 2.26 no longer exposes.
             page = sp._get(
                 f"playlists/{playlist_id}/tracks",
                 limit=100,
                 additional_types="track",
+                **offset,
             )
         items = page.get("items") if isinstance(page, dict) else None
         if not isinstance(items, list):
@@ -72,7 +86,7 @@ class SpotifyPlaylist:
         endpoint = self._endpoint
         other = "tracks" if endpoint == "items" else "items"
         try:
-            return self._request_first_page(sp, playlist_id, endpoint)
+            return self._request_page(sp, playlist_id, endpoint)
         except Exception as first:
             # Rate limits, auth and network errors would hit both endpoints.
             if not (
@@ -81,7 +95,7 @@ class SpotifyPlaylist:
             ):
                 raise
             try:
-                page = self._request_first_page(sp, playlist_id, other)
+                page = self._request_page(sp, playlist_id, other)
             except Exception as second:
                 raise RuntimeError(
                     f"{first} (also tried /{other}: {second})"
@@ -89,6 +103,24 @@ class SpotifyPlaylist:
         self._endpoint = other
         print(f"[spotify] /{endpoint} failed for this playlist; using /{other}")
         return page
+
+    def _unchanged(self, sp, playlist_id: str) -> bool:
+        """Compare only the end of the playlist, where songs are added, and
+        its length with the last load: one request instead of all pages."""
+        known = self._entries
+        if len(known) <= PAGE_SIZE:
+            return False  # a complete load is a single request anyway
+        offset = len(known) - PAGE_SIZE + 1  # leaves room to see a new song
+        try:
+            page = self._request_page(
+                sp, playlist_id, self._endpoint, offset=offset
+            )
+        except _UnusablePage:
+            return False
+        return (
+            page.get("total") == len(known)
+            and [_entry_key(item) for item in page["items"]] == known[offset:]
+        )
 
     def fetch_tracks(self, quiet: bool = False) -> list[Track]:
         """Fetch tracks from the playlist using Spotipy."""
@@ -114,12 +146,17 @@ class SpotifyPlaylist:
                 )
             sp = self._client
 
+            if self._unchanged(sp, playlist_id):
+                return list(self.tracks)
+
             tracks: list[Track] = []
+            entries: list[tuple] = []
             results = self._first_page(sp, playlist_id)
             failed_users: set[str] = set()  # look each user up once per refresh
 
             while results:
                 for item in results["items"]:
+                    entries.append(_entry_key(item))
                     # Spotify's /items endpoint (spotipy >= 2.26) names the
                     # entry "item"; the older /tracks endpoint used "track".
                     track = item.get("track") or item.get("item")
@@ -169,6 +206,7 @@ class SpotifyPlaylist:
                     results = None
 
             self.tracks = tracks
+            self._entries = entries
             if not quiet:
                 print(f"✓ Loaded {len(tracks)} tracks from Spotify playlist")
             return tracks

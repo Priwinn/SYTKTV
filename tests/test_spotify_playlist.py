@@ -65,6 +65,46 @@ class SpotifyPlaylistTests(unittest.TestCase):
             clock.monotonic.return_value = 7301.0
             self.assertEqual(self.fetch()[0], ["a"])
 
+    def serve(self, names):
+        """Serve ``names`` in pages of 50; returns the requested offsets."""
+        offsets = []
+
+        def items(playlist_id, additional_types, offset=0):
+            offsets.append(offset)
+            more = offset + 50 < len(names)
+            return page(*names[offset:offset + 50], total=len(names),
+                        next_url=offset + 50 if more else None)
+
+        self.client.playlist_items.side_effect = items
+        self.client.next.side_effect = lambda result: items(
+            "abc123", ("track",), result["next"]
+        )
+        return offsets
+
+    def test_refresh_requests_only_the_end_until_something_changes(self):
+        names = [f"s{i}" for i in range(67)]
+        offsets = self.serve(names)
+        self.assertEqual(self.fetch()[0], names)
+        self.assertEqual(offsets, [0, 50])
+
+        del offsets[:]
+        self.assertEqual(self.fetch()[0], names)
+        self.assertEqual(offsets, [18])
+
+        for change in (
+            lambda: names.append("new"),
+            lambda: names.pop(3),
+            lambda: (names.pop(3), names.append("newer")),
+            lambda: names.extend(f"m{i}" for i in range(60)),
+        ):
+            change()
+            del offsets[:]
+            self.assertEqual(self.fetch()[0], names)
+            self.assertEqual(offsets[1:3], [0, 50])
+            del offsets[:]
+            self.assertEqual(self.fetch()[0], names)
+            self.assertEqual(len(offsets), 1)
+
     def test_items_reads_every_page_in_both_item_shapes(self):
         self.client.playlist_items.return_value = page("a", next_url="page-2")
         self.client.next.return_value = page("b", key="track")
