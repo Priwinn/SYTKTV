@@ -326,8 +326,9 @@ class PlayerCoreMixin:
 	def _cache_protected_ids(self):
 		"""IDs that cache eviction must not delete (current playback)."""
 		ids = set()
-		tr = getattr(self, "_current_track", None)
-		if tr is not None:
+		for tr in (getattr(self, "_current_track", None), getattr(self, "_loading_track", None)):
+			if tr is None:
+				continue
 			vid = youtube_video_id(getattr(tr, "url", "") or "")
 			if vid:
 				ids.add(str(vid))
