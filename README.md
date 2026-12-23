@@ -296,6 +296,9 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 - Youtube lyrics are not very reliable, it works best with official MVs that do not include non-music segments in the middle of the video (initial or tailing ones can be adjusted using the track delay)
 - Rule of thumb: if the lyrics are more important than the video use spotify, otherwise use youtube
 - Next-track advancement is driven by playback state, not a wall-clock timer: YouTube tracks advance when the SYTKTV Lyrics extension reports the video ended (requires the extension with **Show lyrics** on + local-network permission, step 5), and Spotify tracks advance when the API reports the track ended. Scrubbing, rewinding, or pausing directly in the YouTube UI is fine — the extension resyncs the app automatically. A generous watchdog timer remains only as a fallback if the extension is absent.
+- **Next** skips one song per press. A song that is still being prepared shows as **Loading: <song>** (the current one keeps playing); pressing Next again skips it. **Pause / Resume** pauses or resumes the current song.
+- A song that cannot start is skipped. After 5 failures in a row (or every song in a shorter queue) playback stops; press Next to try again.
+- Closing the mpv window (or an mpv crash) skips to the next song.
 - If YouTube tracks stop auto-advancing, check step 5: the browser's local-network permission for YouTube was probably denied.
 
 ## Appendix: technical details
