@@ -9,8 +9,11 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from backend.platform.console import make_output_safe
 from backend.player_core_desktop import RandomPlayer
 from models import Track
+
+make_output_safe()  # the code under test prints emoji
 
 
 def yt(name, duration=200.0):

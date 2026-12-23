@@ -15,8 +15,8 @@ binaries go in a local `tools` folder that is not committed.
 ## Layering
 
 - `src/backend/domain/`: shared data contracts (Track/WordTimestamp/TranscriptLine).
-- `src/backend/platform/`: Windows adapters (window handling and
-  SoundVolumeView).
+- `src/backend/platform/`: Windows adapters (window handling, SoundVolumeView and
+  console output).
 - `src/backend/core/`: player orchestration split by responsibility:
   - `core/player.py`: lifecycle, shutdown, menu/ticker/UI state hooks
   - `core/settings.py`: `.env`/offset persistence and typed setting accessors

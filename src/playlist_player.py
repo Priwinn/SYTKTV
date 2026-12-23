@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 import qrcode
 from dotenv import load_dotenv
 
+from backend.platform.console import make_output_safe
 from backend.player_core_desktop import RandomPlayer as PlayerCore
 
 # Load environment variables
@@ -85,6 +86,7 @@ def prepare_spotify_desktop(spotify_url: str) -> bool:
 
 def main():
     """Main entry point."""
+    make_output_safe()
     print("=" * 50)
     print("🎶 Random Playlist Player")
     print("   YouTube + Spotify Edition")

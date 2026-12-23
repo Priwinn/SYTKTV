@@ -260,7 +260,7 @@ venv\Scripts\python.exe src\playlist_player.py
 
 A "Next Up" window opens automatically to show the upcoming queue and controls.
 
-If the app crashes while printing emoji with a `UnicodeEncodeError` in an older console, run `$env:PYTHONUTF8=1` first (or use Windows Terminal / PowerShell 7).
+To keep a log, redirect the output to a file; it is written as UTF-8.
 
 - Live voice removal for songs that are not cached (browser YouTube and desktop Spotify): click **VR ON** in the Next Up window to launch live voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
 
@@ -331,7 +331,7 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
   $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$PWD\venv\Lib\site-packages\PySide6\plugins\platforms"
   ```
 - **`torch.cuda.is_available()` is `False`** — a CPU-only PyTorch got installed. Reinstall a CUDA `torch` as shown in step 1 (with a matching `torchaudio` if you have it).
-- **Qt GUI works but the terminal prints garbled emoji or `UnicodeEncodeError`** — use Windows Terminal / PowerShell 7, or set `$env:PYTHONUTF8=1` before running.
+- **Qt GUI works but the terminal prints garbled emoji** — use Windows Terminal / PowerShell 7.
 - **mpv/preprocessed tracks show video but play no audio through the speakers** — make sure the system default playback device is your speakers/headphones, and that `SYTKTV_VR_OUTPUT_DEVICE` in `.env` (or the VR output dropdown) is empty/Default or your speakers — not `CABLE Input`.
 - **POT server is slow or reports unavailable on the first track** — see the notes in step 1. Keeping the repo on a local drive (not a synced folder) helps.
 - **`pip install` seems slow** — building wheels and byte-compiling `transformers` can take a long time; let it finish. Using a 64-bit Python 3.11–3.14 avoids most source builds.
