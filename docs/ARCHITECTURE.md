@@ -22,6 +22,8 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
   - `core/player.py`: lifecycle, shutdown, menu/ticker/UI state hooks
   - `core/settings.py`: `.env`/offset persistence and typed setting accessors
   - `core/queue.py`: queue state, play-count tiers, queue-added order, playlists
+  - `core/remote_settings.py`: remote cache role/URL/token and live apply
+- `src/backend/audio/`: system volume and audio-device helpers
 - `src/backend/playback/`: transport, mpv/stem playback, browser automation,
   autoplay/position sync, capture controls, VR controls and desktop Spotify API.
   - `playback/mpv/`: mpv discovery, stem engine and synced player
@@ -35,7 +37,7 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
   - `spotify/`: capture manager/cache/foreground/background/finalize/session,
     routing, desktop audio helpers and public facades
   - `separator/`: separator weights, offline separation, streaming separator
-  - `audio/`: system volume and audio-device helpers
+  - `remote_cache/`: HTTP server/client and protocol for sharing caches
   - `romanization/`: language-specific romanizers behind the existing package API
   - `roformer/`: vendored MSST model code (kept untouched; under 1000-line hard cap)
 - `src/ui/qt/`: PySide6 UI split into theme, reusable widgets, panel builders,
@@ -116,5 +118,8 @@ venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 `tests/` covers architecture limits/layer boundaries, config/preset
-normalization, queue command methods, facade import compatibility, LLM model
-priority and parse transport, lyric/ASS rendering, and romanization.
+normalization, queue commands and drag reorder, facade import compatibility,
+LLM model priority and parse transport, ASR timing repair, diarization (Python
+and extension JS), lyric/ASS rendering, romanization, remote cache, Spotify
+startup, screen swap, and responsive layout/UI scaling. Playback control,
+auto-advance, Spotify polling and Spotify capture have no tests yet.

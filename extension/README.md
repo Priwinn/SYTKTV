@@ -43,7 +43,7 @@ Click the SYTKTV Lyrics toolbar icon while a YouTube tab is active:
 - **Size** — Tiny → Maximum font scaling
 - **Auto-scroll plain lyrics** — advance unsynced lyrics proportionally
 - **Global offset** — wide-range slider (positive = lyrics later), all videos
-- **This video offset** — ±500ms buttons per video (hold to repeat), stored per video ID
+- **This video offset** — ±500ms buttons per video (hold to repeat); resets the next time the video is opened
 - **Karaoke highlight** — progress wipe on the current line
 - **Source / AI parse** — lyrics source plus optional LLM title parsing
   (includes **Gemini download + Transcribe**, which needs a Google API key in
