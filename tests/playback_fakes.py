@@ -49,6 +49,8 @@ def make_player(*tracks):
     p._playlist_lock = threading.Lock()
     p._stop_refresh = threading.Event()
     p._spotify_poll_stop = threading.Event()
+    p._spotify_poll_wake = threading.Event()
+    p._spotify_tracker = None
     p._save_play_counts = lambda: None
     p.update_menu_file = lambda: None
     p._sync_vr_runtime = lambda: None

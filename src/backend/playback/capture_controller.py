@@ -89,6 +89,17 @@ class CaptureControllerMixin:
 			print(f"[spotify-capture] stop error: {exc}")
 			return None
 
+	def _invalidate_spotify_capture(self, token, reason: str):
+		"""A pause or seek damages the live recording: discard it."""
+		if token != self._session_token:
+			return
+		invalidate = getattr(self._spotify_capture, "invalidate_active", None)
+		if callable(invalidate):
+			try:
+				invalidate(reason)
+			except Exception as exc:
+				print(f"[spotify-capture] invalidate error: {exc}")
+
 	def delete_track_cache(self, track):
 		"""Delete the cached preprocess entry for a single track (YouTube
 		preprocess cache or Spotify capture cache). Returns (removed, failed)."""

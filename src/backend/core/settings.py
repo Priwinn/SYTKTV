@@ -349,15 +349,30 @@ class SettingsMixin:
 		return str(getattr(self, "_spotify_client_id", "") or "")
 
 	def set_spotify_client_id(self, value):
-		self._spotify_client_id = str(value or "").strip()
+		value = str(value or "").strip()
+		changed = value != self.get_spotify_client_id()
+		self._spotify_client_id = value
+		if changed:
+			self._spotify_credentials_changed(clear_token=True)
 		return self._spotify_client_id
 
 	def get_spotify_client_secret(self):
 		return str(getattr(self, "_spotify_client_secret", "") or "")
 
 	def set_spotify_client_secret(self, value):
-		self._spotify_client_secret = str(value or "").strip()
+		value = str(value or "").strip()
+		changed = value != self.get_spotify_client_secret()
+		self._spotify_client_secret = value
+		if changed:
+			self._spotify_credentials_changed(clear_token=False)
 		return self._spotify_client_secret
+
+	def _spotify_credentials_changed(self, clear_token: bool):
+		"""Re-authorise with the new credentials (desktop player only). A
+		token belongs to its client ID, so only an ID change drops it."""
+		reset = getattr(self, "reset_spotify_auth", None)
+		if reset is not None:
+			self._dispatch("spotify-auth", reset, clear_token)
 
 	def get_gemini_api_key(self):
 		return str(

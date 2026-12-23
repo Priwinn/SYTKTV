@@ -45,5 +45,6 @@ class SpotifyDesktopMixin:
 			if not self._spotify_toggle_playback():
 				print("   [DEBUG] Spotify API pause/play failed.")
 				return False
+			self._invalidate_spotify_capture(self._session_token, "paused from SYTKTV")
 			return True
 		return super()._toggle_pause()
