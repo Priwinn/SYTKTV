@@ -55,6 +55,7 @@ class RemoteMirrorMixin:
         self._remote_entries = {}
         self._remote_missing = {}  # id -> listings it has been absent from
         self._remote_lock = threading.RLock()
+        self._remote_full_logged = set()  # ids already reported as not fitting
         self._remote_inflight = {}
         self._remote_sync_stop = threading.Event()
         self._remote_sync_thread = None
@@ -217,13 +218,17 @@ class RemoteMirrorMixin:
                 if not entry_id or not self._remote_has(entry_id):
                     continue
                 if self._is_local_entry(entry_id):
+                    self._remote_full_logged.discard(entry_id)
                     continue
                 if not self._remote_has_room(entry_id):
-                    self._remote_log(
-                        f"[remote-cache] not prefetching {self._LABEL}{entry_id}: "
-                        "local mirror cache full"
-                    )
+                    if entry_id not in self._remote_full_logged:
+                        self._remote_full_logged.add(entry_id)
+                        self._remote_log(
+                            f"[remote-cache] not prefetching {self._LABEL}{entry_id}: "
+                            "local mirror cache full"
+                        )
                     break
+                self._remote_full_logged.discard(entry_id)
                 try:
                     self.ensure_local(entry_id)
                 except Exception as exc:

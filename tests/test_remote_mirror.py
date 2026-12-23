@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,6 +126,35 @@ class MissingEntryTests(_MirrorCase):
         self.mgr._remote.mark_played.return_value = {"evicted": [VID]}
         self.mgr.mark_played("another")
         self.assertFalse(os.path.isdir(self.entry))
+
+
+class FullMirrorLogTests(_MirrorCase):
+    def test_full_cache_is_reported_once_until_room_returns(self):
+        self.queue = [SimpleNamespace(
+            platform="youtube", url="https://youtu.be/dQw4w9WgXcQ"
+        )]
+        logged = []
+        self.mgr._remote = mock.Mock()
+        self.mgr._remote.list_entries.return_value = {"dQw4w9WgXcQ": {}}
+        self.mgr.refresh_remote_entries()
+        self.mgr._remote_log = logged.append
+        self.mgr.ensure_local = mock.Mock()
+        # one loop pass per entry: has-room answers in order
+        room = iter([False, False, False, True, False])
+
+        class Passes:
+            count = 0
+
+            def is_set(self):
+                return self.count >= 5
+
+            def wait(self, _timeout):
+                self.count += 1
+
+        stop = Passes()
+        self.mgr._remote_has_room = lambda _vid: next(room)
+        self.mgr._remote_sync_loop(stop)
+        self.assertEqual(sum("not prefetching" in m for m in logged), 2)
 
 
 class ListingErrorTests(_MirrorCase):
