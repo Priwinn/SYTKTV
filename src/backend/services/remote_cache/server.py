@@ -80,7 +80,11 @@ class _Handler(BaseHTTPRequestHandler):
         mgr = self.svc.manager_for(kind)
         if mgr is None:
             return kind, None, None
-        return kind, parts[2:], mgr
+        rest = parts[2:]
+        # Entry ids are joined into cache paths: reject separators/"..".
+        if len(rest) >= 2 and rest[0] == "entries" and not safe_entry_name(rest[1]):
+            return kind, None, None
+        return kind, rest, mgr
 
     def do_GET(self):
         try:

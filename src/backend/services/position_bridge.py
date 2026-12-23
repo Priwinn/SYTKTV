@@ -68,12 +68,13 @@ def _make_handler(player):
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length > 0 else b""
                 data = json.loads(raw.decode("utf-8") or "{}")
+                current_time = float(data.get("currentTime") or 0.0)
             except Exception:
                 self._send_json(400, {"ok": False})
                 return
             handled = player.handle_external_position(
                 video_id=str(data.get("videoId") or ""),
-                current_time=float(data.get("currentTime") or 0.0),
+                current_time=current_time,
                 duration=data.get("duration"),
                 paused=bool(data.get("paused")),
                 ended=bool(data.get("ended")),
