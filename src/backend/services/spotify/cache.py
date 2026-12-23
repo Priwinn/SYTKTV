@@ -10,6 +10,28 @@ from backend.services.cache_base import EntryCacheBase, remove_path
 from backend.services.lyrics_render import _render_entry_play_subs
 from backend.services.media_ids import spotify_track_id
 from backend.services.spotify.compat import legacy_symbol
+from backend.services.spotify.constants import (
+    LENGTH_TOLERANCE_FRACTION,
+    LENGTH_TOLERANCE_SEC,
+)
+
+
+def capture_length_problem(seconds, duration):
+    """"too short" / "too long" when a capture of this many seconds cannot be
+    a faithful copy of a track of this duration; None when it is acceptable
+    or either value is unknown."""
+    try:
+        seconds, duration = float(seconds), float(duration)
+    except (TypeError, ValueError):
+        return None
+    if not (seconds > 0 and duration > 0):
+        return None
+    tolerance = max(LENGTH_TOLERANCE_SEC, LENGTH_TOLERANCE_FRACTION * duration)
+    if seconds < duration - tolerance:
+        return "too short"
+    if seconds > duration + tolerance:
+        return "too long"
+    return None
 
 
 class CacheMixin(EntryCacheBase):
@@ -46,6 +68,24 @@ class CacheMixin(EntryCacheBase):
     def _forget_entry(self, track_id):
         with self._lock:
             self._bg_failed.pop(track_id, None)
+
+    # ---------- startup ----------
+    def _scan_cache_at_startup(self):
+        """Remove captures cached before incomplete ones were rejected."""
+        for track_id in self._cache_entries():
+            meta = self._load_meta(track_id)
+            if meta.get("source") != "spotify_cable_capture":
+                continue
+            seconds, duration = meta.get("trimmed_seconds"), meta.get("duration")
+            problem = capture_length_problem(seconds, duration)
+            if not problem:
+                continue
+            removed = remove_path(self._entry_path(track_id))
+            self.log(
+                f"[spotify-capture] cached '{meta.get('title') or track_id}' is "
+                f"{problem} ({float(seconds):.1f}s of {float(duration):.1f}s); "
+                + ("removed" if removed else "could not remove it")
+            )
 
     # ---------- cache paths ----------
     def cache_dir(self, track_id: str) -> str:

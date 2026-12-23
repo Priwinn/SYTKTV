@@ -8,6 +8,7 @@ import time
 from typing import Optional
 
 from backend.services.media_ids import spotify_track_id
+from backend.services.spotify.cache import capture_length_problem
 from backend.services.spotify.compat import legacy_symbol
 from backend.services.spotify.constants import MIN_PEAK, MIN_RECORD_SEC
 from backend.services.spotify.session import SpotifyCaptureSession
@@ -107,11 +108,17 @@ class ForegroundMixin:
         tmpdir = active["tmpdir"]
         seconds = float(stats.get("seconds", 0.0) or 0.0)
         peak = float(stats.get("peak", 0.0) or 0.0)
+        # Skipped part-way: even before trimming there is not enough audio.
+        # No cooldown, so background prefetch can capture the whole track.
+        incomplete = (
+            capture_length_problem(seconds, active["duration"]) == "too short"
+        )
         if (
             discard
             or not process
             or seconds < MIN_RECORD_SEC
             or peak < MIN_PEAK
+            or incomplete
         ):
             shutil.rmtree(tmpdir, ignore_errors=True)
             why = "discarded"
@@ -121,6 +128,8 @@ class ForegroundMixin:
                 why = f"too short ({seconds:.1f}s)"
             elif not discard and process and peak < MIN_PEAK:
                 why = "silent"
+            elif not discard and incomplete:
+                why = f"incomplete (track is {float(active['duration']):.1f}s)"
             self.log(
                 f"[spotify-capture] stopped '{active['title']}' ({reason}): "
                 f"{seconds:.1f}s peak={peak:.4f} -> {why}"

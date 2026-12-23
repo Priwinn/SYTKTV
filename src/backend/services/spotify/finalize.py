@@ -11,6 +11,7 @@ import time
 import numpy as np
 import soundfile as sf
 
+from backend.services.spotify.cache import capture_length_problem
 from backend.services.spotify.constants import (
     CAPTURE_SR,
     MIN_PROCESS_SEC,
@@ -133,6 +134,24 @@ class FinalizeMixin:
                 except Exception:
                     pass
             data = data[first:last]
+
+        # Checked on the stitched, trimmed result and before the expensive
+        # stages. Skips leave it short; a pause or rewind leaves it long.
+        length = len(data) / float(CAPTURE_SR)
+        duration = job.get("expected_duration") or job.get("duration")
+        problem = capture_length_problem(length, duration)
+        if problem:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            # Cooldown for background captures only, so they do not loop; a
+            # rejected foreground track may be prefetched straight away.
+            if job.get("background"):
+                with self._lock:
+                    self._bg_failed[str(job["track_id"])] = time.time()
+            self.log(
+                f"[spotify-capture] skipped '{title}': recording {problem} "
+                f"({length:.1f}s of {float(duration):.1f}s)"
+            )
+            return
 
         from scipy.signal import resample_poly
 

@@ -100,6 +100,7 @@ class SpotifyCaptureManager(
         self._progress_lock = threading.Lock()
         self._progress: Optional[tuple[str, str, Optional[float]]] = None
         self._cleanup_stale_tmp()
+        self._scan_cache_at_startup()
         self._bg_thread = threading.Thread(
             target=self._background_loop, daemon=True, name="spotify-bg-capture"
         )
