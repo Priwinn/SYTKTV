@@ -392,6 +392,53 @@ class BridgeSecurityTests(_Case):
                 status = 400  # the server closed while the body was being sent
             self.assertEqual(status, 400)
 
+    def closed(self, name):
+        return post(self.port, "/sytktv/position", {"videoId": VIDEO[name], "closed": True})[1]
+
+    def test_closed_tab_moves_on_at_once(self):
+        p = self.player(yt("a"), yt("b"), yt("c"))
+        ext = self.extension(p)
+        self.next(p)
+        self.assertFalse(self.closed("b")["handled"])  # not the current song
+        self.assertTrue(self.closed("a")["handled"])
+        self.until(lambda: ext.opened() == ["a", "b"])
+        wait_idle(p)
+        self.assertFalse(self.closed("a")["handled"])  # late: b stays
+        wait_idle(p)
+        self.assertEqual(p._current_track.title, "b")
+
+    def test_tabs_closed_right_after_start_stop_the_queue(self):
+        p = self.player(*[yt(n) for n in "abcdefg"])
+        ext = self.extension(p)
+        self.next(p)
+        for count in range(5):
+            self.assertTrue(self.closed(ext.opened()[count])["handled"])
+            wait_idle(p)
+        self.assertEqual(len(ext.opened()), 5)
+        self.assertIsNone(p._current_track)
+        self.assertIn("Stopped", self.title(p))
+
+    def test_closed_report_while_the_app_is_opening_is_ignored(self):
+        p = self.player(yt("a"), yt("a"))
+        p._browser_link.open_timeout = 30
+        answers = []
+        ext = self.extension(p, answer=lambda c: answers.pop(0) if answers else None)
+        p.request_next()
+        self.until(lambda: ext.opened() == ["a"])
+        self.assertFalse(self.closed("a")["handled"])
+
+    def test_next_wins_over_a_closed_report(self):
+        p = self.player(yt("a"), yt("b"), yt("c"))
+        ext = self.extension(p)
+        self.next(p)
+        release = threading.Event()
+        p._playback_worker().submit("block", release.wait, 10)
+        p.request_next()
+        self.closed("a")
+        release.set()
+        wait_idle(p)
+        self.assertEqual(ext.opened(), ["a", "b"])
+
     def test_failed_report_moves_on(self):
         p = self.player(yt("a"), yt("b"))
         ext = self.extension(p)

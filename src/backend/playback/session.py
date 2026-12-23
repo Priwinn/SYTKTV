@@ -142,7 +142,7 @@ class PlaybackSessionMixin:
 		self._leave_current_track(keep_tab=self._next_uses_browser())
 		if self._early_deaths >= self._MAX_START_FAILURES:
 			self._early_deaths = 0
-			self._go_idle("mpv keeps exiting right after it starts")
+			self._go_idle("the player keeps closing right after it starts")
 			return
 		self._advance()
 

@@ -61,6 +61,7 @@ const workers = [];
 function startWorker(browser, app, config) {
   const onConnect = event();
   const onRemoved = event();
+  const onUpdated = event();
   const get = (id) => {
     const tab = browser.tabs.get(id);
     if (!tab) throw new Error("No tab with id " + id);
@@ -73,7 +74,7 @@ function startWorker(browser, app, config) {
       set: async (items) => { for (const k of Object.keys(items)) browser.storage[k] = JSON.stringify(items[k]); },
     } },
     tabs: {
-      onRemoved,
+      onRemoved, onUpdated,
       get: async (id) => ({ ...get(id) }),
       create: async ({ url }) => { const tab = browser.addTab(url); browser.calls.push(["create", tab.id, url]); return { ...tab }; },
       update: async (id, props) => { const tab = get(id); Object.assign(tab, props); browser.calls.push(["update", id, props.url || "active"]); return { ...tab }; },
@@ -96,6 +97,9 @@ function startWorker(browser, app, config) {
   vm.runInContext(read("background_link.js"), context);
 
   const worker = {
+    // The user closes a tab, or takes it to another site.
+    closeTab: (id, isWindowClosing = false) => { browser.tabs.delete(id); onRemoved.fire(id, { windowId: 1, isWindowClosing }); },
+    leaveYouTube: (id) => { browser.tabs.get(id).url = undefined; onUpdated.fire(id, { status: "complete" }); },
     kill: () => { context.alive = false; },
     // A content script of one tab: announces its video and answers commands.
     connect(tab, { video, loadedAt = Date.now(), start = {}, paused = false } = {}) {
@@ -326,6 +330,78 @@ const tests = {
     env.ownContent.say({ type: "position", report: { videoId: vid("mine"), currentTime: 3 } });
     await until(() => env.app.positions.length === 2, "forwarded");
     assert.deepStrictEqual(env.app.positions.map((p) => p.currentTime), [2, 3]);
+  },
+
+  async userClosingTheSongTabIsReported() {
+    for (const windowClosing of [false, true]) {
+      const env = setup();
+      const { tab } = await openSong(env, "a");
+      env.worker.closeTab(tab.id, windowClosing);
+      await until(() => env.app.positions.length, "report");
+      assert.deepStrictEqual(env.app.positions, [{ videoId: vid("a"), closed: true }]);
+      workers.splice(0).forEach((w) => w.kill());
+    }
+  },
+
+  async theAppsOwnActionsAndReloadsAreNotReported() {
+    const env = setup();
+    const { tab, content } = await openSong(env, "a");
+    env.worker.connect(tab, { video: "a" }); // reload
+    content.hello("x"); // the page that was left has no say
+    await openSong(env, "b"); // navigation by the app
+    const close = cmd("close");
+    env.app.send(close);
+    await until(() => env.app.result(close.id), "close");
+    await sleep(50);
+    assert.deepStrictEqual(env.app.positions, []);
+  },
+
+  async goingElsewhereInTheSongTabEndsTheSong() {
+    for (const away of ["x", ""]) { // another video, or a page without one
+      const env = setup();
+      const { tab, content } = await openSong(env, "a");
+      content.say({ type: "hello", videoId: away && vid(away), loadedAt: Date.now() });
+      await until(() => env.app.positions.length, "report " + away);
+      assert.deepStrictEqual(env.app.positions, [{ videoId: vid("a"), closed: true }]);
+      await until(() => env.browser.windows.get(1).state === "maximized", "restored");
+      assert.strictEqual(content.present, false);
+      assert.ok(content.actions().includes("pause"));
+      const next = await openSong(env, "b");
+      assert.notStrictEqual(next.tab.id, tab.id, "no longer the app's tab");
+      workers.splice(0).forEach((w) => w.kill());
+    }
+  },
+
+  async leavingYouTubeEndsTheSong() {
+    const env = setup();
+    const { tab } = await openSong(env, "a");
+    env.worker.leaveYouTube(tab.id);
+    await until(() => env.app.positions.length, "report");
+    assert.deepStrictEqual(env.app.positions, [{ videoId: vid("a"), closed: true }]);
+    assert.strictEqual(env.browser.windows.get(1).state, "maximized");
+  },
+
+  async autoplayAfterTheEndIsNotReported() {
+    const env = setup();
+    const { tab, content } = await openSong(env, "a");
+    content.say({ type: "position", report: { videoId: vid("a"), ended: true } });
+    content.hello("x");
+    content.say({ type: "position", report: { videoId: vid("x"), ended: false } });
+    await sleep(50);
+    assert.ok(env.app.positions.every((p) => !p.closed));
+    const next = await openSong(env, "b");
+    assert.strictEqual(next.tab.id, tab.id);
+  },
+
+  async closingTheTabWhileItOpensFailsTheOpen() {
+    const env = setup();
+    const command = openCmd("a");
+    env.app.send(command);
+    await until(() => env.browser.calls.length, "create");
+    env.worker.closeTab(env.browser.calls[0][1]);
+    await until(() => env.app.result(command.id), "result");
+    assert.strictEqual(env.app.result(command.id).error, "tab-closed");
+    assert.deepStrictEqual(env.app.positions, []);
   },
 
   async remembersItsTabAfterAWorkerRestart() {

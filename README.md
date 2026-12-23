@@ -222,7 +222,7 @@ What the app does in the browser:
 - It plays songs in **one tab that it opened itself**, and reuses it for the next song. It never navigates, pauses, or closes a YouTube tab you opened.
 - The video fills the browser window, which is put into full screen. **Esc** leaves that mode for the current song; the next song fills the screen again. Closing the song tab (Stop, quitting, or moving to a cached song) restores the window.
 - **Pause / Resume** works on the video's actual state, so it stays correct if you paused in the browser. Seeking or pausing in YouTube is reported back to the app.
-- If you close the song tab yourself, press **Next** (otherwise the app moves on when the song's expected time is over). The next song gets a new tab.
+- Closing the song tab (or its window), or going to another page or video in it, moves on to the next song at once, like closing the mpv window; that tab is then yours again. The next song gets a new tab.
 - If the browser blocks autoplay, the console says so: click the video once, and allow sound for youtube.com in the browser's site settings.
 - If no extension answers, browser songs are skipped until it connects or you press **Next**; cached and Spotify songs keep playing. Close the one tab the app tried to open: it cannot control that one.
 
@@ -304,7 +304,7 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 - Next-track advancement is driven by playback state, not a wall-clock timer: YouTube tracks advance when the SYTKTV Lyrics extension reports the video ended (lyrics can be off), and Spotify tracks advance when the API reports the track ended. A generous watchdog timer remains only in case a report gets lost.
 - **Next** skips one song per press. A song that is still being prepared shows as **Loading: <song>** (the current one keeps playing); pressing Next again skips it. **Pause / Resume** pauses or resumes the current song.
 - A song that cannot start is skipped. After 5 failures in a row (or every song in a shorter queue) playback stops; press Next to try again. Browser songs skipped because the extension is missing do not count as failures.
-- Closing the mpv window (or an mpv crash) skips to the next song.
+- Closing the mpv window (or an mpv crash), or the browser song tab, skips to the next song.
 - If browser songs are skipped, check step 5: the extension must be loaded and reloaded after updates, in your default browser. If two browsers have it, the app keeps using the one that played the last song, as long as it has a YouTube tab open.
 
 ## Appendix: technical details

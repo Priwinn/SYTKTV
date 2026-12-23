@@ -10,7 +10,7 @@ from backend.services.media_ids import youtube_video_id
 class AutoAdvanceMixin:
 
 	def handle_external_position(self, video_id: str, current_time: float, duration, paused: bool, ended: bool,
-	                              failed: bool = False) -> bool:
+	                              failed: bool = False, closed: bool = False) -> bool:
 		"""Handle a transport report from the browser extension (user seeked,
 		paused/resumed, or the YouTube video ended outside the SYTKTV UI).
 
@@ -32,7 +32,14 @@ class AutoAdvanceMixin:
 			return False
 		if youtube_video_id(track.url or "") != video_id:
 			return False
-		if ended or failed:
+		if closed:
+			# The user closed or left the song tab. While a song is loading,
+			# the app's own close/open wins: a late report must not end it.
+			if getattr(self, "_loading_track", None) is not None:
+				return False
+			print("[bridge] song tab closed — advancing")
+			self.notify_track_ended(token, player_died=True)
+		elif ended or failed:
 			reason = "cannot be played" if failed else f"ended at {current_time:.1f}s"
 			print(f"[bridge] video {reason} — advancing")
 			self.notify_track_ended(token)

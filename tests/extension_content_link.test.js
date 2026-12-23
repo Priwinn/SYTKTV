@@ -148,6 +148,29 @@ const tests = {
     assert.strictEqual(page.posted.find((m) => m.id === 3).paused, false);
   },
 
+  // FILL_CSS hides the body; the overlay shows only as a child of the player.
+  async lyricsOverlayLivesInsideThePlayerThatStaysVisible() {
+    const children = [];
+    const element = () => ({ style: {}, addEventListener: () => {}, remove: () => {}, querySelector: () => null });
+    const player = { appendChild: (el) => { el.parentElement = player; children.push(el); } };
+    const context = vm.createContext({
+      document: {
+        documentElement: { appendChild: () => {} },
+        getElementById: () => null,
+        createElement: element,
+        querySelector: (sel) => (sel === "#movie_player" ? player : null),
+      },
+    });
+    context.__sytktvContentParts = {
+      state: { settings: { enabled: false } },
+      STYLE_ID: "style", OVERLAY_ID: "overlay", PILL_ID: "pill",
+    };
+    vm.runInContext(read("content_render.js"), context);
+    context.__sytktvContentParts.renderLines();
+    assert.deepStrictEqual(children.map((c) => c.id), ["overlay", "pill"]);
+    assert.ok(read("content_link.js").includes("html.sytktv-fill #movie_player{visibility:visible!important"));
+  },
+
   async fillsOnlyWatchPagesAndEscapeLeaves() {
     const page = fakePage();
     page.receive({ type: "present", on: true });

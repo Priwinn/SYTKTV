@@ -1,8 +1,8 @@
 """Loopback HTTP bridge between the player and the SYTKTV browser extension.
 
 POST /sytktv/poll      the extension's long poll (see browser_link)
-POST /sytktv/position  transport reports (seek / pause / ended / failed) from
-                       a YouTube tab, so the player can resync its timer
+POST /sytktv/position  transport reports (seek / pause / ended / failed /
+                       closed) about a YouTube tab, so the player can resync its timer
 
 Binds 127.0.0.1 only. The Host header must name the loopback address (DNS
 rebinding), and requests with an Origin must come from an extension (or, for
@@ -141,6 +141,7 @@ def _make_handler(player):
                 paused=bool(data.get("paused")),
                 ended=bool(data.get("ended")),
                 failed=bool(data.get("failed")),
+                closed=bool(data.get("closed")),
             )
             self._send_json(200, {"ok": True, "handled": bool(handled)})
 
