@@ -137,6 +137,47 @@ class FinalizeLengthTests(_SpotifyCase):
             mgr.clear_entry("abc")
 
 
+class RawRecordingTests(_SpotifyCase):
+    def test_raw_wav_is_kept_until_lyrics_finish_then_removed(self):
+        seen = {}
+
+        class Lyrics:
+            def prepare_audio_lyrics(self, _track, _tmp, audio_path, **_kw):
+                return audio_path
+
+            def finish_audio_lyrics(self, audio_path):
+                seen["raw_present"] = os.path.isfile(audio_path)
+                return {}
+
+        mgr = self.manager()
+        mgr._lyrics_manager = Lyrics()
+        mgr._finalize_job(self.job(25))
+        self.assertTrue(seen["raw_present"])
+        self.assertTrue(mgr.is_cached("abc"))
+        self.assertFalse(os.path.exists(mgr.cache_entry_paths("abc")["raw"]))
+
+    def test_new_client_skips_raw_wav_from_an_older_server(self):
+        mgr = self.manager()
+        files = [
+            {"name": n, "size": 1}
+            for n in ("raw.wav", "vocals.wav", "instrumental.wav", "meta.json")
+        ]
+        fetched = []
+
+        def download(_sid, name, dest, **_kw):
+            fetched.append(name)
+            with open(dest, "wb") as fh:
+                fh.write(b"x")
+            return {"size": 1}
+
+        mgr._remote = mock.Mock()
+        mgr._remote.list_entries.return_value = {"abc": {"files": files}}
+        mgr._remote.get_entry.return_value = {"files": files}
+        mgr._remote.download_file.side_effect = download
+        self.assertTrue(mgr.ensure_local("abc"))
+        self.assertEqual(fetched, ["vocals.wav", "instrumental.wav", "meta.json"])
+
+
 class StartupScanTests(_SpotifyCase):
     def entry(self, name, **meta):
         d = os.path.join(self.root, name)
@@ -156,6 +197,8 @@ class StartupScanTests(_SpotifyCase):
         self.entry("foreign", duration=215, trimmed_seconds=12, source="import")
         mgr = self.manager()
         self.assertEqual(mgr.ready_ids(), {"good", "unknown", "foreign"})
+        for name in ("good", "unknown", "foreign"):
+            self.assertFalse(os.path.exists(mgr.cache_entry_paths(name)["raw"]))
 
 
 if __name__ == "__main__":

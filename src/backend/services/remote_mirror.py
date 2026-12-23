@@ -20,6 +20,7 @@ class RemoteMirrorMixin:
     _KIND = "preprocess"  # API kind
     _LABEL = ""  # inserted into log messages
     _REQUIRED_FILES: tuple = ()
+    _SKIPPED_FILES: tuple = ()  # listed by the remote but not downloaded
     _THREAD_NAME = "remote-cache-sync"
     # Consecutive listings an entry must be absent from before the local
     # copy is deleted.
@@ -242,7 +243,11 @@ class RemoteMirrorMixin:
     # ---------- download ----------
     def _remote_file_size(self, entry):
         try:
-            return sum(int(f.get("size") or 0) for f in (entry.get("files") or []))
+            return sum(
+                int(f.get("size") or 0)
+                for f in (entry.get("files") or [])
+                if f.get("name") not in self._SKIPPED_FILES
+            )
         except Exception:
             return 0
 
@@ -309,6 +314,10 @@ class RemoteMirrorMixin:
         files = manifest.get("files") if isinstance(manifest, dict) else None
         if not isinstance(files, list):
             raise RuntimeError(f"remote {label}entry {entry_id} has no file list")
+        files = [
+            item for item in files
+            if not (isinstance(item, dict) and item.get("name") in self._SKIPPED_FILES)
+        ]
         tmp = os.path.join(
             self._cache_root_dir(),
             f".tmp-remote-{entry_id}-{os.getpid()}-{threading.get_ident()}",

@@ -12,7 +12,7 @@ API_PREFIX = "/v1/preprocess"
 KINDS = ("preprocess", "spotify")
 REQUIRED_FILES = {
     "preprocess": ("video.mp4", "vocals.wav", "instrumental.wav"),
-    "spotify": ("raw.wav", "vocals.wav", "instrumental.wav", "meta.json"),
+    "spotify": ("vocals.wav", "instrumental.wav", "meta.json"),
 }
 _STREAM_CHUNK = 1024 * 1024
 

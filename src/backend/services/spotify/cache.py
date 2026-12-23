@@ -71,8 +71,13 @@ class CacheMixin(EntryCacheBase):
 
     # ---------- startup ----------
     def _scan_cache_at_startup(self):
-        """Remove captures cached before incomplete ones were rejected."""
+        """Remove captures cached before incomplete ones were rejected, and
+        the raw recordings that older versions kept beside the stems."""
         for track_id in self._cache_entries():
+            if self._is_local_cached(track_id):
+                raw = self.cache_entry_paths(track_id)["raw"]
+                if os.path.isfile(raw):
+                    remove_path(raw)
             meta = self._load_meta(track_id)
             if meta.get("source") != "spotify_cable_capture":
                 continue
@@ -108,7 +113,7 @@ class CacheMixin(EntryCacheBase):
         p = self.cache_entry_paths(track_id)
         return all(
             os.path.exists(p[k]) and os.path.getsize(p[k]) > 0
-            for k in ("raw", "vocals", "instrumental", "meta")
+            for k in ("vocals", "instrumental", "meta")
         )
 
     def _is_local_entry(self, track_id):

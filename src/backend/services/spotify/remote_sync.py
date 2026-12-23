@@ -10,7 +10,8 @@ class SpotifyRemoteCacheMixin(RemoteMirrorMixin):
 
     _KIND = "spotify"
     _LABEL = "spotify "
-    _REQUIRED_FILES = ("raw.wav", "vocals.wav", "instrumental.wav", "meta.json")
+    _REQUIRED_FILES = ("vocals.wav", "instrumental.wav", "meta.json")
+    _SKIPPED_FILES = ("raw.wav",)  # still listed by older servers; unused
     _THREAD_NAME = "spotify-remote-cache-sync"
 
     def _init_spotify_remote_cache(self):

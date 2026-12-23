@@ -257,6 +257,12 @@ class FinalizeMixin:
             except Exception as exc:
                 self.log(f"[spotify-capture] lyrics failed for '{title}': {exc}")
 
+        # Separation and ASR (which reads it) are done; nothing else does.
+        try:
+            os.remove(raw_path)
+        except OSError:
+            pass  # removed by the next startup scan
+
         peak_amp = float(np.max(np.abs(data44))) if data44.size else 0.0
         capture_stats = dict(job.get("stats", {}) or {})
         capture_stats["seconds"] = round(recorded_frames / float(CAPTURE_SR), 3)
@@ -318,7 +324,7 @@ class FinalizeMixin:
                 pass
         self.log(
             f"[spotify-capture] cached '{title}': {seconds44:.1f}s "
-            f"raw+vocals+instrumental+video={bool(video_ok)} "
+            f"vocals+instrumental+video={bool(video_ok)} "
             f"lyrics={meta.get('selected_source', 'none')} -> {final_dir}"
         )
         try:
