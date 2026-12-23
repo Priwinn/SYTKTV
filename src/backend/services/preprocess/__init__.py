@@ -16,8 +16,9 @@ The bgutil POT server (needed for full-length YouTube downloads) is
 managed here: reused if already responding on 127.0.0.1:4416, otherwise
 spawned lazily from ``tools/bgutil-pot-provider/server`` via Deno and
 owned by this process. On Windows the owned server is placed in a Job
-Object with kill-on-close, so it cannot outlive the app even if the app
-exits via ``os._exit``; ``stop()`` also terminates it explicitly.
+Object with kill-on-close, so Windows ends it when the app exits for any
+reason, including ``os._exit`` or a crash. This is best effort (a failure
+is logged once); ``stop()`` also terminates it explicitly.
 """
 
 import glob
