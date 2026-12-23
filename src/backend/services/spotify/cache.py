@@ -7,6 +7,7 @@ import os
 import shutil
 import time
 
+from backend.services.json_io import read_json_meta, write_json_atomic
 from backend.services.lyrics_render import _render_entry_play_subs
 from backend.services.media_ids import spotify_track_id
 from backend.services.spotify.compat import legacy_symbol
@@ -218,12 +219,12 @@ class CacheMixin:
         if not sid or not self.is_cached(sid):
             return
         meta_path = self.cache_entry_paths(sid)["meta"]
+        meta = read_json_meta(meta_path)
+        if meta is None:
+            return
+        meta["last_played_at"] = time.time()
         try:
-            with open(meta_path, encoding="utf-8") as f:
-                meta = json.load(f)
-            meta["last_played_at"] = time.time()
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, indent=2, ensure_ascii=False)
+            write_json_atomic(meta_path, meta, indent=2)
         except Exception:
             pass
 

@@ -1,9 +1,10 @@
 """Preprocess cache bookkeeping, eviction, peaks, and protected IDs."""
 
-import json
 import os
 import shutil
 import time
+
+from backend.services.json_io import read_json_meta, write_json_atomic
 
 from . import common
 
@@ -184,39 +185,35 @@ class CacheMixin:
             return 0
 
     def _read_meta(self, vid):
+        return read_json_meta(self.entry_paths(vid)["meta"]) or {}
+
+    def _update_meta(self, vid, **changes):
+        """Merge changes into meta.json; leaves an unreadable meta untouched."""
+        path = self.entry_paths(vid)["meta"]
+        meta = read_json_meta(path)
+        if meta is None:
+            return
+        meta.update(changes)
         try:
-            with open(self.entry_paths(vid)["meta"], encoding="utf-8") as f:
-                return json.load(f)
+            write_json_atomic(path, meta, indent=1)
         except Exception:
-            return {}
+            pass
 
     def mark_played(self, vid):
         if not vid or not self.is_ready(vid):
             return
-        meta = self._read_meta(vid)
-        meta["last_played_at"] = time.time()
-        try:
-            with open(self.entry_paths(vid)["meta"], "w", encoding="utf-8") as f:
-                json.dump(meta, f, ensure_ascii=False, indent=1)
-        except Exception:
-            pass
+        self._update_meta(vid, last_played_at=time.time())
 
     def track_peak(self, vid):
         """Cached peak amplitude for an entry (computed + stored if missing)."""
         if not vid:
             return None
-        meta = self._read_meta(vid)
-        peak = meta.get("peak_amplitude")
+        peak = self._read_meta(vid).get("peak_amplitude")
         if peak is None:
             p = self.entry_paths(vid)
             peak = common.facade()._peak_of_mix(p["vocals"], p["instrumental"])
             if peak is not None:
-                meta["peak_amplitude"] = peak
-                try:
-                    with open(p["meta"], "w", encoding="utf-8") as f:
-                        json.dump(meta, f, ensure_ascii=False, indent=1)
-                except Exception:
-                    pass
+                self._update_meta(vid, peak_amplitude=peak)
         return float(peak) if peak is not None else None
 
     def mean_peak(self):
