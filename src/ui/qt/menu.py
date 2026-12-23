@@ -363,8 +363,8 @@ class Menu(
         self._right_layout.setSpacing(_s(10))
         outer.addWidget(self._body_host, 1)
 
-        # ---- Hover-revealed quit button in the top-right corner ----
-        self._create_quit_button(root)
+        # ---- Always-visible quit + screen-swap buttons (top-right corner) ----
+        self._create_corner_buttons(root)
 
         # Initial state. Choose the layout before first paint, then let resize
         # events keep it in sync when the window/screen changes orientation.
@@ -384,7 +384,7 @@ class Menu(
             avail = self._card1.contentsRect().width() - 2 * _s(16)
             spacing = _s(12)
             item_w = _s(126)
-            slider_w = avail - 4 * item_w - 4 * spacing
+            slider_w = avail - 3 * item_w - 3 * spacing
             slider_w = max(_s(170), min(_s(286), slider_w))
             self._sysvol_box.setFixedWidth(slider_w)
             self._vr_mix_box.setFixedWidth(slider_w)
@@ -416,7 +416,4 @@ class Menu(
         self._progress_timer.setInterval(150)
         self._progress_timer.timeout.connect(self._progress_tick)
         self._progress_timer.start()
-        self._quit_hover_timer = QTimer(self.window)
-        self._quit_hover_timer.setInterval(50)
-        self._quit_hover_timer.timeout.connect(self._poll_quit_corner)
-        self._quit_hover_timer.start()
+        self._quit_hover_timer = None

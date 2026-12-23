@@ -4,8 +4,18 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QRect, QTimer, Qt
-from PySide6.QtGui import QCursor, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtCore import QPointF, QRect, QSize, QTimer, Qt
+from PySide6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QShortcut,
+)
 from PySide6.QtWidgets import QPushButton
 
 from ui.qt.effects import apply_shadow
@@ -14,8 +24,54 @@ from ui.qt.theme import _report, _s
 from ui.qt.widgets.controls import _ResizeHook
 
 
+def _make_swap_icon(px):
+    """Square loop made of two arrows pointing at each other's tail."""
+    dpr = 2
+    side = max(8, int(px) * dpr)
+    pm = QPixmap(side, side)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    color = QColor("#e0f2fe")
+    pen = QPen(color)
+    pen.setWidthF(max(1.4, float(px) * 0.085))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    s = float(px)
+    x0, x1 = s * 0.25, s * 0.75
+    y0, y1 = s * 0.25, s * 0.75
+    mid = s * 0.5
+    head = s * 0.15
+    half = s * 0.11
+    # Top/right arrow: left-mid -> top-left -> top-right -> down to right-mid.
+    p.drawLine(QPointF(x0, mid), QPointF(x0, y0))
+    p.drawLine(QPointF(x0, y0), QPointF(x1, y0))
+    p.drawLine(QPointF(x1, y0), QPointF(x1, mid - head))
+    p.setBrush(color)
+    p.drawPolygon(QPolygonF([
+        QPointF(x1, mid),
+        QPointF(x1 - half, mid - head),
+        QPointF(x1 + half, mid - head),
+    ]))
+    # Bottom/left arrow: right-mid -> bottom-right -> bottom-left -> up to left-mid.
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(x1, mid), QPointF(x1, y1))
+    p.drawLine(QPointF(x1, y1), QPointF(x0, y1))
+    p.drawLine(QPointF(x0, y1), QPointF(x0, mid + head))
+    p.setBrush(color)
+    p.drawPolygon(QPolygonF([
+        QPointF(x0, mid),
+        QPointF(x0 - half, mid + head),
+        QPointF(x0 + half, mid + head),
+    ]))
+    p.end()
+    return QIcon(pm)
+
+
 class WindowChromeMixin(ScreenRolesMixin):
-    """Mixin providing fullscreen/maximize and top-right quit behavior."""
+    """Mixin providing fullscreen/maximize and top-right corner buttons."""
 
     def _install_fullscreen_shortcuts(self, root):
         try:
@@ -28,19 +84,34 @@ class WindowChromeMixin(ScreenRolesMixin):
         except Exception as e:
             _report("Fullscreen shortcuts failed", e)
 
-    def _create_quit_button(self, root):
+    def _create_corner_buttons(self, root):
+        bsize = _s(28)
         self._quit_button = QPushButton("✕", root)
         self._quit_button.setObjectName("cornerQuit")
-        bsize = _s(28)
         self._quit_button.setFixedSize(bsize, bsize)
         self._quit_button.setCursor(Qt.PointingHandCursor)
         self._quit_button.setFocusPolicy(Qt.TabFocus)
         self._quit_button.setToolTip("Quit the app.")
         self._quit_button.clicked.connect(lambda: self._quit_app())
         apply_shadow(self._quit_button, blur=6, y_offset=2, alpha=130)
-        self._quit_button.hide()
-        self._position_quit_button()
-        self._quit_resize_hook = _ResizeHook(root, self._position_quit_button)
+        self._quit_button.show()
+
+        self._screen_swap_btn = QPushButton(root)
+        self._screen_swap_btn.setObjectName("cornerSwap")
+        self._screen_swap_btn.setFixedSize(bsize, bsize)
+        self._screen_swap_btn.setIcon(_make_swap_icon(bsize))
+        self._screen_swap_btn.setIconSize(QSize(bsize, bsize))
+        self._screen_swap_btn.setCursor(Qt.PointingHandCursor)
+        self._screen_swap_btn.setFocusPolicy(Qt.TabFocus)
+        self._screen_swap_btn.clicked.connect(lambda: self._toggle_screen_swap())
+        apply_shadow(self._screen_swap_btn, blur=6, y_offset=2, alpha=130)
+        self._screen_swap_btn.show()
+        self._sync_screen_swap_button()
+        self._position_corner_buttons()
+        self._quit_resize_hook = _ResizeHook(root, self._position_corner_buttons)
+
+    def _create_quit_button(self, root):
+        self._create_corner_buttons(root)
 
     def _apply_screen_min_size(self, screen):
         """Keep the scaled minimum window size inside the current screen
@@ -277,56 +348,35 @@ class WindowChromeMixin(ScreenRolesMixin):
             pass
 
     def _position_quit_button(self):
+        self._position_corner_buttons()
+
+    def _position_corner_buttons(self):
         win = getattr(self, "window", None)
         btn = getattr(self, "_quit_button", None)
-        if win is None or btn is None:
+        swap = getattr(self, "_screen_swap_btn", None)
+        if win is None:
             return
         try:
             margin = _s(6)
-            btn.move(
-                max(0, win.width() - btn.width() - margin),
-                margin,
-            )
-        except Exception:
-            pass
-
-    @staticmethod
-    def _quit_hot_rect(width: int, height: int, hot: int) -> QRect:
-        hot_w = min(hot, max(0, width))
-        hot_h = min(hot, max(0, height))
-        return QRect(max(0, width - hot_w), 0, hot_w, hot_h)
-
-    def _update_quit_corner(self, local_pos):
-        win = self.window
-        btn = self._quit_button
-        if win is None or btn is None:
-            return
-        try:
-            hot = _s(52)
-            in_corner = (
-                win.rect().contains(local_pos)
-                and self._quit_hot_rect(win.width(), win.height(), hot).contains(local_pos)
-            )
-            if in_corner:
+            gap = _s(6)
+            x = max(0, win.width() - margin)
+            if btn is not None:
+                x = max(0, x - btn.width())
+                btn.move(x, margin)
                 if not btn.isVisible():
-                    self._position_quit_button()
                     btn.show()
-                btn.raise_()
-            elif btn.isVisible():
-                btn.hide()
-        except Exception:
-            pass
-
-    def _poll_quit_corner(self):
-        win = self.window
-        if win is None or self._quit_button is None:
-            return
-        try:
-            if not win.isVisible():
-                if self._quit_button.isVisible():
-                    self._quit_button.hide()
-                return
-            local = win.mapFromGlobal(QCursor.pos())
-            self._update_quit_corner(local)
+                try:
+                    btn.raise_()
+                except Exception:
+                    pass
+            if swap is not None:
+                sw_x = max(0, x - gap - swap.width()) if btn is not None else max(0, x - swap.width())
+                swap.move(sw_x, margin)
+                if not swap.isVisible():
+                    swap.show()
+                try:
+                    swap.raise_()
+                except Exception:
+                    pass
         except Exception:
             pass

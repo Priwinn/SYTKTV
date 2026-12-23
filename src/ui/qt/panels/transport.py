@@ -72,16 +72,6 @@ def build_transport_card(menu) -> QFrame:
     )
     menu._toggle_fs_btn = b_fs
     r1.addWidget(b_fs)
-
-    b_swap = menu._make_button("Swap Screens")
-    b_swap.clicked.connect(menu._toggle_screen_swap)
-    menu._bind_tip(
-        b_swap,
-        "Swap the playing screen and the UI screen "
-        "(playing on primary / UI on secondary, or reversed).",
-    )
-    menu._screen_swap_btn = b_swap
-    r1.addWidget(b_swap)
     c1.addLayout(r1)
 
     r2 = FlowLayout(h_spacing=_s(12), v_spacing=_s(10))

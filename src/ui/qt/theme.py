@@ -246,6 +246,18 @@ QPushButton#cornerQuit:hover {{
     color: #ffffff; border-color: #fee2e2;
 }}
 QPushButton#cornerQuit:pressed {{ background: #991b1b; }}
+QPushButton#cornerSwap {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #38bdf8, stop:0.6 #0284c7, stop:1 #075985);
+    border: 1px solid #7dd3fc;
+    border-radius: {_s(2.5)}px; padding: 0px;
+}}
+QPushButton#cornerSwap:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #7dd3fc, stop:1 #0ea5e9);
+    border-color: #bae6fd;
+}}
+QPushButton#cornerSwap:pressed {{ background: #0369a1; }}
 QPushButton#step {{ border-radius: {_s(5)}px; font-size: {_s(15)}px; }}
 QPushButton#advHeader {{
     background: transparent; color: {FG}; border: none; padding: 0px;
