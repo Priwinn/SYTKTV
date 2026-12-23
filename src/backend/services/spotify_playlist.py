@@ -53,13 +53,13 @@ class SpotifyPlaylist:
             sp = self._client
 
             tracks: list[Track] = []
-            results = sp.playlist_tracks(playlist_id)
+            results = sp.playlist_items(playlist_id, additional_types=("track",))
             failed_users: set[str] = set()  # look each user up once per refresh
 
             while results:
                 for item in results["items"]:
-                    # "track" was renamed to "item" in the /items endpoint
-                    # used by newer spotipy versions.
+                    # Spotify's /items endpoint (spotipy >= 2.26) names the
+                    # entry "item"; the older /tracks endpoint used "track".
                     track = item.get("track") or item.get("item")
                     if track:
                         artists = ", ".join([a["name"] for a in track.get("artists", [])])
