@@ -2,6 +2,7 @@
 
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -81,7 +82,10 @@ class WorkerTests(unittest.TestCase):
 
         self.worker.submit("next", run)
         self.assertTrue(entered.wait(5))
-        self.worker.submit("play", run)
+        second = threading.Event()
+        self.worker.submit("play", lambda: (second.set(), run()))
+        self.assertTrue(second.wait(5))
+        time.sleep(0.05)  # let it join the pending call before it completes
         self.gate.set()
         self.assertTrue(self.worker.flush())
         self.assertEqual(results[-1], "ok")

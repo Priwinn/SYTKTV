@@ -141,16 +141,7 @@ def main():
         player.run_menu_window_event_loop()
     except KeyboardInterrupt:
         pass
-    player.stop_current(wait_after=False)
-    try:
-        player.save_ui_config()
-    except Exception:
-        pass
-    try:
-        player.shutdown()  # stops mpv player + preprocess worker/POT server
-    except Exception:
-        pass
-    player.stop_auto_refresh()
+    player.close_app()  # idempotent: the window may already have done it
     try:
         player.stop_menu_window()
     except Exception:

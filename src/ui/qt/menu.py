@@ -195,29 +195,11 @@ class Menu(
         self._running.clear()
         self._ui_ready = False
         try:
-            save_cfg = getattr(self.player, "save_ui_config", None)
-            if callable(save_cfg):
-                save_cfg()
-        except Exception:
-            pass
-        try:
-            restore = getattr(self.player, "_restore_app_routing", None)
-            if callable(restore):
-                restore()
-        except Exception:
-            pass
-        try:
-            stop_cur = getattr(self.player, "stop_current", None)
-            if callable(stop_cur):
-                stop_cur(wait_after=False)
-        except Exception:
-            pass
-        try:
-            shutdown = getattr(self.player, "shutdown", None)
-            if callable(shutdown):
-                shutdown()
-        except Exception:
-            pass
+            close = getattr(self.player, "close_app", None)
+            if callable(close):
+                close()
+        except Exception as e:
+            _report("Player shutdown failed", e)
         for timer in (self._refresh_timer, self._progress_timer, self._quit_hover_timer,
                       self._maximize_check_timer):
             try:

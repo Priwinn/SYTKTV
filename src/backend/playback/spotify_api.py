@@ -44,16 +44,6 @@ class SpotifyApiMixin:
 		self._spotify_poll_thread = threading.Thread(target=self._spotify_poll_loop, daemon=True, name="spotify-poller")
 		self._spotify_poll_thread.start()
 
-	def _clear_autoplay_bookkeeping(self):
-		"""Cancel and clear autoplay timer and pause bookkeeping."""
-		if self._autoplay_timer:
-			self._autoplay_timer.cancel()
-			self._autoplay_timer = None
-		self._autoplay_start_time = None
-		self._autoplay_duration = None
-		self._autoplay_remaining = None
-		self._autoplay_paused = False
-
 	def _spotify_uri_for_track(self, track: Track) -> str:
 		"""Return a spotify:track URI when possible for desktop app launching."""
 		if track.uri and track.uri.startswith("spotify:track:"):
@@ -210,6 +200,17 @@ class SpotifyApiMixin:
 		except Exception as exc:
 			self._mark_spotify_auth_failed(exc)
 		return device_id
+
+	def _track_spotify_playback(self, track: Track):
+		"""Expect ``track`` to be what Spotify plays from now on."""
+		self._spotify_expected_uri = self._spotify_uri_for_track(track)
+		self._spotify_advanced_uri = None
+		self._spotify_last_progress_ms = None
+		self._spotify_last_poll_mono = None
+		self._spotify_last_playing = None
+
+	def _stop_spotify_poller(self):
+		self._spotify_poll_stop.set()
 
 	def _spotify_poll_loop(self):
 		fail_streak = 0

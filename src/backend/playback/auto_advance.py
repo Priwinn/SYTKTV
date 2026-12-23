@@ -5,6 +5,7 @@ import threading
 import time
 from typing import Optional
 
+
 class AutoAdvanceMixin:
 
 	def handle_external_position(self, video_id: str, current_time: float, duration, paused: bool, ended: bool) -> bool:
@@ -20,24 +21,46 @@ class AutoAdvanceMixin:
 			return False  # mpv synced playback owns transport advancement
 		if not video_id:
 			return False
-		with self._bridge_lock:
-			track = self.played_tracks[-1] if self.played_tracks else None
-			if track is None or getattr(track, "platform", None) != "youtube":
-				return False
-			m = re.search(r"[?&]v=([\w-]{6,})", track.url or "")
-			if not m or m.group(1) != video_id:
-				return False
-			if ended:
-				print(f"[bridge] video ended reported at {current_time:.1f}s — advancing")
-				self._on_track_end()
-				return True
-			if not getattr(track, "duration", None):
-				try:
-					track.duration = float(duration) if duration else None
-				except (TypeError, ValueError):
-					pass
-			self._resync_to_position(float(current_time or 0.0), bool(paused), track)
-			return True
+		token = self._session_token
+		track = self._current_track
+		if (
+			track is None or getattr(track, "platform", None) != "youtube"
+			or not self._via_browser
+		):
+			return False
+		m = re.search(r"[?&]v=([\w-]{6,})", track.url or "")
+		if not m or m.group(1) != video_id:
+			return False
+		if ended:
+			print(f"[bridge] video ended reported at {current_time:.1f}s — advancing")
+			self.notify_track_ended(token)
+		else:
+			self._dispatch(
+				"bridge", self._apply_position, token,
+				float(current_time or 0.0), bool(paused), duration,
+			)
+		return True
+
+	def _apply_position(self, token: int, position: float, paused: bool, duration):
+		track = self._current_track
+		if token != self._session_token or track is None:
+			return
+		if not getattr(track, "duration", None):
+			try:
+				track.duration = float(duration) if duration else None
+			except (TypeError, ValueError):
+				pass
+		self._resync_to_position(position, paused, track)
+
+	def _clear_autoplay_bookkeeping(self):
+		"""Cancel and clear autoplay timer and pause bookkeeping."""
+		if self._autoplay_timer:
+			self._autoplay_timer.cancel()
+			self._autoplay_timer = None
+		self._autoplay_start_time = None
+		self._autoplay_duration = None
+		self._autoplay_remaining = None
+		self._autoplay_paused = False
 
 	def _resync_to_position(self, pos: float, paused: bool, track):
 		"""Reset autoplay watchdog from a known media position.
@@ -64,28 +87,6 @@ class AutoAdvanceMixin:
 			self._start_autoplay_timer(remaining)
 			print(f"[bridge] resynced to {pos:.1f}s — watchdog in {remaining:.1f}s (ended-driven)")
 
-	def _on_track_end(self):
-		"""Callback when a track finishes playing."""
-		print("\n⏭️  Track finished — auto-playing next track")
-		try:
-			# clear autoplay bookkeeping (timer already fired)
-			if self._autoplay_timer:
-				self._autoplay_timer.cancel()
-			self._autoplay_timer = None
-			self._autoplay_start_time = None
-			self._autoplay_duration = None
-			self._autoplay_remaining = None
-			self._autoplay_paused = False
-
-			# stop current (ensure tabs closed)
-			self.stop_current(wait_after=False)
-			# play next from queue
-			self._play_next_from_queue()
-			self._sync_vr_runtime()
-
-		except Exception as e:
-			print(f"   [DEBUG] Error in _on_track_end: {e}")
-
 	def _start_autoplay_timer(self, duration: float):
 		"""Start a timer to auto-play next track after duration seconds."""
 		try:
@@ -99,7 +100,9 @@ class AutoAdvanceMixin:
 			self._autoplay_duration = float(duration)
 			self._autoplay_remaining = None
 			self._autoplay_paused = False
-			self._autoplay_timer = threading.Timer(duration, self._on_track_end)
+			self._autoplay_timer = threading.Timer(
+				duration, self.notify_track_ended, args=(self._session_token,)
+			)
 			self._autoplay_timer.daemon = True
 			self._autoplay_timer.start()
 			print(f"   [DEBUG] Autoplay timer started for {duration} seconds")

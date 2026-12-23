@@ -13,6 +13,7 @@ from backend.playback.auto_advance import AutoAdvanceMixin
 from backend.playback.browser import BrowserAutomationMixin
 from backend.playback.capture_controller import CaptureControllerMixin
 from backend.playback.controller import PlaybackControllerMixin
+from backend.playback.session import PlaybackSessionMixin
 from backend.playback.mpv_backend import MpvBackendMixin
 from backend.playback.vr_controller import VrControllerMixin
 
@@ -25,6 +26,7 @@ class RandomPlayer(
     CaptureControllerMixin,
     MpvBackendMixin,
     BrowserAutomationMixin,
+    PlaybackSessionMixin,
     PlaybackControllerMixin,
     AutoAdvanceMixin,
     VrControllerMixin,

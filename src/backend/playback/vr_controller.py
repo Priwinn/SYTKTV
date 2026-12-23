@@ -144,6 +144,9 @@ class VrControllerMixin:
 		return int(get_system_default_output_index())
 
 	def _restart_vr_if_running(self):
+		self._dispatch("vr", self._cmd_restart_vr)
+
+	def _cmd_restart_vr(self):
 		if self._vr_live_thread and self._vr_live_thread.is_alive():
 			self.stop_vr_live_processing()
 			self.start_vr_live_processing()
@@ -236,6 +239,12 @@ class VrControllerMixin:
 					pass
 
 	def activate_vr(self):
+		self._dispatch("vr", self._activate_vr)
+
+	def deactivate_vr(self):
+		self._dispatch("vr", self._deactivate_vr)
+
+	def _activate_vr(self):
 		"""VR ON: enable VR. For unprocessed browser/desktop playback, route
 		apps to CABLE and start live karaoke separation; for processed mpv+
 		stems playback only restore the saved Voice Mix."""
@@ -250,7 +259,7 @@ class VrControllerMixin:
 			f"{controller.get_vocal_mix():.2f})"
 		)
 
-	def deactivate_vr(self):
+	def _deactivate_vr(self):
 		"""VR OFF: save mix, set passthrough 1.0, stop live VR streaming and
 		restore routing/background prefetch."""
 		controller = self._vr_mix_controller

@@ -19,6 +19,7 @@ from models import Track
 class PlayerCoreMixin:
 
 	def __init__(self):
+		self._init_playback_state()
 		self.youtube_tracks: list[Track] = []
 		self.spotify_tracks: list[Track] = []
 		self.all_tracks: list[Track] = []
@@ -66,7 +67,6 @@ class PlayerCoreMixin:
 		# Extension position bridge (seek/pause/ended reports resync the
 		# autoplay watchdog when the user manipulates the YouTube UI
 		# directly instead of the SYTKTV UI)
-		self._bridge_lock = threading.Lock()
 		self._position_bridge_server = None
 		# Remote preprocess cache role/settings (Advanced UI): off|server|client
 		self._remote_cache_url = os.getenv("SYTKTV_REMOTE_CACHE_URL", "").strip()
@@ -149,7 +149,6 @@ class PlayerCoreMixin:
 		# any failure falls back to browser playback)
 		self._mpv_player = None
 		self._via_browser = False  # True only while a browser tab owns playback
-		self._mpv_generation = 0
 		self._mpv_last_vid = None
 		self._mpv_last_spid = None
 		self._preprocess = None
@@ -273,33 +272,6 @@ class PlayerCoreMixin:
 		)
 		return server
 
-	def shutdown(self):
-		"""Stop mpv playback and the preprocess worker/POT server (app exit)."""
-		try:
-			self._stop_mpv_player()
-		except Exception:
-			pass
-		# Safety: if a live desktop Spotify track was still marked playing,
-		# pause it before the process exits.
-		if getattr(self, "_spotify_playing", False):
-			pause = getattr(self, "_spotify_pause", None)
-			if callable(pause):
-				try:
-					pause()
-				except Exception:
-					pass
-		self._stop_remote_cache_server()
-		if getattr(self, "_spotify_capture", None) is not None:
-			try:
-				self._spotify_capture.shutdown()
-			except Exception:
-				pass
-		if getattr(self, "_preprocess", None) is not None:
-			try:
-				self._preprocess.stop()
-			except Exception:
-				pass
-
 	def start_menu_window(self):
 		"""Start the PySide6 Next Up window. Call
 		run_menu_window_event_loop() on the main thread after this returns."""
@@ -320,8 +292,6 @@ class PlayerCoreMixin:
 
 	def stop_menu_window(self):
 		"""Stop the Next Up (Menu) GUI window if running."""
-		self._restore_app_routing()
-		self.stop_vr_live_processing()
 		if self._next_up_window:
 			self._next_up_window.stop()
 			self._next_up_window = None

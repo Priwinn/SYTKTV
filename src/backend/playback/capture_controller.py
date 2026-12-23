@@ -18,6 +18,9 @@ class CaptureControllerMixin:
 			return True
 		if getattr(self, "_spotify_playing", False):
 			return True
+		loading = getattr(self, "_loading_track", None)
+		if loading is not None and loading.platform == "spotify":
+			return True
 		if (
 			getattr(self, "_via_browser", False)
 			and getattr(self, "current_platform", None) == "spotify"

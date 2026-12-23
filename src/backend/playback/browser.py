@@ -1,6 +1,7 @@
 """Extracted player-core mixin: browser tab/window automation and Spotify window focus."""
 
 import time
+import webbrowser
 from typing import Optional
 
 import pyautogui
@@ -8,6 +9,45 @@ import pygetwindow as gw
 
 
 class BrowserAutomationMixin:
+	# The player only uses the four browser_* methods; the rest is how they
+	# are done today (window focus and keystrokes).
+
+	def browser_open(self, url: str, previous_title: Optional[str] = None) -> bool:
+		"""Show a YouTube URL, in the tab titled ``previous_title`` if it can
+		be found, else in a new tab. Returns True when a tab was reused;
+		raises if the browser could not be opened."""
+		if previous_title and self._navigate_in_same_tab(previous_title, url):
+			print(f"   → Reused existing browser tab for: {url}")
+			return True
+		if not webbrowser.open(url):
+			raise RuntimeError("could not open the web browser")
+		print(f"   → Opened in browser: {url}")
+		return False
+
+	def browser_present(self, first: bool = False):
+		"""Wait for the opened video and make it full screen. ``first`` also
+		makes the browser window full screen. The wait is interruptible."""
+		pyautogui.FAILSAFE = False
+		if first:
+			time.sleep(0.5)
+			pyautogui.press("f11")
+		# Short fixed wait so the tab has its title before it can be skipped.
+		time.sleep(2)
+		self._playback_sleep(3)
+		pyautogui.press("f")
+		print("   → Fullscreen activated")
+
+	def browser_close(self, title: str) -> bool:
+		"""Close the tab of the song ``title``. True if one was closed."""
+		return self._close_browser_tab(title)
+
+	def browser_toggle_pause(self, title: str) -> bool:
+		"""Pause/resume the video in the tab of ``title``. True if done."""
+		pyautogui.FAILSAFE = False
+		if not self._focus_tab_by_title(title):
+			return False
+		pyautogui.press("space")
+		return True
 
 	def _focus_tab_by_title(self, search_title: str) -> Optional[gw.Window]:
 		"""Find and focus a browser tab containing the track title.

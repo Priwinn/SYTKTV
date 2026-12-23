@@ -246,27 +246,6 @@ class QueueMixin:
 				for idx, track in zip(positions, group):
 					self._queue[idx] = track
 
-	def _play_next_from_queue(self):
-		"""Play the next track from the queue, keeping it in the queue.
-
-		The played song stays visible in Next Up, reinserted at the end of
-		its post-play play-count tier (least-played songs stay ahead)."""
-		if not self._queue:
-			self._fill_queue()
-		if not self._queue:
-			print("No tracks in queue!")
-			return
-		with self._playlist_lock:
-			track = self._queue.pop(0)
-			key = self._track_key(track)
-			# play_track() increments the count; reserve the new tier now so
-			# the treeview keeps showing this song in its updated position.
-			self._insert_track_by_tier(
-				track, self.play_counts.get(key, 0) + 1
-			)
-		self.update_menu_file()
-		self.play_track(track)
-
 	def load_playlists(
 		self,
 		youtube_url: str,
