@@ -4,7 +4,9 @@ import re
 import time
 from typing import Optional
 
-from backend.services.spotify_http import retry_after_seconds, spotify_session
+from backend.services.spotify_http import (
+    EtagSession, retry_after_seconds, spotify_session,
+)
 from models import Track
 
 
@@ -12,14 +14,20 @@ class _UnusablePage(Exception):
     """A playlist response without the tracks it should have."""
 
 
+class _NotModified(Exception):
+    """Spotify answered 304: the page is the same as in the last load."""
+
+
 PAGE_SIZE = 100  # the most Spotify returns per request; its quota counts requests
-CHECK_SIZE = 10  # songs requested to see whether the playlist changed
 
 
-def _entry_key(item: dict) -> tuple:
-    """What identifies one playlist entry between two refreshes."""
-    track = item.get("track") or item.get("item") or {}
-    return track.get("uri") or track.get("id"), item.get("added_at")
+def _not_served(error: Exception) -> bool:
+    """Whether the other endpoint may still work. Rate limits, auth and
+    network errors would hit both."""
+    return (
+        isinstance(error, _UnusablePage)
+        or getattr(error, "http_status", None) in (403, 404)
+    )
 
 
 class SpotifyPlaylist:
@@ -35,12 +43,16 @@ class SpotifyPlaylist:
         # Reused across refreshes so client-credentials tokens aren't
         # requested on every poll; reset on error in fetch_tracks.
         self._client = None
+        self._http = EtagSession()  # the session self._client uses
         # Which playlist endpoint last worked: "items" or "tracks".
         self._endpoint = "items"
         # Rate limited: no requests before this time.monotonic() value.
         self._retry_at = 0.0
-        # Every entry of the last complete load, in playlist order.
-        self._entries: list[tuple] = []
+        # Last page of the last complete load: its ETag, and its URL unless it
+        # was the first page. Every page holds the playlist's length, and a
+        # song added or removed earlier shifts the last one.
+        self._last_etag: Optional[str] = None
+        self._last_url: Optional[str] = None
 
     def extract_playlist_id(self) -> Optional[str]:
         """Extract playlist ID from URL."""
@@ -54,20 +66,31 @@ class SpotifyPlaylist:
                 return match.group(1)
         return None
 
+    def _if_changed(self, etag: Optional[str], request, *args, **kwargs):
+        """Run one request; raise _NotModified if ``etag`` still matches."""
+        self._http.if_none_match = etag
+        try:
+            result = request(*args, **kwargs)
+        finally:
+            self._http.if_none_match = None
+        if etag and self._http.not_modified:
+            raise _NotModified
+        return result
+
     def _request_page(self, sp, playlist_id: str, endpoint: str,
-                      limit: int = PAGE_SIZE, offset: int = 0):
-        """Fetch a page from one endpoint; raise if it holds no track list."""
+                      etag: Optional[str] = None):
+        """First page from one endpoint; raise if it holds no track list."""
         if endpoint == "items":
-            page = sp.playlist_items(
-                playlist_id, additional_types=("track",),
-                limit=limit, offset=offset,
+            page = self._if_changed(
+                etag, sp.playlist_items,
+                playlist_id, additional_types=("track",), limit=PAGE_SIZE,
             )
         else:
             # The older endpoint, which spotipy >= 2.26 no longer exposes.
-            page = sp._get(
+            page = self._if_changed(
+                etag, sp._get,
                 f"playlists/{playlist_id}/tracks",
-                limit=limit,
-                offset=offset,
+                limit=PAGE_SIZE,
                 additional_types="track",
             )
         items = page.get("items") if isinstance(page, dict) else None
@@ -80,7 +103,7 @@ class SpotifyPlaylist:
             )
         return page
 
-    def _first_page(self, sp, playlist_id: str):
+    def _first_page(self, sp, playlist_id: str, etag: Optional[str] = None):
         """First page from the remembered endpoint, else from the other one.
 
         Spotify does not say clearly which of /items and /tracks serves a
@@ -89,13 +112,9 @@ class SpotifyPlaylist:
         endpoint = self._endpoint
         other = "tracks" if endpoint == "items" else "items"
         try:
-            return self._request_page(sp, playlist_id, endpoint)
+            return self._request_page(sp, playlist_id, endpoint, etag)
         except Exception as first:
-            # Rate limits, auth and network errors would hit both endpoints.
-            if not (
-                isinstance(first, _UnusablePage)
-                or getattr(first, "http_status", None) in (403, 404)
-            ):
+            if not _not_served(first):
                 raise
             try:
                 page = self._request_page(sp, playlist_id, other)
@@ -107,24 +126,16 @@ class SpotifyPlaylist:
         print(f"[spotify] /{endpoint} failed for this playlist; using /{other}")
         return page
 
-    def _unchanged(self, sp, playlist_id: str) -> bool:
-        """Compare only the end of the playlist, where songs are added, and
-        its length with the last load: one request instead of all pages."""
-        known = self._entries
-        if len(known) < CHECK_SIZE:
-            return False  # a complete load is a single small request anyway
-        offset = len(known) - CHECK_SIZE + 1  # leaves room to see a new song
+    def _changed_first_page(self, sp, playlist_id: str):
+        """First page, or _NotModified after one request for the last page."""
+        if not (self._last_etag and self._last_url):
+            return self._first_page(sp, playlist_id, self._last_etag)
         try:
-            page = self._request_page(
-                sp, playlist_id, self._endpoint,
-                limit=CHECK_SIZE, offset=offset,
-            )
-        except _UnusablePage:
-            return False
-        return (
-            page.get("total") == len(known)
-            and [_entry_key(item) for item in page["items"]] == known[offset:]
-        )
+            self._if_changed(self._last_etag, sp.next, {"next": self._last_url})
+        except Exception as error:
+            if not _not_served(error):
+                raise
+        return self._first_page(sp, playlist_id)
 
     def fetch_tracks(self, quiet: bool = False) -> list[Track]:
         """Fetch tracks from the playlist using Spotipy."""
@@ -138,6 +149,7 @@ class SpotifyPlaylist:
                 return []
 
             if self._client is None:
+                self._http = spotify_session(session=EtagSession())
                 import spotipy
                 from spotipy.oauth2 import SpotifyClientCredentials
 
@@ -146,21 +158,21 @@ class SpotifyPlaylist:
                     client_secret=self.client_secret,
                 )
                 self._client = spotipy.Spotify(
-                    auth_manager=auth_manager, requests_session=spotify_session()
+                    auth_manager=auth_manager, requests_session=self._http
                 )
             sp = self._client
 
-            if self._unchanged(sp, playlist_id):
+            try:
+                results = self._changed_first_page(sp, playlist_id)
+            except _NotModified:
                 return list(self.tracks)
+            last_etag, last_url = self._http.etag, None
 
             tracks: list[Track] = []
-            entries: list[tuple] = []
-            results = self._first_page(sp, playlist_id)
             failed_users: set[str] = set()  # look each user up once per refresh
 
             while results:
                 for item in results["items"]:
-                    entries.append(_entry_key(item))
                     # Spotify's /items endpoint (spotipy >= 2.26) names the
                     # entry "item"; the older /tracks endpoint used "track".
                     track = item.get("track") or item.get("item")
@@ -205,12 +217,14 @@ class SpotifyPlaylist:
                         )
 
                 if results["next"]:
+                    last_url = results["next"]
                     results = sp.next(results)
+                    last_etag = self._http.etag
                 else:
                     results = None
 
             self.tracks = tracks
-            self._entries = entries
+            self._last_etag, self._last_url = last_etag, last_url
             if not quiet:
                 print(f"✓ Loaded {len(tracks)} tracks from Spotify playlist")
             return tracks
