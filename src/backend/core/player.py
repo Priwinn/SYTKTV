@@ -116,7 +116,10 @@ class PlayerCoreMixin:
 			os.getenv("SYTKTV_SEP_PRESET", "")
 		)
 		_llm_model_raw = os.getenv("SYTKTV_LLM_CORRECT_MODEL", "").strip()
-		if not _llm_model_raw or _is_legacy_correction_default(_llm_model_raw):
+		if not _llm_model_raw or (
+			_is_legacy_correction_default(_llm_model_raw)
+			and os.getenv("SYTKTV_LLM_CORRECT_MODEL_USER", "") != "1"
+		):
 			_chain = _llm_correction_models()
 			_llm_model_raw = _chain[0] if _chain else DEFAULT_LLM_CORRECT_MODEL
 		self._llm_correct_model = _llm_model_raw

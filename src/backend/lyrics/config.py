@@ -19,6 +19,8 @@ LLM_REF_DEFAULT_CHAIN = (
     "gemini-4-hydrogen",
 )
 DEFAULT_LLM_PARSE_MODEL = "gemini-3.5-flash-lite"
+LLM_PARSE_DEFAULT_CHAIN = (DEFAULT_LLM_PARSE_MODEL, "gemini-3.8-flash")
+_LLM_CORRECT_MODEL_USER_ENV = "SYTKTV_LLM_CORRECT_MODEL_USER"
 _LEGACY_LLM_CORRECT_DEFAULT = "gemini-3.5-flash"
 _LEGACY_LLM_CORRECT_DEFAULTS = ("gemini-3.5-flash", "gemini-4-hydrogen")
 
@@ -80,6 +82,11 @@ def _is_legacy_correction_default(model):
     return _sanitize_api_key(model) in _LEGACY_LLM_CORRECT_DEFAULTS
 
 
+def _llm_correct_model_is_user_choice():
+    """True when the AI Model value was typed by the user (Advanced panel)."""
+    return _env_flag(_LLM_CORRECT_MODEL_USER_ENV, "0")
+
+
 def _llm_correction_models(with_reference=False):
     out = []
     if with_reference:
@@ -103,8 +110,9 @@ def _llm_correction_models(with_reference=False):
 
         override = _sanitize_api_key(os.getenv("SYTKTV_LLM_CORRECT_MODEL", ""))
         # Older versions saved previous defaults back to .env on quit; ignore
-        # them so the current priority chain takes effect.
-        if _is_legacy_correction_default(override):
+        # them (unless the user typed one) so the current chain takes effect.
+        if (_is_legacy_correction_default(override)
+                and not _llm_correct_model_is_user_choice()):
             override = ""
         candidates = ([override] if override else []) + chain
     for m in candidates:

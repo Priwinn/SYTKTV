@@ -98,6 +98,10 @@ class SettingsMixin:
 			"YOUTUBE_PLAYLIST_URL": self.get_youtube_playlist_url(),
 			"SPOTIFY_PLAYLIST_URL": self.get_spotify_playlist_url(),
 		}
+		if "SYTKTV_LLM_CORRECT_MODEL_USER" in os.environ:
+			values["SYTKTV_LLM_CORRECT_MODEL_USER"] = os.environ[
+				"SYTKTV_LLM_CORRECT_MODEL_USER"
+			]
 		if pre is not None:
 			values["SYTKTV_PREPROCESS"] = "1" if bool(
 				getattr(pre, "enabled", True)
@@ -443,10 +447,12 @@ class SettingsMixin:
 		).strip() or DEFAULT_LLM_CORRECT_MODEL
 
 	def set_llm_correct_model(self, model):
-		model = str(model or "").strip() or DEFAULT_LLM_CORRECT_MODEL
+		typed = str(model or "").strip()
+		model = typed or DEFAULT_LLM_CORRECT_MODEL
 		self._llm_correct_model = model
 		try:
 			os.environ["SYTKTV_LLM_CORRECT_MODEL"] = model
+			os.environ["SYTKTV_LLM_CORRECT_MODEL_USER"] = "1" if typed else ""
 		except Exception:
 			pass
 		return model
