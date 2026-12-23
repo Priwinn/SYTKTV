@@ -363,13 +363,16 @@ class QueueMixin:
 		"""Background thread that refreshes playlists periodically."""
 		print("🔄 Refresh thread started")
 		while not self._stop_refresh.wait(self.refresh_interval):
-			self.load_playlists(
-				self._youtube_url,
-				self._spotify_url,
-				self._spotify_client_id,
-				self._spotify_client_secret,
-				silent=True,
-			)
+			try:
+				self.load_playlists(
+					self._youtube_url,
+					self._spotify_url,
+					self._spotify_client_id,
+					self._spotify_client_secret,
+					silent=True,
+				)
+			except Exception as exc:
+				print(f"[playlists] refresh failed: {exc}")
 
 	def start_auto_refresh(self):
 		"""Start the background playlist refresh thread."""
@@ -384,9 +387,21 @@ class QueueMixin:
 		if self._refresh_thread:
 			self._refresh_thread.join(timeout=1)
 
-	def move_track(self, from_idx, to_idx):
+	def _resolve_row(self, idx, key):
+		"""``idx`` unless the queue changed since the row was drawn: then the
+		position of the track ``key`` (-1 when it is gone). Caller locks."""
+		if key is None:
+			return idx
+		if 0 <= idx < len(self._queue) and self._track_key(self._queue[idx]) == key:
+			return idx
+		return next(
+			(i for i, t in enumerate(self._queue) if self._track_key(t) == key), -1
+		)
+
+	def move_track(self, from_idx, to_idx, key=None):
 		"""Move a queue item (UI drag/drop command); None moves to the end."""
 		with self._playlist_lock:
+			from_idx = self._resolve_row(from_idx, key)
 			if not (0 <= from_idx < len(self._queue)):
 				return False
 			item = self._queue.pop(from_idx)
@@ -397,9 +412,10 @@ class QueueMixin:
 				self._queue.insert(insert_at, item)
 		return True
 
-	def move_track_to_next(self, idx):
+	def move_track_to_next(self, idx, key=None):
 		"""Move a queue item to the front (double-click next command)."""
 		with self._playlist_lock:
+			idx = self._resolve_row(idx, key)
 			if not (0 <= idx < len(self._queue)):
 				return False
 			track = self._queue.pop(idx)

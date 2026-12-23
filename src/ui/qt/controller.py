@@ -75,6 +75,12 @@ class MenuControllerMixin:
         except Exception as e:
             _report("Play next track failed", e)
 
+    def _toggle_pause(self):
+        try:
+            self.player.request_toggle_pause()
+        except Exception as e:
+            _report("Pause/resume failed", e)
+
     def _reset_counts(self):
         try:
             cleared = self.player.reset_play_counts()

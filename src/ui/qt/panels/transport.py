@@ -21,12 +21,16 @@ def build_transport_card(menu) -> QFrame:
 
     r1 = FlowLayout(h_spacing=_s(12), v_spacing=_s(10))
     b_next = menu._make_button("Next", obj="pink")
+    b_pause = menu._make_button("Pause / Resume")
     b_shuffle = menu._make_button("Shuffle")
     b_next.clicked.connect(menu._next_track)
+    b_pause.clicked.connect(menu._toggle_pause)
     b_shuffle.clicked.connect(menu._shuffle_queue)
     menu._bind_tip(b_next, "Skip to the next song.")
+    menu._bind_tip(b_pause, "Pause or resume the current song.")
     menu._bind_tip(b_shuffle, "Mix up the songs coming up next.")
     r1.addWidget(b_next)
+    r1.addWidget(b_pause)
     r1.addWidget(b_shuffle)
 
     sys_box, sys_slider, sys_val, sys_cap = menu._make_slider_block(

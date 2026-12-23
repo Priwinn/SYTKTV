@@ -119,11 +119,16 @@ def main():
         pass
     # The live karaoke separator is loaded lazily only when live VR
     # separation actually starts (VR ON on unprocessed playback).
-    player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)
+    try:
+        player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)
+    except Exception as e:
+        print(f"Playlist load failed: {e}")
 
     if not player.all_tracks:
-        print("\n❌ No tracks loaded. Please check your playlist URLs.")
-        return
+        print(
+            "\n⚠️  No tracks loaded yet (network down or wrong playlist URLs?). "
+            f"Retrying every {player.refresh_interval}s; the queue fills when it works."
+        )
 
     # Start auto-refresh
     player.start_auto_refresh()

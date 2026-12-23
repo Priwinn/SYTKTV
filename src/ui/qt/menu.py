@@ -366,7 +366,7 @@ class Menu(
             avail = self._card1.contentsRect().width() - 2 * _s(16)
             spacing = _s(12)
             item_w = _s(126)
-            slider_w = avail - 3 * item_w - 3 * spacing
+            slider_w = avail - 4 * item_w - 4 * spacing
             slider_w = max(_s(170), min(_s(286), slider_w))
             self._sysvol_box.setFixedWidth(slider_w)
             self._vr_mix_box.setFixedWidth(slider_w)
