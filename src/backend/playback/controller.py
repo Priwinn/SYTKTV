@@ -53,6 +53,9 @@ class PlaybackControllerMixin:
 			title, artist = raw_title, ""
 		if not title:
 			return None
+		skipping = self._browser_link.unavailable
+		if skipping:
+			title = f"{title} · {skipping}"
 		platform = getattr(self, "current_platform", None) or (
 			getattr(tr, "platform", "") if tr is not None else ""
 		)
@@ -63,23 +66,24 @@ class PlaybackControllerMixin:
 		}
 
 	def _start_browser_youtube(self, track: Track):
-		previous = self._current_track_title if self._via_browser else None
-		first = not self.played_tracks
-		reused = self.browser_open(track.url, previous)
 		self._current_track_title = track.title
 		self._current_track = track
 		self.current_platform = "youtube"
 		self._youtube_playing = True
 		self._via_browser = True
+		# State is set first: if a newer command interrupts the wait, leaving
+		# this track closes the tab.
 		try:
-			self.browser_present(first=first and not reused)
+			self.browser_open(track.url)
+			self.browser_present()
 		except Superseded:
 			raise
-		except Exception as exc:
-			print(f"[playback] browser fullscreen failed: {exc}")
+		except Exception:
+			self._leave_current_track(keep_tab=True)
+			raise
 		# Advancement is extension-driven (video 'ended' report via the
-		# position bridge); this timer is only a watchdog in case the
-		# extension is absent (+30s grace past expected end).
+		# position bridge); this timer is only a watchdog in case that
+		# report gets lost (+30s grace past expected end).
 		if track.duration:
 			self._start_autoplay_timer(track.duration + 30)
 
@@ -111,7 +115,10 @@ class PlaybackControllerMixin:
 		if not (self._via_browser and self._current_track_title):
 			return False
 		if not self.browser_toggle_pause(self._current_track_title):
-			print("[playback] pause: the song's browser tab was not found")
+			print("[playback] pause: the browser did not respond for the song's tab")
 			return False
-		self._toggle_watchdog()
+		# The user may have paused in the browser: follow the resulting state.
+		paused = getattr(self, "_browser_paused", None)
+		if paused is None or paused != self._autoplay_paused:
+			self._toggle_watchdog()
 		return True

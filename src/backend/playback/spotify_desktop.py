@@ -1,5 +1,7 @@
 """Desktop Spotify playback override mixin."""
 
+import time
+
 from backend.playback.session import PlaybackError
 from models import Track
 
@@ -48,3 +50,60 @@ class SpotifyDesktopMixin:
 			self._invalidate_spotify_capture(self._session_token, "paused from SYTKTV")
 			return True
 		return super()._toggle_pause()
+
+	def _focus_spotify_app(self):
+		"""Find and focus the Spotify desktop app by process name."""
+		import ctypes
+		from ctypes import wintypes
+
+		# Windows API functions
+		user32 = ctypes.windll.user32
+		kernel32 = ctypes.windll.kernel32
+		psapi = ctypes.windll.psapi
+
+		# Get window handle by enumerating all windows and checking process name
+		EnumWindows = user32.EnumWindows
+		EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+		GetWindowThreadProcessId = user32.GetWindowThreadProcessId
+		OpenProcess = kernel32.OpenProcess
+		CloseHandle = kernel32.CloseHandle
+		GetModuleBaseNameW = psapi.GetModuleBaseNameW
+		IsWindowVisible = user32.IsWindowVisible
+		SetForegroundWindow = user32.SetForegroundWindow
+		ShowWindow = user32.ShowWindow
+
+		PROCESS_QUERY_INFORMATION = 0x0400
+		PROCESS_VM_READ = 0x0010
+		SW_SHOW = 5
+
+		spotify_hwnd = None
+
+		def enum_callback(hwnd, lParam):
+			nonlocal spotify_hwnd
+			if not IsWindowVisible(hwnd):
+				return True
+
+			# Get process ID for this window
+			pid = wintypes.DWORD()
+			GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+
+			# Open process to get its name
+			hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid.value)
+			if hProcess:
+				try:
+					buffer = ctypes.create_unicode_buffer(260)
+					if GetModuleBaseNameW(hProcess, None, buffer, 260) > 0:
+						process_name = buffer.value.lower()
+						if process_name == "spotify.exe":
+							spotify_hwnd = hwnd
+							return False  # Stop enumeration
+				finally:
+					CloseHandle(hProcess)
+			return True
+
+		EnumWindows(EnumWindowsProc(enum_callback), 0)
+
+		if spotify_hwnd:
+			ShowWindow(spotify_hwnd, SW_SHOW)
+			time.sleep(0.1)
+			SetForegroundWindow(spotify_hwnd)

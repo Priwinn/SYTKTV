@@ -10,6 +10,7 @@ import threading
 import time
 
 from backend.playback.worker import PlaybackWorker, Superseded
+from backend.services.browser_link import BrowserLink, BrowserUnavailable
 from backend.services.media_ids import spotify_track_id, youtube_video_id
 from models import Track
 
@@ -38,6 +39,8 @@ class PlaybackSessionMixin:
 		self._spotify_pause_retries = 0
 		self._shutdown_done = False
 		self._app_closed = False
+		self._browser_link = BrowserLink()
+		self._browser_paused = None
 
 	# --- worker plumbing -------------------------------------------------
 	def _playback_worker(self) -> PlaybackWorker:
@@ -104,13 +107,18 @@ class PlaybackSessionMixin:
 
 	# --- commands (worker thread only) -----------------------------------
 	def _cmd_next(self, presses: int = 1):
+		self._browser_link.clear_unavailable()  # by hand: try the browser again
 		self._advance(skip=max(0, presses - 1))
 
 	def _cmd_play(self, track: Track):
+		self._browser_link.clear_unavailable()
 		try:
 			self._load_and_start(track)
 		except Superseded:
 			raise
+		except BrowserUnavailable:
+			self._pass_over(track)
+			self._advance(unplayable={self._track_key(track)})
 		except Exception as exc:
 			print(f"[playback] could not start '{track.title}': {exc}")
 			self._pass_over(track)
@@ -131,12 +139,25 @@ class PlaybackSessionMixin:
 		early = player_died and time.monotonic() - self._session_started < self._EARLY_DEATH_SEC
 		self._early_deaths = self._early_deaths + 1 if early else 0
 		print("\n⏭️  Track finished — auto-playing next track")
-		self._leave_current_track()
+		self._leave_current_track(keep_tab=self._next_uses_browser())
 		if self._early_deaths >= self._MAX_START_FAILURES:
 			self._early_deaths = 0
 			self._go_idle("mpv keeps exiting right after it starts")
 			return
 		self._advance()
+
+	def _next_uses_browser(self) -> bool:
+		"""Whether the song tab should stay for the next song (it then stays
+		full screen). Otherwise it is closed at once, before YouTube's
+		autoplay can start something else while the next song loads."""
+		with self._playlist_lock:
+			track = self._queue[0] if self._queue else None
+		if track is None or track.platform != "youtube" or self._early_deaths:
+			return False
+		ready = self._preprocess is not None and self._preprocess.is_ready(
+			youtube_video_id(track.url or "")
+		)
+		return not ready
 
 	def _cmd_retry_spotify_pause(self):
 		if self._spotify_pause_retries <= 0:
@@ -147,22 +168,19 @@ class PlaybackSessionMixin:
 			self._spotify_pause_retries -= 1
 
 	# --- queue stepping ----------------------------------------------------
-	def _take_next(self):
+	def _take_next(self, exclude=frozenset()):
 		"""Head of the queue that was not just skipped/failed, moved to its
-		post-play tier so Next Up shows its new position while it plays."""
+		post-play tier so Next Up shows its new position while it plays.
+		Keys in ``exclude`` are never returned."""
 		with self._playlist_lock:
-			if not self._queue:
+			keys = [self._track_key(track) for track in self._queue]
+			allowed = [i for i, key in enumerate(keys) if key not in exclude]
+			if not allowed:
 				return None
-			index = next(
-				(
-					i for i, track in enumerate(self._queue)
-					if self._track_key(track) not in self._passed_over
-				),
-				None,
-			)
+			index = next((i for i in allowed if keys[i] not in self._passed_over), None)
 			if index is None:
 				self._passed_over.clear()
-				index = 0
+				index = allowed[0]
 			track = self._queue.pop(index)
 			self._insert_track_by_tier(
 				track, self.play_counts.get(self._track_key(track), 0) + 1
@@ -182,7 +200,7 @@ class PlaybackSessionMixin:
 					break
 		self.update_menu_file()
 
-	def _advance(self, skip: int = 0, failures: int = 0):
+	def _advance(self, skip: int = 0, failures: int = 0, unplayable=None):
 		if not self._queue:
 			self._fill_queue()
 		if not self._queue:
@@ -191,14 +209,20 @@ class PlaybackSessionMixin:
 		for _ in range(skip):
 			self._pass_over(self._take_next())
 		limit = min(self._MAX_START_FAILURES, len(self._queue))
+		# Browser songs without the extension are not failures, but each is
+		# tried only once so a queue of nothing else comes to an end.
+		unplayable = set() if unplayable is None else unplayable
 		while True:
 			if failures >= limit:
 				self._go_idle(f"{failures} songs in a row failed to start")
 				return
-			if failures and self._worker is not None:
+			if (failures or unplayable) and self._worker is not None:
 				self._worker.check()
-			track = self._take_next()
+			track = self._take_next(unplayable)
 			if track is None:
+				if unplayable:
+					message = self._browser_link.disabled or self._browser_link.unavailable
+					self._go_idle("no song in the queue can be played", message)
 				return
 			self.update_menu_file()
 			try:
@@ -207,15 +231,18 @@ class PlaybackSessionMixin:
 			except Superseded:
 				self._pass_over(track)
 				raise
+			except BrowserUnavailable:
+				unplayable.add(self._track_key(track))
+				self._pass_over(track)
 			except Exception as exc:
 				print(f"[playback] could not start '{track.title}': {exc}")
 				failures += 1
 				self._pass_over(track)
 
-	def _go_idle(self, reason: str):
+	def _go_idle(self, reason: str, message: str | None = None):
 		self._leave_current_track()
 		self._passed_over.clear()
-		self._idle_message = "Stopped: songs failed to start (see console)"
+		self._idle_message = message or "Stopped: songs failed to start (see console)"
 		print(f"[playback] stopped: {reason}. Press Next to try again.")
 		self._sync_vr_safely()
 		self.update_menu_file()
@@ -235,20 +262,15 @@ class PlaybackSessionMixin:
 		"""Slow, interruptible work done while the current song still plays.
 		Returns {"vid": ...} / {"sid": ...} when cached local playback is usable."""
 		if track.platform == "youtube":
+			vid = self._cached_youtube_id(track)
+			if not vid:
+				self._browser_link.check_available()  # before any slow work
 			if not track.duration:
 				track.duration = self._wait_call(
 					self._fetch_youtube_duration, track.url,
 					key=("duration", track.url),
 				)
-			vid = youtube_video_id(track.url or "")
-			if vid and self._preprocess is not None and self._preprocess.is_ready(vid):
-				from backend.services.mpv_sync_player import find_mpv
-
-				if not find_mpv():
-					print("[preprocess] mpv not found; using browser playback")
-				elif self._fetch_cache_entry(self._preprocess, vid):
-					return {"vid": vid}
-			return {}
+			return {"vid": vid} if vid else {}
 		sid = spotify_track_id(track.uri or track.url)
 		capture = self._spotify_capture
 		if sid and capture is not None and capture.is_cached(sid):
@@ -256,6 +278,18 @@ class PlaybackSessionMixin:
 				return {"sid": sid}
 		self._prepare_live_spotify(track)
 		return {}
+
+	def _cached_youtube_id(self, track: Track):
+		"""Video id if the song can play from the local cache, else None."""
+		vid = youtube_video_id(track.url or "")
+		if vid and self._preprocess is not None and self._preprocess.is_ready(vid):
+			from backend.services.mpv_sync_player import find_mpv
+
+			if not find_mpv():
+				print("[preprocess] mpv not found; using browser playback")
+			elif self._fetch_cache_entry(self._preprocess, vid):
+				return vid
+		return None
 
 	def _fetch_cache_entry(self, manager, entry_id: str) -> bool:
 		"""Make a cache entry local (may download from the remote server)."""

@@ -62,11 +62,8 @@ class PlayerCoreMixin:
 		self._queue_added_counter: int = 0
 		# Next Up window handle (optional)
 		self._next_up_window = None
-		# Last browser window a tab was successfully focused in (tried first)
-		self._last_browser_window = None
-		# Extension position bridge (seek/pause/ended reports resync the
-		# autoplay watchdog when the user manipulates the YouTube UI
-		# directly instead of the SYTKTV UI)
+		# Extension bridge: browser playback commands, and seek/pause/ended
+		# reports that resync the autoplay watchdog
 		self._position_bridge_server = None
 		# Remote preprocess cache role/settings (Advanced UI): off|server|client
 		self._remote_cache_url = os.getenv("SYTKTV_REMOTE_CACHE_URL", "").strip()
@@ -138,14 +135,18 @@ class PlayerCoreMixin:
 		# Load persisted play counts and queue-addition order from disk if present
 		self._load_play_counts()
 		self._load_queue_added_order()
-		# Start the extension position bridge (loopback HTTP, best-effort:
-		# if the port is taken the extension simply keeps working standalone)
+		# Start the extension bridge (loopback HTTP; without it, e.g. if the
+		# port is taken, browser songs are skipped)
 		try:
 			from backend.services.position_bridge import start_position_bridge
 
 			self._position_bridge_server, _bridge_thread = start_position_bridge(self)
 		except Exception as e:
 			print(f"[bridge] failed to start: {e}")
+		if self._position_bridge_server is None:
+			self._browser_link.disabled = (
+				"Browser songs are off: port 8765 is in use (see console)"
+			)
 		# YouTube preprocess cache + mpv synced playback (optional path;
 		# any failure falls back to browser playback)
 		self._mpv_player = None

@@ -1,14 +1,16 @@
 """Extracted player-core mixin: autoplay timers, extension position resync and track end."""
 
-import re
 import threading
 import time
 from typing import Optional
 
+from backend.services.media_ids import youtube_video_id
+
 
 class AutoAdvanceMixin:
 
-	def handle_external_position(self, video_id: str, current_time: float, duration, paused: bool, ended: bool) -> bool:
+	def handle_external_position(self, video_id: str, current_time: float, duration, paused: bool, ended: bool,
+	                              failed: bool = False) -> bool:
 		"""Handle a transport report from the browser extension (user seeked,
 		paused/resumed, or the YouTube video ended outside the SYTKTV UI).
 
@@ -28,11 +30,11 @@ class AutoAdvanceMixin:
 			or not self._via_browser
 		):
 			return False
-		m = re.search(r"[?&]v=([\w-]{6,})", track.url or "")
-		if not m or m.group(1) != video_id:
+		if youtube_video_id(track.url or "") != video_id:
 			return False
-		if ended:
-			print(f"[bridge] video ended reported at {current_time:.1f}s — advancing")
+		if ended or failed:
+			reason = "cannot be played" if failed else f"ended at {current_time:.1f}s"
+			print(f"[bridge] video {reason} — advancing")
 			self.notify_track_ended(token)
 		else:
 			self._dispatch(
@@ -67,7 +69,7 @@ class AutoAdvanceMixin:
 
 		YouTube advancement is driven by the extension's 'ended' report;
 		the timer re-armed here is only a watchdog (expected remaining
-		time + 30s grace) in case the extension never reports.
+		time + 30s grace) in case the report never arrives.
 		"""
 		dur = float(getattr(track, "duration", 0) or 0)
 		if dur <= 0:
@@ -121,18 +123,3 @@ class AutoAdvanceMixin:
 			return float(duration) if duration else None
 		except Exception:
 			return None
-
-	def _wait_until(self, predicate, timeout: float = 0.5, interval: float = 0.02):
-		"""Poll predicate until it returns truthy or timeout expires.
-
-		Returns the predicate's truthy result, or None on timeout. Replaces
-		fixed sleeps: fast paths return almost immediately.
-		"""
-		deadline = time.monotonic() + timeout
-		while True:
-			result = predicate()
-			if result:
-				return result
-			if time.monotonic() >= deadline:
-				return None
-			time.sleep(interval)
