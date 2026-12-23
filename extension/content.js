@@ -10,69 +10,6 @@
   if (window.__sytktvLyricsLoaded) return;
   window.__sytktvLyricsLoaded = true;
 
-  const CONTENT_PARTS = ["lyrics_diarization.js", "content_state.js", "content_controls.js", "content_render.js"];
-
-  // The extension loads the part scripts via manifest.json before this file.
-  // When this file is evaluated standalone (VM-based unit tests), load the
-  // sibling part files synchronously from the extension directory instead.
-  function loadStandaloneParts(fileNames) {
-    var req = null;
-    try {
-      if (typeof require === "function") req = require;
-      else {
-        var hostProcess = console.constructor.constructor("return typeof process !== 'undefined' ? process : null")();
-        if (hostProcess && hostProcess.mainModule && hostProcess.mainModule.require) {
-          req = hostProcess.mainModule.require.bind(hostProcess.mainModule);
-        }
-      }
-    } catch (e) { req = null; }
-    if (!req) throw new Error("SYTKTV parts not loaded and no standalone loader available");
-    var fs = req("fs");
-    var path = req("path");
-    var proc = req("process");
-    var dirs = [];
-    function addAncestors(start) {
-      if (!start) return;
-      var cur = path.resolve(start);
-      for (;;) {
-        dirs.push(path.join(cur, "extension"));
-        dirs.push(cur);
-        var parent = path.dirname(cur);
-        if (parent === cur) break;
-        cur = parent;
-      }
-    }
-    try { addAncestors(proc.cwd()); } catch (e) {}
-    if (proc.mainModule && proc.mainModule.filename) {
-      try {
-        addAncestors(path.dirname(proc.mainModule.filename));
-        var src = fs.readFileSync(proc.mainModule.filename, "utf8");
-        var re = /["'`]([^"'`\r\n]*?)[\\/]+extension[\\/]+/g;
-        var m;
-        while ((m = re.exec(src))) {
-          var raw = m[0].slice(1).replace(/\\\\/g, "/").replace(/\\/g, "/");
-          var idx = raw.lastIndexOf("extension");
-          if (idx >= 0) dirs.push(path.join(raw.slice(0, idx), "extension"));
-        }
-      } catch (e) {}
-    }
-    for (var i = 0; i < dirs.length; i++) {
-      var dir = dirs[i];
-      var ok = true;
-      for (var j = 0; j < fileNames.length; j++) {
-        if (!fs.existsSync(path.join(dir, fileNames[j]))) { ok = false; break; }
-      }
-      if (!ok || !fs.existsSync(path.join(dir, "manifest.json"))) continue;
-      for (var k = 0; k < fileNames.length; k++) (0, eval)(fs.readFileSync(path.join(dir, fileNames[k]), "utf8"));
-      return;
-    }
-    throw new Error("SYTKTV parts not found");
-  }
-
-  const P = globalThis.__sytktvContentParts;
-  if (!P || !P.loadSettings || !P.renderLines || !P.onControlsClick) {
-    loadStandaloneParts(CONTENT_PARTS);
-  }
   const C = globalThis.__sytktvContentParts;
   const {
     state, OVERLAY_ID, DEFAULT_PARSE_ENDPOINT, normalizeParseEndpoint,
