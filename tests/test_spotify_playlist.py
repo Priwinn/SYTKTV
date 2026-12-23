@@ -66,11 +66,11 @@ class SpotifyPlaylistTests(unittest.TestCase):
             self.assertEqual(self.fetch()[0], ["a"])
 
     def serve(self, names):
-        """Serve ``names`` in pages; returns the (offset, limit) requested."""
+        """Serve ``names`` in pages; returns the requested offsets."""
         requests = []
 
-        def items(playlist_id, additional_types, limit=50, offset=0):
-            requests.append((offset, limit))
+        def items(playlist_id, additional_types, limit=100, offset=0):
+            requests.append(offset)
             end = offset + limit
             return page(*names[offset:end], total=len(names),
                         next_url=end if end < len(names) else None)
@@ -81,15 +81,23 @@ class SpotifyPlaylistTests(unittest.TestCase):
         )
         return requests
 
-    def test_refresh_requests_only_the_end_until_something_changes(self):
+    def test_a_playlist_that_fits_one_page_takes_one_request(self):
         names = [f"s{i}" for i in range(67)]
         requests = self.serve(names)
+        for _ in range(2):
+            self.assertEqual(self.fetch()[0], names)
+            names[3], names[4] = names[4], names[3]
+        self.assertEqual(requests, [0, 0])
+
+    def test_refresh_requests_only_the_end_until_something_changes(self):
+        names = [f"s{i}" for i in range(167)]
+        requests = self.serve(names)
         self.assertEqual(self.fetch()[0], names)
-        self.assertEqual(requests, [(0, 50), (50, 50)])
+        self.assertEqual(requests, [0, 100])
 
         del requests[:]
         self.assertEqual(self.fetch()[0], names)
-        self.assertEqual(requests, [(48, 20)])
+        self.assertEqual(requests, [68])
 
         for change in (
             lambda: names.append("new"),
@@ -100,10 +108,10 @@ class SpotifyPlaylistTests(unittest.TestCase):
             change()
             del requests[:]
             self.assertEqual(self.fetch()[0], names)
-            self.assertEqual(requests[1:3], [(0, 50), (50, 50)])
+            self.assertEqual(requests[1:3], [0, 100])
             del requests[:]
             self.assertEqual(self.fetch()[0], names)
-            self.assertEqual(requests, [(len(names) - 19, 20)])
+            self.assertEqual(requests, [len(names) - 99])
 
     def test_items_reads_every_page_in_both_item_shapes(self):
         self.client.playlist_items.return_value = page("a", next_url="page-2")
@@ -111,7 +119,7 @@ class SpotifyPlaylistTests(unittest.TestCase):
 
         self.assertEqual(self.fetch()[0], ["a", "b"])
         self.client.playlist_items.assert_called_once_with(
-            "abc123", additional_types=("track",)
+            "abc123", additional_types=("track",), limit=100, offset=0
         )
         self.client._get.assert_not_called()
 
@@ -138,6 +146,7 @@ class SpotifyPlaylistTests(unittest.TestCase):
                 self.client._get.assert_called_once_with(
                     "playlists/abc123/tracks",
                     limit=100,
+                    offset=0,
                     additional_types="track",
                 )
                 self.client.next.assert_called_once()
