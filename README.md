@@ -4,38 +4,124 @@ A small Python utility that queues content from YouTube and Spotify playlists an
 
 ## Features
 
-- 🎬 Fetches videos from public YouTube playlists
-- 🎵 Fetches tracks from public Spotify playlists
-- 🎲 Small GUI showing the upcoming queue, supports shuffle, drag-reorder, and play/pause controls
-- 🌐 Opens YouTube videos and Spotify songs in your default browser and (optionally) focuses the Spotify desktop app to show lyrics
-- ✨ Built-in SYTKTV Lyrics browser extension: synced lyric overlay on YouTube (LRCLIB / YouTube CC sources, CJK romanization) that also reports seek/pause/end back to the app so playback stays in sync when you use the YouTube UI directly
-- 💾 Persists a play-count file so tracks with the lowest counts are prioritized (delete the file to reset)
-- Live voice removal using the karaoke `bs` RoFormer separator
+- **One karaoke queue for YouTube and Spotify** — load public playlists, keep the queue fresh automatically, and prioritize songs you have played least.
+- **A clear Next Up screen** — see what is playing, what is coming next, and the latest additions; shuffle, reorder by dragging, adjust system volume, and go fullscreen. Works on one screen or two, with a button to swap the playing and UI screens if your monitors are the other way around.
+- **Play your way** — use normal browser playback, or let SYTKTV prepare songs for a dedicated karaoke view with video, synced lyrics, and separated backing tracks. If preparation is unavailable, it falls back to browser playback.
+- **Lyrics that follow the song** — fetch synced lyrics from online lyric sources or video captions, or generate them from the audio with speech recognition. Optional AI cleanup fixes misheard words and rough timing. Lyrics adapt automatically to early/late sources and can show pinyin/romaji, karaoke highlighting, speaker colors, and 1–3 lines at a time.
+- **Karaoke-style audio** — remove vocals live with the Voice Mix control while singing, or save prepared songs once and replay them with backing tracks.
+- **Share a prepared library between computers** — one computer can prepare and store songs for everyone; other computers can download songs automatically when needed, see progress, and play from their local copy.
+- **Optional SYTKTV browser extension** — adds lyrics over YouTube, helps keep seeking, pausing, and next-track in sync, and offers optional AI transcription, correction, and title detection.
+- **Convenient extras** — QR codes for playlists, saved play counts and settings, adjustable lyric timing and size, and a choice of lyrics source.
+
+
+## Installation presets
+
+Choose the preset that matches how you use SYTKTV. Python 3.11+, the virtualenv and `requirements.txt` are required for every preset.
+
+| Preset | Features enabled | Install / configure | Features not enabled (unless you add the optional stack) |
+| --- | --- | --- | --- |
+| **Browser YouTube only** | YouTube queue and controls; browser YouTube playback; extension lyrics with seek/pause sync and auto-next; optional extension AI transcription/correction/title parsing; one- or two-screen UI | Python + `requirements.txt`; browser + SYTKTV Lyrics extension (recommended for lyrics/sync); YouTube playlist URL; set Preprocess off (`SYTKTV_PREPROCESS=0`) and Spotify capture off (`SYTKTV_SPOTIFY_CAPTURE=0`) | Preprocessed/mpv YouTube playback, Spotify playlists/playback, Spotify capture/cache, live VR voice removal, remote cache service, local preprocessing/ASR/separation |
+| **Spotify only** | Spotify queue and controls; browser/desktop Spotify playback; desktop Spotify lyrics (optional spicetify); one- or two-screen UI | Python + `requirements.txt`; Spotify Developer credentials + playlist URL; Spotify desktop app (for lyrics); optional spicetify; set Preprocess off and Spotify capture off unless caching | YouTube playlists/browser extension features, cached Spotify stems playback, Spotify capture/prefetch cache, live VR voice removal, remote cache service, local preprocessing |
+| **Local preprocessing** | Everything in basic playback **plus**: prepares karaoke-ready YouTube songs on this computer with synced lyrics, backing tracks, cleaned titles and cached playback; optional automatic Spotify song saving; live VR vocal removal; no network sharing required | Python + `requirements.txt`; ffmpeg; Deno + Node.js/POT server; CUDA PyTorch; separator models (auto-downloaded); mpv for prepared playback; VB-Cable + SoundVolumeView for Spotify capture/live VR (optional if YouTube-only); Gemini key optional; keep Preprocess On and Remote Cache Off | Remote cache sharing between computers (use the Server + Client presets for that); browser extension is optional except when falling back to browser YouTube |
+| **Preprocess server (PREP)** | Everything in basic playback **plus**: prepares and stores karaoke-ready songs with synced lyrics, backing tracks and cleaned titles; optional automatic Spotify song saving; shares the prepared library with other computers | Python + `requirements.txt`; ffmpeg; Deno + Node.js/POT server; CUDA PyTorch; separator models (auto-downloaded); VB-Cable + SoundVolumeView only for Spotify capture; Gemini key optional (LLM title cleanup, Gemini Transcribe ASR, LLM correction); set Remote Cache role Server | Nothing required for serving — mpv, browser extension, and GUI playback are optional only if the server also plays locally |
+| **Preprocess client (PLAY)** | Plays prepared YouTube and Spotify songs from the shared library with synced lyrics and backing tracks; automatic downloads with progress; cleaned song titles while downloading; local-only delete and re-download; two-screen UI | Python + `requirements.txt`; mpv; Remote Cache role Client + server URL/token; Preprocess off (`SYTKTV_PREPROCESS=0`). Optional: Chrome extension (non-cached browser fallback), KaiTi font, ffmpeg/ffprobe (fallback/dimension probing) | Local preprocessing/ASR/separation, Spotify capture/prefetch, live VR voice removal, remote server role — install the PREP stack on the client only if you want local preprocessing/VR/Spotify fallbacks when the remote is unavailable |
+
+Minimal `.env` examples:
+
+```env
+# Browser YouTube only
+YOUTUBE_PLAYLIST_URL=https://www.youtube.com/playlist?list=...
+SYTKTV_PREPROCESS=0
+SYTKTV_SPOTIFY_CAPTURE=0
+```
+
+```env
+# Spotify only (no local preprocess/cache)
+SPOTIFY_PLAYLIST_URL=https://open.spotify.com/playlist/...
+SPOTIPY_CLIENT_ID=...
+SPOTIPY_CLIENT_SECRET=...
+SYTKTV_PREPROCESS=0
+SYTKTV_SPOTIFY_CAPTURE=0
+```
+
+```env
+# Local preprocessing (single computer, no remote cache)
+YOUTUBE_PLAYLIST_URL=https://www.youtube.com/playlist?list=...
+# Optional, only if saving Spotify songs on this computer (needs VB-Cable):
+SPOTIFY_PLAYLIST_URL=https://open.spotify.com/playlist/...
+SPOTIPY_CLIENT_ID=...
+SPOTIPY_CLIENT_SECRET=...
+SYTKTV_PREPROCESS=1
+SYTKTV_SPOTIFY_CAPTURE=1
+```
+
+```env
+# Preprocess server (also set Remote Cache role = Server in Next Up > Advanced)
+YOUTUBE_PLAYLIST_URL=https://www.youtube.com/playlist?list=...
+# Optional, only if capturing Spotify on this server:
+SPOTIFY_PLAYLIST_URL=https://open.spotify.com/playlist/...
+SPOTIPY_CLIENT_ID=...
+SPOTIPY_CLIENT_SECRET=...
+SYTKTV_REMOTE_CACHE_SERVE=1
+SYTKTV_REMOTE_CACHE_HOST=0.0.0.0
+SYTKTV_REMOTE_CACHE_PORT=8790
+SYTKTV_REMOTE_CACHE_TOKEN=change-me
+SYTKTV_PREPROCESS=1
+```
+
+```env
+# Preprocess client (also set Remote Cache role = Client in Next Up > Advanced)
+YOUTUBE_PLAYLIST_URL=https://www.youtube.com/playlist?list=...
+# Optional, only if playing remote-cached Spotify:
+SPOTIFY_PLAYLIST_URL=https://open.spotify.com/playlist/...
+SPOTIPY_CLIENT_ID=...
+SPOTIPY_CLIENT_SECRET=...
+SYTKTV_REMOTE_CACHE_URL=http://prep-host:8790
+SYTKTV_REMOTE_CACHE_TOKEN=change-me
+SYTKTV_PREPROCESS=0
+```
+
+For the client, the server must be reachable over your private network/VPN (for example Tailscale). The client needs only the small playback stack above, not the full preprocessing stack; install the preprocess server requirements on it only if you want local preprocessing/VR fallbacks when the remote is unavailable.
 
 
 ## Setup
 
+Steps marked **[All presets]**, **[Preprocess]**, **[YouTube preprocessing]**, **[Spotify capture]**, **[Browser YouTube]** or **[VR]** indicate which enabled feature/preset needs them. Optional items can be skipped for a minimal setup.
+
 ### 0. System prerequisites
 
-Recommended: a 64-bit Python install, a recent NVIDIA GPU driver for CUDA, and the repo at a **simple local path without commas or unusual punctuation** (for example `C:\SYTKTV`). Some path characters (e.g. a comma in a synced-folder path) can confuse Qt's plugin lookup and slow down Deno's first start.
+Use a 64-bit Python install and place the repo at a **simple local path without commas or unusual punctuation** (for example `C:\SYTKTV`). Some path characters (e.g. a comma in a synced-folder path) can confuse Qt's plugin lookup and slow down Deno's first start. A recent NVIDIA GPU driver for CUDA is recommended only for local preprocessing, a preprocess server, or live VR voice removal.
 
-On Windows, install the helper tools with `winget` from PowerShell:
+On Windows, install the helper tools with `winget` from PowerShell (install only the ones your preset needs):
 
 ```powershell
-winget install --id Gyan.FFmpeg -e --source winget
-winget install --id shinchiro.mpv -e --source winget
-winget install --id DenoLand.Deno -e --source winget
-winget install --id OpenJS.NodeJS.LTS -e --source winget
+winget install --id Gyan.FFmpeg -e --source winget          # Preprocess (YouTube download/stems/Spotify capture)
+winget install --id shinchiro.mpv -e --source winget         # Preprocess client (cached playback)
+winget install --id DenoLand.Deno -e --source winget         # Preprocess server / YouTube local preprocess
+winget install --id OpenJS.NodeJS.LTS -e --source winget     # Preprocess server / POT server setup only
 ```
 
-- **ffmpeg / ffprobe** — needed by `yt-dlp` to merge video+audio and by stem/lyrics processing
-- **mpv** — needed for preprocessed / cached playback
-- **Deno** — runs the local bgutil POT server used for YouTube preprocessing
-- **Node.js** — only needed once to install the POT server's npm dependencies
+- **Required for all presets:** 64-bit Python 3.11+; PySide6/Pillow/qrcode etc. come from `requirements.txt`; a browser (for browser playback) or Spotify desktop app (for Spotify playback).
+- **ffmpeg / ffprobe** — required for preprocess server/local preprocessing (`yt-dlp` merge, stems, ASR, Spotify capture) and Spotify cache finalization; optional on a preprocess client unless you want local preprocess fallback or `ffprobe` dimension probing for entries without metadata.
+- **mpv** — required on a preprocess client for cached/preprocessed playback; optional on a preprocess server only if it also plays locally.
+- **Deno** — required only for YouTube preprocessing (local or preprocess server); not needed for browser-only, Spotify-only, or a cache-only client.
+- **Node.js** — required only once to install the POT server's npm dependencies on the machine doing YouTube preprocessing.
+- **NVIDIA GPU + CUDA PyTorch** — required only for local preprocessing (ASR/separation) or live VR voice removal; not needed for browser playback or cache-only client playback.
+- **VB-Cable (+ SoundVolumeView)** — required only for Spotify capture/prefetch and live VR voice removal; not needed for browser playback or plain preprocessed YouTube clients.
+- **Gemini API key** — optional; enables LLM title/artist parsing, Gemini Transcribe ASR and LLM ASR correction. Without it the app falls back to local/heuristic paths.
+- **SYTKTV Lyrics extension** — recommended/required for YouTube browser lyrics, seek sync and auto-advance; optional on a cache-only client except when falling back to browser YouTube.
+
+**Optional: Chinese lyrics font.** SYTKTV renders Chinese lyrics with Windows **KaiTi** (`simkai.ttf`) and pinyin with **Yu Gothic**. KaiTi is not present on every Windows install. To install it, enable **Chinese (Simplified) Supplemental Fonts** in Settings > System > Optional features > Add a feature, or from an Administrator PowerShell run:
+
+```powershell
+Add-WindowsCapability -Online -Name Language.Fonts.Hans~~~und-HANS~0.0.1.0
+```
+
+If KaiTi is not installed, rendering falls back to Microsoft YaHei and still works, but installing KaiTi gives the intended look and spacing. Restart SYTKTV after installing the font.
 
 If an install fails or is interrupted, re-run that `winget` command. **Close and reopen your terminal / editor afterwards**: already-running shells keep their old `PATH`, so `ffmpeg` or `deno` will look missing until you restart them. Check with `ffmpeg -version`, `mpv --version`, `deno --version` and `node --version`.
 
-### 1. Python environment and dependencies
+### 1. Python environment and dependencies **[All presets]**
 
 Use a 64-bit **Python 3.11+** (3.11–3.14 are supported). Create and use a virtual environment from the repo root:
 
@@ -47,7 +133,9 @@ venv\Scripts\python.exe -m pip install -r requirements.txt
 
 `pip install` can take several minutes (some packages may be built from source and `transformers` is large to byte-compile) — let it finish.
 
-Playback/voice removal needs a **CUDA build of PyTorch** (the CPU-only build is too slow). Install PyTorch and, if needed, `torchaudio` from the same CUDA wheel index so the versions stay compatible, for example:
+#### CUDA PyTorch **[Preprocess / VR only — not needed for browser-only or cache-only client]**
+
+Local preprocessing/voice removal needs a **CUDA build of PyTorch** (the CPU-only build is too slow). Skip this for browser YouTube-only, Spotify-only, or a preprocess client using remote caches. Install PyTorch and, if needed, `torchaudio` from the same CUDA wheel index so the versions stay compatible, for example:
 
 ```powershell
 venv\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
@@ -59,7 +147,7 @@ If pip resolves mismatched torch/torchaudio versions, pin both to the same relea
 venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-#### bgutil POT server (used for preprocessed YouTube playback)
+#### bgutil POT server **[YouTube preprocessing only — skip for browser-only, Spotify-only, and cache-only client]**
 
 The app starts a local POT server from `tools/bgutil-pot-provider/server` through Deno when it needs to download YouTube audio. Set it up once:
 
@@ -80,7 +168,7 @@ Notes:
 - The pinned `requirements.txt` contains the packages used during development. Some GUI features (image preview for QR codes) require `Pillow`/`qrcode` which are included.
 - On Windows, pixel-based automation (used by VR/voice-removal helpers) is resolution/scale dependent — see the **Test environment** note below.
 
-### 2. Spotify API Credentials
+### 2. Spotify API Credentials **[Spotify presets only — skip for YouTube-only]**
 
 To access Spotify playlists, you need API credentials:
 
@@ -90,9 +178,9 @@ To access Spotify playlists, you need API credentials:
 4. Fill in the app details (name, description)
 5. Copy your **Client ID** and **Client Secret**
 
-### 3. Configure environment
+### 3. Configure environment **[All presets — fill in only the services you use]**
 
-Copy `.env.example` to `.env` (or create a `.env` file) and fill in the values:
+Copy `.env.example` to `.env` (or create a `.env` file) and fill in the values for your preset (see the minimal examples above):
 
 ```bash
 copy .env.example .env
@@ -107,16 +195,16 @@ YOUTUBE_PLAYLIST_URL=https://www.youtube.com/playlist?list=PLxxxxx
 SPOTIFY_PLAYLIST_URL=https://open.spotify.com/playlist/xxxxx
 ```
 
-Configuration is read from `.env` only (there are no interactive prompts). Replace the `----` placeholders with real values — leaving `----` in place makes the app treat them as real playlist URLs/credentials. If both playlist URLs are empty, the app prints a warning and exits.
+Configuration is read from `.env` only (there are no interactive prompts). Replace the `----` placeholders with real values for the services you use, and set the unused playlist URL(s) to empty — leaving `----` in place makes the app treat them as real playlist URLs/credentials. If both playlist URLs are empty, the app prints a warning and exits.
 
 You can use Spotify collaboration links or standard playlist links. Note: some Spotify collaboration links may expire — verify link behavior with Spotify if you rely on invite links.
 
-### 4. Install spicetify and modded lyrics plus (Optional)
+### 4. Install spicetify and modded lyrics plus **[Optional — Spotify desktop lyrics only]**
 In order to use extended lyrics options, including romanization of Korean, Chinese and Japanese, follow instructions to install the extended spicetify lyrics plus:
 
 https://github.com/Priwinn/extendedLyrics
 
-### 5. Install the SYTKTV Lyrics extension (recommended)
+### 5. Install the SYTKTV Lyrics extension **[Recommended for browser YouTube; optional otherwise]**
 
 The `extension/` folder in this repo is a Chrome/Chromium extension that shows synced lyrics over YouTube videos and reports transport events (seek / pause / video ended) to the Python app on `127.0.0.1:8765`, so the app can resync its playback timing when you scrub or pause in the YouTube UI instead of the SYTKTV UI.
 
@@ -137,9 +225,9 @@ If you dismissed or blocked the prompt, nothing breaks loudly — lyrics still s
 
 Privacy/cost notes: the video title, channel name, and description are sent to Google's Gemini API; the Gemini download source also sends the downloaded audio to Gemini Transcribe 1 and (when LLM correction is enabled) to the Gemini correction model. Nothing is sent anywhere else. Free-tier quotas are ample for personal use.
 
-### 6. Install VB-Cable and SoundVolumeView (Optional, for live VR voice removal)
+### 6. Install VB-Cable and SoundVolumeView **[Optional — live VR voice removal and Spotify capture/prefetch]**
 
-If you want to use live VR voice removal (karaoke `bs` separator) you will need to install VB-cable
+If you want to use live VR voice removal (karaoke `bs` separator) or Spotify capture/prefetch, you will need to install VB-cable
 https://vb-audio.com/Cable/
 
 For automatic per-app audio routing to the cable when VR voice removal is turned on, also place NirSoft's `SoundVolumeView.exe` in the repo's `tools/` folder (or set `SYTKTV_SVV_PATH` in `.env`):
@@ -179,12 +267,20 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 
 ## Requirements
 
-- Python 3.11+ (64-bit)
-- ffmpeg, mpv, Deno, and Node.js (for the bgutil POT server) — see step 0
-- Chrome/Edge/Chromium with the SYTKTV Lyrics extension (step 5) for YouTube lyrics + sync
-- Spotify Desktop App (for Spotify lyrics, optional)
+**Required for every preset**
+- Python 3.11+ (64-bit) and the packages in `requirements.txt`
 - Internet connection
-- Spotify Developer account (free) for API credentials
+- At least one playlist URL (`YOUTUBE_PLAYLIST_URL` and/or `SPOTIFY_PLAYLIST_URL`)
+
+**Optional / preset-specific**
+- **Spotify playlists/playback:** Spotify Developer account (free) for `SPOTIPY_CLIENT_ID`/`SPOTIPY_CLIENT_SECRET`; Spotify Desktop App for Spotify lyrics; optional spicetify (step 4)
+- **Browser YouTube lyrics/sync/auto-advance:** Chrome/Edge/Chromium with the SYTKTV Lyrics extension (step 5)
+- **Local preprocessing or preprocess server:** ffmpeg/ffprobe, Deno, Node.js (POT server setup), NVIDIA GPU + CUDA PyTorch, separator models
+- **Preprocess client/PLAY:** mpv (cached playback); optional ffmpeg/ffprobe and extension for fallbacks
+- **Spotify capture/prefetch:** VB-Cable, SoundVolumeView (optional automatic routing), ffmpeg, CUDA PyTorch separator
+- **Live VR voice removal:** VB-Cable, optional SoundVolumeView, CUDA PyTorch separator
+- **Optional Chinese font:** KaiTi (Chinese Simplified Supplemental Fonts) for intended Chinese lyric look/spacing; falls back to Microsoft YaHei
+- **Optional LLM features:** Gemini API key for Gemini title parsing, Gemini Transcribe ASR and LLM ASR correction
 - Spotify Premium not required by the code, but some playback/lyrics workflows were tested with Premium and may behave differently on free accounts
 
 ## Notes
@@ -197,6 +293,18 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 - Rule of thumb: if the lyrics are more important than the video use spotify, otherwise use youtube
 - Next-track advancement is driven by playback state, not a wall-clock timer: YouTube tracks advance when the SYTKTV Lyrics extension reports the video ended (requires the extension + local-network permission, step 5), and Spotify tracks advance when the API reports the track ended. Scrubbing, rewinding, or pausing directly in the YouTube UI is fine — the extension resyncs the app automatically. A generous watchdog timer remains only as a fallback if the extension is absent.
 - If YouTube tracks stop auto-advancing, check step 5: the browser's local-network permission for YouTube was probably denied.
+
+## Appendix: technical details
+
+- **Queue/UI:** YouTube playlists are read with `yt-dlp`; Spotify playlists use the Spotify Web API via `spotipy`. The Next Up window is PySide6/Qt with responsive portrait/landscape layouts. Queue order prefers the lowest play count (`play_counts.json`), while settings such as display lines, lyric source, offsets, font scale, and screen-swap state are saved in `preprocess_offsets.json`. The UI scale is derived from the target screen's logical available area.
+- **Playback:** Browser playback uses the default browser plus the SYTKTV extension bridge on `127.0.0.1:8765`. Prepared YouTube entries play in mpv with a separate `video.mp4` and stems (`vocals.wav` + `instrumental.wav`), plus generated ASS subtitles; loudness is matched using stored peak levels. Prepared Spotify entries use a generated black `video.mp4` with the same ASS lyric renderer and stems, or audio-only stems if video is unavailable. Unavailable prepared entries fall back to browser/live playback.
+- **Lyrics pipeline:** Sources include LRCLIB (including enhanced word-synced LRC), manual and auto YouTube captions, Cohere ASR, and Gemini Transcribe 1 (word timestamps + diarization). Optional LLM ASR correction uses song knowledge, LRC/manual-CC reference text, optional audio, and timestamped context. Collapsed Gemini timing blocks are repaired using timed LRC reference lines; synced LRC lines are optionally auto-offset against vocal-stem energy. Chinese LRC lines are split to at most 8 characters, and line/word mappings enforce drift guards and speaker/gender labels.
+- **Lyric rendering:** ASS events support karaoke fill, per-character Chinese highlighting synchronized with pinyin ruby events, Japanese/Korean romanization modes, speaker palettes and simultaneous-speaker lanes, 1–3 display lines, offsets and font scaling. Chinese Han text requests Windows KaiTi (`simkai.ttf`, with per-user font detection and Microsoft YaHei fallback); pinyin uses Yu Gothic.
+- **Preprocessing/cache:** YouTube preprocessing downloads video, fetches/generates lyrics, optionally runs LLM correction, separates stems with the configured RoFormer separator preset, and stores a cache entry. Spotify capture routes Spotify to VB-Cable, records/resamples/trims audio, runs lyrics preparation and separation, and stores a black video plus stems. Cache limits evict oldest-played entries; a master toggle disables new background work while keeping existing caches playable.
+- **Remote cache:** A PREP machine runs the app with Remote Cache role Server, exposing `/v1/preprocess` and `/v1/spotify` HTTP endpoints (optional bearer token) for manifests/files and played events. A PLAY client mirrors entries, prefetches queued tracks, downloads on demand into its local cache, reports played events for central eviction, and ignores remote-only entries for local-readiness UI until downloaded. Deleting a row on a client removes only its local mirror; the remote copy remains and can be re-downloaded.
+- **Voice removal:** Live VR voice removal uses the karaoke `bs` RoFormer separator with a live vocal-mix control. Automatic per-app routing uses VB-Cable plus SoundVolumeView when available; `SYTKTV_AUTO_ROUTE=0` disables automatic routing.
+- **Browser extension:** The Chrome/Chromium extension displays lyrics (LRCLIB/CC), reports seek/pause/ended events to the app, and optionally performs Gemini title parsing, Gemini download/Transcribe, LLM correction, and diarization rendering.
+
 
 ## Troubleshooting (Windows setup)
 
@@ -214,7 +322,3 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
 
 ## Test environment
 This app was tested with Windows 11 with display resolution of 1920x1080 and scale 125%.
-
-## Disclaimer
-
-This app was majorly vibecoded, as such, it is very rough around the edges.
