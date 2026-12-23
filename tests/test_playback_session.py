@@ -278,6 +278,24 @@ class ShutdownTests(_Case):
         p.shutdown()
         self.assertEqual(calls, ["hold", "leave", "shutdown"])
 
+    def test_background_capture_is_held_before_a_live_song_starts_with_vr_on(self):
+        for started in (True, False):
+            with self.subTest(started=started):
+                p = self.player(sp("s"))
+                p._vr_on = True
+                calls = []
+                capture = p._spotify_capture = mock.Mock()
+                capture.is_cached.return_value = False
+                capture.suspend_background = lambda reason: calls.append("hold")
+                capture.resume_background = lambda reason: calls.append("release")
+                p._spotify_start_track = lambda t: calls.append("start") or started
+                if not started:
+                    del p._sync_vr_runtime  # the real one releases the hold
+                p.request_next()
+                wait_idle(p)
+                self.assertEqual(calls[:2], ["hold", "start"])
+                self.assertEqual("release" in calls, not started)
+
     def test_shutdown_interrupts_a_load(self):
         p = self.player(yt("y", duration=None))
         gate, entered = self.gated_durations(p)

@@ -71,6 +71,9 @@ class CaptureControllerMixin:
 			return False
 		if getattr(self, "_vr_on", False):
 			print("[spotify-capture] VR ON active; skipping track capture")
+			# Stop background recording before the song starts: when it stops
+			# it pauses Spotify, which would pause the new song.
+			self._spotify_capture.suspend_background("VR ON")
 			return False
 		try:
 			return bool(self._spotify_capture.start_track(track))

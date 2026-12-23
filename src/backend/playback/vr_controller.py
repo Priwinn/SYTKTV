@@ -237,6 +237,9 @@ class VrControllerMixin:
 					self._spotify_capture.resume_background("VR ON")
 				except Exception:
 					pass
+		elif self._spotify_capture is not None:
+			# Held for a live song that then did not start.
+			self._spotify_capture.resume_background("VR ON")
 
 	def activate_vr(self):
 		self._dispatch("vr", self._activate_vr)
