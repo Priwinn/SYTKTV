@@ -166,9 +166,6 @@ Notes:
 - Deno's **first** start has to compile `youtubei.js` and can take a while; later starts are much faster. The app waits about 20 seconds for it, so the first preprocessed track may log `[preprocess] POT server did not come up` — the server keeps starting in the background and the next check picks it up.
 - `SYTKTV_BGUTIL_HOME` can point at a different `server` folder, and `SYTKTV_DENO_PATH` at an explicit `deno.exe`.
 
-Notes:
-- The pinned `requirements.txt` contains the packages used during development. Some GUI features (image preview for QR codes) require `Pillow`/`qrcode` which are included.
-
 ### 2. Spotify API Credentials **[Spotify presets only — skip for YouTube-only]**
 
 To access Spotify playlists, you need API credentials:
@@ -220,10 +217,10 @@ The `extension/` folder in this repo is a Chrome/Chromium extension. The app use
 What the app does in the browser:
 
 - It plays songs in **one tab that it opened itself**, and reuses it for the next song. It never navigates, pauses, or closes a YouTube tab you opened.
-- The video fills the browser window, which is put into full screen. **Esc** leaves that mode for the current song; the next song fills the screen again. Closing the song tab (Stop, quitting, or moving to a cached song) restores the window.
+- The video fills the browser window, which is put into full screen. **Esc** leaves that mode for the current song; the next song fills the screen again. Closing the song tab (quitting, or moving to a cached or Spotify song) restores the window.
 - **Pause / Resume** works on the video's actual state, so it stays correct if you paused in the browser. Seeking or pausing in YouTube is reported back to the app.
 - Closing the song tab (or its window), or going to another page or video in it, moves on to the next song at once, like closing the mpv window; that tab is then yours again. The next song gets a new tab.
-- If the browser blocks autoplay, the console says so: click the video once, and allow sound for youtube.com in the browser's site settings.
+- If the browser blocks autoplay, the Next Up window and the console say so: click the video once, and allow sound for youtube.com in the browser's site settings.
 - If no extension answers, browser songs are skipped until it connects or you press **Next**; cached and Spotify songs keep playing. Close the one tab the app tried to open: it cannot control that one.
 
 The lyrics overlay starts **disabled** (no overlay, no Gemini calls); playback control works either way. Open the popup and tick **Show lyrics** for local lyrics/display, or **Gemini services (start / finish)** to start Gemini title parsing and Gemini download + Transcribe/correction for the current tab. Untick Gemini services (or Show lyrics) to finish/abort active Gemini jobs.
@@ -265,7 +262,13 @@ A "Next Up" window opens automatically to show the upcoming queue and controls.
 
 If the app crashes while printing emoji with a `UnicodeEncodeError` in an older console, run `$env:PYTHONUTF8=1` first (or use Windows Terminal / PowerShell 7).
 
-- Spotify desktop mode: with live VR voice removal (karaoke `bs` separator) we can use the desktop app instead of browser playback. Click **VR ON** in the Next Up window to launch live voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
+- Live voice removal for songs that are not cached (browser YouTube and desktop Spotify): click **VR ON** in the Next Up window to launch live voice removal (the embedded Voice Mix slider adjusts vocals live); app audio is routed to the VB cable automatically when SoundVolumeView is installed (step 6), otherwise set the app's output to the cable input manually.
+
+## Updating
+
+1. Update the code, then install the current packages into the virtualenv: `venv\Scripts\python.exe -m pip install -r requirements.txt`. If this replaced your CUDA `torch`, reinstall it as in step 1.
+2. Reload the extension on `chrome://extensions` and close any YouTube tab the app had open.
+3. Computers that share a cache must be updated together: old clients cannot download Spotify songs from a new server.
 
 ## How It Works
 
@@ -327,7 +330,7 @@ If the app crashes while printing emoji with a `UnicodeEncodeError` in an older 
   $env:QT_PLUGIN_PATH = "$PWD\venv\Lib\site-packages\PySide6\plugins"
   $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$PWD\venv\Lib\site-packages\PySide6\plugins\platforms"
   ```
-- **`torch.cuda.is_available()` is `False`** — a CPU-only PyTorch got installed. Reinstall a CUDA `torch` + matching `torchaudio` pair as shown in step 1.
+- **`torch.cuda.is_available()` is `False`** — a CPU-only PyTorch got installed. Reinstall a CUDA `torch` as shown in step 1 (with a matching `torchaudio` if you have it).
 - **Qt GUI works but the terminal prints garbled emoji or `UnicodeEncodeError`** — use Windows Terminal / PowerShell 7, or set `$env:PYTHONUTF8=1` before running.
 - **mpv/preprocessed tracks show video but play no audio through the speakers** — make sure the system default playback device is your speakers/headphones, and that `SYTKTV_VR_OUTPUT_DEVICE` in `.env` (or the VR output dropdown) is empty/Default or your speakers — not `CABLE Input`.
 - **POT server is slow or reports unavailable on the first track** — see the notes in step 1. Keeping the repo on a local drive (not a synced folder) helps.

@@ -29,6 +29,8 @@ nothing visible when the app is not running.
   that for the current song. The previous window state returns when the app
   closes the tab.
 - Ads are not reported as the song ending; videos that cannot play are skipped.
+- If the browser blocks autoplay, the app's Next Up window asks you to click the
+  video once.
 - Closing the song tab, or going elsewhere in it, moves the app to the next
   song and leaves the tab alone from then on.
 
