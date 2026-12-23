@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 
+import requests
 import spotipy
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
@@ -128,8 +129,14 @@ class SpotifyApiMixin:
 			pass
 
 	def _mark_spotify_auth_failed(self, exc: Exception):
-		"""Mark Spotify auth as failed and avoid retry loops until explicit reset."""
+		"""Mark Spotify auth as failed and avoid retry loops until explicit reset.
+
+		Network errors (timeout/offline) are transient: drop the client so the
+		next request rebuilds it, but do not disable Spotify for the session."""
 		self._spotify_api = None
+		if isinstance(exc, requests.exceptions.RequestException):
+			print(f"   [DEBUG] Spotify network error (will retry): {exc}")
+			return
 		self._spotify_oauth_manager = None
 		if not self._spotify_auth_failed:
 			print(f"   [DEBUG] Spotify auth/server error: {exc}")

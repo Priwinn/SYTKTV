@@ -54,10 +54,13 @@ class SpotifyPlaylist:
 
             tracks: list[Track] = []
             results = sp.playlist_tracks(playlist_id)
+            failed_users: set[str] = set()  # look each user up once per refresh
 
             while results:
                 for item in results["items"]:
-                    track = item.get("track")
+                    # "track" was renamed to "item" in the /items endpoint
+                    # used by newer spotipy versions.
+                    track = item.get("track") or item.get("item")
                     if track:
                         artists = ", ".join([a["name"] for a in track.get("artists", [])])
                         # Spotify API gives 'added_by' and 'added_at' on the playlist item.
@@ -70,13 +73,15 @@ class SpotifyPlaylist:
                             try:
                                 if added_by_id in self._user_display_cache:
                                     added_by_name = self._user_display_cache[added_by_id]
+                                elif added_by_id in failed_users:
+                                    added_by_name = added_by_id
                                 else:
                                     user = sp.user(added_by_id)
                                     name = user.get("display_name") if isinstance(user, dict) else None
-                                    if name:
-                                        added_by_name = name
-                                        self._user_display_cache[added_by_id] = name
+                                    added_by_name = name or added_by_id
+                                    self._user_display_cache[added_by_id] = added_by_name
                             except Exception:
+                                failed_users.add(added_by_id)
                                 added_by_name = added_by_id
                         track_id = track.get("id", "")
 
