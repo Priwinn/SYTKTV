@@ -214,6 +214,40 @@ class RawRecordingTests(_SpotifyCase):
         self.assertEqual(fetched, ["vocals.wav", "instrumental.wav", "meta.json"])
 
 
+class DamagedRemoteEntryTests(_SpotifyCase):
+    def listing(self, seconds):
+        return {"meta": {
+            "source": "spotify_cable_capture",
+            "duration": 215, "trimmed_seconds": seconds,
+        }}
+
+    def test_damaged_listing_is_neither_played_nor_downloaded(self):
+        mgr = self.manager()
+        mgr._remote = mock.Mock()
+        mgr._remote.list_entries.return_value = {
+            "bad": self.listing(12), "good": self.listing(214),
+        }
+        mgr.refresh_remote_entries()
+        self.assertFalse(mgr.is_cached("bad"))
+        self.assertTrue(mgr.is_cached("good"))
+        self.assertFalse(mgr.ensure_local("bad"))
+        mgr._remote.get_entry.assert_not_called()
+
+    def test_ignored_listing_does_not_delete_a_local_copy(self):
+        mgr = self.manager()
+        local = mgr.cache_dir("abc")
+        os.makedirs(local)
+        mgr._remote = mock.Mock()
+        other = {"other": self.listing(214)}
+        for reply in (
+            {"abc": self.listing(214)}, other, other,  # two misses
+            *[{"abc": self.listing(12), **other}] * 4,  # listed but damaged
+        ):
+            mgr._remote.list_entries.return_value = reply
+            mgr.refresh_remote_entries()
+        self.assertTrue(os.path.isdir(local))
+
+
 class StartupScanTests(_SpotifyCase):
     def entry(self, name, **meta):
         d = os.path.join(self.root, name)

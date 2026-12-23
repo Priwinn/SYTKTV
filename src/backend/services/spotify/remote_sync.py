@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.services.remote_mirror import RemoteMirrorMixin
+from backend.services.spotify.cache import capture_length_problem
 
 
 class SpotifyRemoteCacheMixin(RemoteMirrorMixin):
@@ -23,6 +24,15 @@ class SpotifyRemoteCacheMixin(RemoteMirrorMixin):
         if self._is_local_cached(track_id):
             return True
         return self._remote_has(track_id)
+
+    def _remote_entry_usable(self, entry):
+        """Skip damaged captures that an older server still lists."""
+        meta = entry.get("meta") if isinstance(entry, dict) else None
+        if not isinstance(meta, dict) or meta.get("source") != "spotify_cable_capture":
+            return True
+        return not capture_length_problem(
+            meta.get("trimmed_seconds"), meta.get("duration")
+        )
 
     def _set_download_progress(self, sid, frac):
         self._set_progress(sid, "Downloading", frac)

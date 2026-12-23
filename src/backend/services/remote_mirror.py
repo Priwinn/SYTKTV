@@ -33,6 +33,10 @@ class RemoteMirrorMixin:
         except Exception:
             pass
 
+    def _remote_entry_usable(self, entry) -> bool:
+        """False for a listed entry this client must not download or play."""
+        return True
+
     def _notify_entry(self, entry_id) -> None:
         """Tell the UI that an entry changed."""
 
@@ -138,16 +142,22 @@ class RemoteMirrorMixin:
             if client is not self._remote:
                 return False  # reconfigured while the request was in flight
             old = set(self._remote_entries.keys())
-            new = set(entries.keys())
-            self._remote_entries = dict(entries)
+            usable = {
+                entry_id: entry for entry_id, entry in entries.items()
+                if self._remote_entry_usable(entry)
+            }
+            new = set(usable)
+            self._remote_entries = usable
             self._remote_manifest_ts = time.time()
-            for entry_id in old - new:
+            # Ignored entries are still listed, so they do not count as
+            # missing and a local copy of them is left alone.
+            for entry_id in old - set(entries):
                 self._remote_missing.setdefault(entry_id, 0)
-            for entry_id in new:
+            for entry_id in entries:
                 self._remote_missing.pop(entry_id, None)
             removed = set()
             # An empty listing is never grounds for deleting local copies.
-            if new:
+            if entries:
                 for entry_id in self._remote_missing:
                     self._remote_missing[entry_id] += 1
                     if self._remote_missing[entry_id] >= self._MISSING_CONFIRMATIONS:
