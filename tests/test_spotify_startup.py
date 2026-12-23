@@ -28,16 +28,29 @@ class SpotifyStartupTests(unittest.TestCase):
     def test_launcher_detection(self):
         ok = '"Spotify.exe","1234","Console","1","10,000 K"\r\n'
         no = "INFO: No tasks are running which match the specified criteria.\r\n"
-        with mock.patch.object(
-            launcher.subprocess, "run", return_value=SimpleNamespace(stdout=ok)
-        ):
-            self.assertTrue(launcher.is_spotify_running())
-        with mock.patch.object(
-            launcher.subprocess, "run", return_value=SimpleNamespace(stdout=no)
-        ):
-            self.assertFalse(launcher.is_spotify_running())
-        with mock.patch.object(launcher.subprocess, "run", side_effect=OSError):
-            self.assertFalse(launcher.is_spotify_running())
+        # Patch only the launcher's view of os.name so both branches run on
+        # any OS without breaking pathlib elsewhere.
+        with mock.patch.object(launcher, "os", SimpleNamespace(name="nt")):
+            with mock.patch.object(
+                launcher.subprocess, "run", return_value=SimpleNamespace(stdout=ok)
+            ):
+                self.assertTrue(launcher.is_spotify_running())
+            with mock.patch.object(
+                launcher.subprocess, "run", return_value=SimpleNamespace(stdout=no)
+            ):
+                self.assertFalse(launcher.is_spotify_running())
+            with mock.patch.object(launcher.subprocess, "run", side_effect=OSError):
+                self.assertFalse(launcher.is_spotify_running())
+        with mock.patch.object(launcher, "os", SimpleNamespace(name="posix")):
+            for code, running in ((0, True), (1, False)):
+                with mock.patch.object(
+                    launcher.subprocess, "run",
+                    return_value=SimpleNamespace(returncode=code),
+                ) as run:
+                    self.assertEqual(launcher.is_spotify_running(), running)
+                    self.assertEqual(run.call_args[0][0][0], "pgrep")
+            with mock.patch.object(launcher.subprocess, "run", side_effect=OSError):
+                self.assertFalse(launcher.is_spotify_running())
 
     def test_ensure_running(self):
         with mock.patch.object(launcher, "is_spotify_running", return_value=True):
