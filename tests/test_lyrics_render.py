@@ -104,6 +104,61 @@ class LyricsRenderTests(unittest.TestCase):
         self.assertEqual(out[-1]["end"], 25.0)
         self.assertEqual(split_cjk_lrc_lines(lines, "ja", 8), lines)
 
+    def test_chinese_pinyin_highlight_timing_matches_han_karaoke(self):
+        def _karaoke_schedule(events):
+            main = next(e[2] for e in events if "KaiTi" in e[2])
+            parts = re.findall(r"(\{[^}]*\})([^{]*)", main)
+            main_durs = []
+            for tag, body in parts:
+                m = re.search(r"\\kf(\d+)", tag)
+                if not m:
+                    continue
+                if body.strip():
+                    main_durs.append(int(m.group(1)))
+            pinyin = []
+            for ev in events:
+                if "Yu Gothic" not in ev[2]:
+                    continue
+                kfs = [int(x) for x in re.findall(r"\\kf(\d+)", ev[2])]
+                if not kfs:
+                    continue
+                if len(kfs) == 1:
+                    pinyin.append((0, kfs[0]))
+                else:
+                    pinyin.append((kfs[-2], kfs[-1]))
+            return main_durs, pinyin
+
+        for line in (
+            {
+                "start": 10.0,
+                "end": 12.0,
+                "text": "\u6211\u9084\u5728\u5c0b\u627e",
+                "words": None,
+            },
+            {
+                "start": 20.0,
+                "end": 21.0,
+                "text": "\u6211\u9084\u5728",
+                "words": [
+                    {"text": "\u6211", "start": 20.0, "end": 20.5},
+                    {"text": "\u9084", "start": 20.5, "end": 20.6},
+                    {"text": "\u5728", "start": 20.6, "end": 21.0},
+                ],
+            },
+        ):
+            events = _lines_to_ass_events(
+                [line], mode=1, romanize="above",
+                script_family="zh", play_w=960,
+            )
+            main_durs, pinyin = _karaoke_schedule(events)
+            self.assertEqual(len(main_durs), 5 if line["words"] is None else 3)
+            self.assertEqual(len(pinyin), len(main_durs))
+            cur = 0
+            for i, (lead, dur) in enumerate(pinyin):
+                self.assertEqual(lead, cur)
+                self.assertEqual(dur, main_durs[i])
+                cur += dur
+
     def test_lrc_auto_offset_and_playback_calibration(self):
         import json
         import numpy as np

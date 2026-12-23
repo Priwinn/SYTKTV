@@ -1,7 +1,7 @@
 """ASS subtitle event generation, dialogue formatting and file writing."""
 import math
 
-from backend.lyrics.diarization import line_speaker
+from backend.lyrics.diarization import line_speaker, word_speaker
 from backend.lyrics.render.fonts import _font_spec, _line_font_key, _text_width
 from backend.lyrics.render.lines import (
     _despace_cjk_text,
@@ -16,6 +16,7 @@ from backend.lyrics.render.ruby import (
     _expand_line_for_ruby,
     _romanized_line,
 )
+from backend.lyrics.render.zh_timing import _zh_char_timing, _zh_karaoke_text
 from backend.lyrics.render.speakers import (
     build_speaker_themes,
     preview_style_override,
@@ -111,6 +112,13 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
             expanded.append(nl)
             ruby_per_line.append(spans)
         lines = expanded
+    zh_schedules = None
+    if (
+        romanize == "above"
+        and script_family == "zh"
+        and ruby_per_line
+    ):
+        zh_schedules = [_zh_char_timing(line) for line in lines]
 
     speaker_themes = build_speaker_themes(lines)
 
@@ -223,10 +231,19 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
                     x_starts.append(run_x)
                     run_x += wch
                 ns = len(syllables)
+                char_times = (
+                    zh_schedules[i][0]
+                    if zh_schedules and zh_schedules[i]
+                    else None
+                )
                 for si, j in enumerate(char_positions):
                     cx = int(round(play_x - total_w / 2 + pw + x_starts[j] + widths[j] / 2))
-                    sts = ts + (te - ts) * si / ns
-                    ste = ts + (te - ts) * (si + 1) / ns
+                    abs_i = cs + j
+                    if char_times and abs_i in char_times:
+                        sts, ste = char_times[abs_i]
+                    else:
+                        sts = ts + (te - ts) * si / ns
+                        ste = ts + (te - ts) * (si + 1) / ns
                     subs.append((cx, syllables[si], sts, ste))
             else:
                 gw = _text_width(seg_text, lfs, script=fk)
@@ -237,7 +254,10 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
                 dur = 1
                 if kind == "current":
                     lead = max(0, int(round((sts - seg_start) * 100)))
-                    dur = max(1, int(round((ste - sts) * 100)))
+                    end_cs = max(1, int(round((ste - seg_start) * 100)))
+                    if lead <= 1:
+                        lead = 0
+                    dur = max(1, end_cs - lead)
                 if moving:
                     tag = "\\move(%d,%d,%d,%d,0,%d)" % (cx, y_from - dy, cx, y_to - dy, shift_ms)
                 else:
@@ -285,7 +305,13 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         # of being cut off at the next line's start.
         if i in cluster_y:
             seg_end = own_ends[i]
-            cur_text = _karaoke_current_text(line, speaker_themes)
+            if zh_schedules and zh_schedules[i] and ruby_per_line[i]:
+                _zt, _zs = zh_schedules[i]
+                cur_text = _zh_karaoke_text(
+                    line, _zt, _zs, speaker_themes, start
+                )
+            else:
+                cur_text = _karaoke_current_text(line, speaker_themes)
             tag = "\\pos(%d,%d)\\fn%s\\fs%d%s" % (
                 play_x, cluster_y[i], fname, line_fs[i], line_style)
             events.append((start, seg_end, "{%s}%s" % (tag, cur_text), True, 0))
@@ -301,7 +327,13 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         if line.get("words"):
             seg_end = min(seg_end, end + 4.0)
         seg_end = max(seg_end, end, start + 0.5)
-        cur_text = _karaoke_current_text(line, speaker_themes)
+        if zh_schedules and zh_schedules[i] and ruby_per_line[i]:
+            _zt, _zs = zh_schedules[i]
+            cur_text = _zh_karaoke_text(
+                line, _zt, _zs, speaker_themes, start
+            )
+        else:
+            cur_text = _karaoke_current_text(line, speaker_themes)
         if mode >= 2 and i > 0:
             move = "\\move(%d,%d,%d,%d,0,%d)" % (
                 play_x, y_bottom, play_x, mid_y[i], shift_ms)

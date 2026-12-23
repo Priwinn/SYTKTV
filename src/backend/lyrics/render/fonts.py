@@ -11,12 +11,20 @@ _REPO_ROOT = os.path.dirname(
 
 _pil_fonts = {}
 
-# Rendered-advance factors measured against mpv/libass: CJK fonts render
-# at ~0.75-0.77x their nominal advance (libass line-metric scaling),
-# Arial at 1.0x. Per-script measurement fonts match the \fn pinning.
+# Rendered-advance factors measured against mpv/libass: most CJK fonts
+# render at ~0.75-0.78x their nominal advance, while Windows KaiTi renders
+# at ~1.0x when installed (its space is also full-width). Per-script
+# measurement fonts match the \fn pinning and font actually used.
+_USER_FONT_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"
+)
 _FONT_FILES = {
     "malgun": (r"C:\Windows\Fonts\malgunbd.ttf", r"C:\Windows\Fonts\malgun.ttf"),
-    "han": (r"C:\Windows\Fonts\simkai.ttf", r"C:\Windows\Fonts\msyhbd.ttc"),
+    "han": (
+        r"C:\Windows\Fonts\simkai.ttf",
+        os.path.join(_USER_FONT_DIR, "simkai.ttf"),
+        r"C:\Windows\Fonts\msyhbd.ttc",
+    ),
     "kana": (r"C:\Windows\Fonts\YuGothB.ttc", r"C:\Windows\Fonts\YuGothR.ttc"),
     "arial": ("arial.ttf", r"C:\Windows\Fonts\arial.ttf"),
 }
@@ -41,6 +49,21 @@ def _font_spec(cls):
     if cls in _font_spec_cache:
         return _font_spec_cache[cls]
     spec = (_FONT_FAMILY[cls], _FONT_FILES[cls], _FONT_FACTOR[cls])
+    if cls == "han":
+        kai = next(
+            (
+                p for p in (
+                    r"C:\Windows\Fonts\simkai.ttf",
+                    os.path.join(_USER_FONT_DIR, "simkai.ttf"),
+                )
+                if os.path.isfile(p)
+            ),
+            None,
+        )
+        if kai:
+            spec = ("KaiTi", (kai,), 1.0)
+        else:
+            spec = ("KaiTi", (r"C:\Windows\Fonts\msyhbd.ttc",), 0.776)
     brush = _BRUSH_FONTS.get(cls)
     if brush:
         fname, family, factor = brush
