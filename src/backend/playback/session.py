@@ -126,7 +126,7 @@ class PlaybackSessionMixin:
 			time.sleep(0.3)
 
 	def _cmd_ended(self, token: int, player_died: bool = False):
-		if token != self._session_token:
+		if token != self._session_token or self._current_track is None:
 			return  # an event of an earlier track
 		early = player_died and time.monotonic() - self._session_started < self._EARLY_DEATH_SEC
 		self._early_deaths = self._early_deaths + 1 if early else 0

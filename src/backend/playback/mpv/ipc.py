@@ -13,20 +13,32 @@ import queue
 import threading
 import time
 
-kernel32 = ctypes.windll.kernel32
-kernel32.CreateFileW.restype = ctypes.c_void_p
-kernel32.CreateFileW.argtypes = [
-    ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
-    ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
-]
-kernel32.ReadFile.argtypes = [
-    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
-    ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p,
-]
-kernel32.WriteFile.argtypes = [
-    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
-    ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p,
-]
+
+def _load_kernel32():
+    """kernel32 with real GetLastError codes and typed handle arguments.
+    None off Windows, so the module stays importable there."""
+    if not hasattr(ctypes, "WinDLL"):
+        return None
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
+        ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
+    ]
+    k32.ReadFile.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p,
+    ]
+    k32.WriteFile.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p,
+    ]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.WaitNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong]
+    return k32
+
+
+kernel32 = _load_kernel32()
 GENERIC_READ = 0x80000000
 GENERIC_WRITE = 0x40000000
 OPEN_EXISTING = 3

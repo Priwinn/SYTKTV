@@ -45,6 +45,7 @@ class SyncPlayer:
         self._stop = threading.Event()
         self._sync_thread = None
         self._eof_notified = False
+        self.died = False  # mpv window closed or process gone
 
     def start(self):
         if self.video_path:
@@ -106,8 +107,30 @@ class SyncPlayer:
                 pass
             time.sleep(0.05)
 
+    def _mpv_gone(self) -> bool:
+        if self.proc is not None and self.proc.poll() is not None:
+            return True
+        return getattr(self.mpv, "_alive", True) is False
+
+    def _handle_mpv_death(self):
+        """Window closed or mpv crashed: silence the stems at once and report
+        the track as ended early."""
+        print("[mpv-player] mpv closed; ending this track")
+        self.died = True
+        engine = self.engine
+        if engine is not None:
+            engine.playing = False
+            try:
+                engine.stop()
+            except Exception:
+                pass
+        self._notify_eof()
+
     def _sync_loop(self):
         while not self._stop.is_set():
+            if self._mpv_gone():
+                self._handle_mpv_death()
+                return
             try:
                 msg = self.mpv.poll_event()
                 if msg and msg.get("event") == "end-file":
@@ -157,13 +180,15 @@ class SyncPlayer:
             except Exception:
                 if self._stop.is_set():
                     break
+                if self._mpv_gone():
+                    continue  # handled at the top of the loop
                 # Pipe hiccup: brief backoff, keep trying until stopped.
                 time.sleep(0.2)
             time.sleep(0.1)
 
     def _notify_eof(self):
-        if self._eof_notified:
-            return
+        if self._eof_notified or self._stop.is_set():
+            return  # stop() is not the end of the track
         self._eof_notified = True
         self._desired_playing = False
         if self.engine:
