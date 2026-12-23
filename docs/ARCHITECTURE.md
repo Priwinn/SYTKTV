@@ -38,6 +38,9 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
     routing, desktop audio helpers and public facades
   - `separator/`: separator weights, offline separation, streaming separator
   - `remote_cache/`: HTTP server/client and protocol for sharing caches
+  - `cache_base.py`, `remote_mirror.py`, `json_io.py`: cache bookkeeping,
+    remote mirroring and atomic metadata shared by the preprocess and Spotify
+    caches
   - `romanization/`: language-specific romanizers behind the existing package API
   - `roformer/`: vendored MSST model code (kept untouched; under 1000-line hard cap)
 - `src/ui/qt/`: PySide6 UI split into theme, reusable widgets, panel builders,
