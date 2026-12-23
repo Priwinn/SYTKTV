@@ -12,7 +12,7 @@ class _UnusablePage(Exception):
     """A playlist response without the tracks it should have."""
 
 
-PAGE_SIZE = 50  # the most Spotify returns per request
+CHECK_SIZE = 20  # songs requested to see whether the playlist changed
 
 
 def _entry_key(item: dict) -> tuple:
@@ -53,19 +53,18 @@ class SpotifyPlaylist:
                 return match.group(1)
         return None
 
-    def _request_page(self, sp, playlist_id: str, endpoint: str, **offset):
+    def _request_page(self, sp, playlist_id: str, endpoint: str, **paging):
         """Fetch a page from one endpoint; raise if it holds no track list."""
         if endpoint == "items":
             page = sp.playlist_items(
-                playlist_id, additional_types=("track",), **offset
+                playlist_id, additional_types=("track",), **paging
             )
         else:
             # The older endpoint, which spotipy >= 2.26 no longer exposes.
             page = sp._get(
                 f"playlists/{playlist_id}/tracks",
-                limit=100,
                 additional_types="track",
-                **offset,
+                **{"limit": 100, **paging},
             )
         items = page.get("items") if isinstance(page, dict) else None
         if not isinstance(items, list):
@@ -108,12 +107,13 @@ class SpotifyPlaylist:
         """Compare only the end of the playlist, where songs are added, and
         its length with the last load: one request instead of all pages."""
         known = self._entries
-        if len(known) <= PAGE_SIZE:
-            return False  # a complete load is a single request anyway
-        offset = len(known) - PAGE_SIZE + 1  # leaves room to see a new song
+        if len(known) < CHECK_SIZE:
+            return False  # a complete load is a single small request anyway
+        offset = len(known) - CHECK_SIZE + 1  # leaves room to see a new song
         try:
             page = self._request_page(
-                sp, playlist_id, self._endpoint, offset=offset
+                sp, playlist_id, self._endpoint,
+                limit=CHECK_SIZE, offset=offset,
             )
         except _UnusablePage:
             return False
