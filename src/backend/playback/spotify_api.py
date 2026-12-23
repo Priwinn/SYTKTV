@@ -12,6 +12,7 @@ from spotipy.oauth2 import SpotifyOAuth
 
 from backend.playback.spotify_end import SpotifyEndTracker
 from backend.services.spotify_audio import _pause_spotify_playback
+from backend.services.spotify_http import retry_after_seconds, spotify_session
 from models import Track
 
 
@@ -175,7 +176,10 @@ class SpotifyApiMixin:
 					auth_manager.cache_handler.get_cached_token()
 				):
 					return None
-				api = spotipy.Spotify(auth_manager=auth_manager, requests_timeout=10, retries=2)
+				api = spotipy.Spotify(
+					auth_manager=auth_manager, requests_timeout=10,
+					requests_session=spotify_session(retries=2),
+				)
 				# Triggers OAuth only when needed and verifies token is valid.
 				api.current_user()
 			except Exception as exc:
@@ -289,12 +293,7 @@ class SpotifyApiMixin:
 				pb = sp.current_playback(additional_types="track")
 			except SpotifyException as exc:
 				if getattr(exc, "http_status", None) == 429:
-					wait = 5.0
-					try:
-						headers = getattr(exc, "headers", None) or {}
-						wait = min(60.0, max(5.0, float(headers.get("Retry-After", 5)) * 1.3))
-					except Exception:
-						pass
+					wait = min(60.0, max(5.0, retry_after_seconds(exc) * 1.3))
 					print(f"[spotify-poll] rate limited (429), backing off {wait:.0f}s")
 					self._spotify_poll_stop.wait(wait)  # honour it
 					continue

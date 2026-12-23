@@ -15,9 +15,10 @@ from backend.services.spotify_playlist import SpotifyPlaylist
 class HttpError(Exception):
     """Shaped like spotipy's SpotifyException."""
 
-    def __init__(self, status, message="nope"):
+    def __init__(self, status, message="nope", headers=None):
         super().__init__(f"http {status}: {message}")
         self.http_status = status
+        self.headers = headers
 
 
 def page(*names, key="item", total=None, next_url=None):
@@ -48,6 +49,21 @@ class SpotifyPlaylistTests(unittest.TestCase):
 
     def calls(self):
         return self.client.playlist_items.call_count, self.client._get.call_count
+
+    def test_rate_limit_stops_requests_until_it_ends(self):
+        self.client.playlist_items.side_effect = [
+            HttpError(429, headers={"Retry-After": "7200"}), page("a"),
+        ]
+        with mock.patch("backend.services.spotify_playlist.time") as clock:
+            clock.monotonic.return_value = 100.0
+            tracks, output = self.fetch()
+            self.assertEqual(tracks, [])
+            self.assertIn("120 min", output)
+            clock.monotonic.return_value = 7299.0
+            self.assertEqual(self.fetch(), ([], ""))
+            self.assertEqual(self.calls(), (1, 0))
+            clock.monotonic.return_value = 7301.0
+            self.assertEqual(self.fetch()[0], ["a"])
 
     def test_items_reads_every_page_in_both_item_shapes(self):
         self.client.playlist_items.return_value = page("a", next_url="page-2")

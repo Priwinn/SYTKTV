@@ -1,8 +1,10 @@
 """Spotify playlist provider."""
 
 import re
+import time
 from typing import Optional
 
+from backend.services.spotify_http import retry_after_seconds, spotify_session
 from models import Track
 
 
@@ -25,6 +27,8 @@ class SpotifyPlaylist:
         self._client = None
         # Which playlist endpoint last worked: "items" or "tracks".
         self._endpoint = "items"
+        # Rate limited: no requests before this time.monotonic() value.
+        self._retry_at = 0.0
 
     def extract_playlist_id(self) -> Optional[str]:
         """Extract playlist ID from URL."""
@@ -88,6 +92,8 @@ class SpotifyPlaylist:
 
     def fetch_tracks(self, quiet: bool = False) -> list[Track]:
         """Fetch tracks from the playlist using Spotipy."""
+        if time.monotonic() < self._retry_at:
+            return []
         try:
             playlist_id = self.extract_playlist_id()
             if not playlist_id:
@@ -103,7 +109,9 @@ class SpotifyPlaylist:
                     client_id=self.client_id,
                     client_secret=self.client_secret,
                 )
-                self._client = spotipy.Spotify(auth_manager=auth_manager)
+                self._client = spotipy.Spotify(
+                    auth_manager=auth_manager, requests_session=spotify_session()
+                )
             sp = self._client
 
             tracks: list[Track] = []
@@ -166,6 +174,14 @@ class SpotifyPlaylist:
             return tracks
 
         except Exception as e:
+            if getattr(e, "http_status", None) == 429:
+                wait = retry_after_seconds(e, default=60.0)
+                self._retry_at = time.monotonic() + wait
+                print(
+                    "[spotify] rate limited: the playlist is not refreshed for "
+                    f"{max(1, round(wait / 60))} min ({e})"
+                )
+                return []
             self._client = None  # Force re-auth on next refresh
             print(f"Error fetching Spotify playlist: {e}")
             return []
