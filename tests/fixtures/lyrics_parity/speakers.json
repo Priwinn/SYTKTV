@@ -1,0 +1,4 @@
+[
+ {"kind": "speaker_themes", "name": "gender picks blue and red", "input": {"lines": [{"speaker": "spk:0", "text": "안녕", "words": [], "speaker_gender": "female"}, {"speaker": "spk:1", "text": "hi there", "words": [], "speaker_gender": "male"}]}, "expected": {"spk:0": "#FF5252", "spk:1": "#5AA9FF"}},
+ {"kind": "speaker_themes", "name": "unknown genders rank by lines", "input": {"lines": [{"speaker": "spk:0", "text": "a", "words": []}, {"speaker": "spk:1", "text": "b", "words": []}, {"speaker": "spk:1", "text": "c", "words": []}, {"speaker": "spk:2", "text": "d", "words": []}]}, "expected": {"spk:1": "#5AA9FF", "spk:0": "#FF5252", "spk:2": "#55D97A"}}
+]

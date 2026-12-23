@@ -1,0 +1,13 @@
+[
+ {"kind": "detect_language", "name": "Japanese", "input": {"text": "夜に駆ける"}, "expected": ["ja"]},
+ {"kind": "detect_language", "name": "Korean", "input": {"text": "IU 밤편지"}, "expected": ["ko"]},
+ {"kind": "detect_language", "name": "Simplified", "input": {"text": "后来我们爱过"}, "expected": ["zh-Hans", "zh-CN", "zh", "zh-SG"]},
+ {"kind": "detect_language", "name": "Traditional", "input": {"text": "後來我們愛過"}, "expected": ["zh-Hant", "zh-TW", "zh-HK", "zh"]},
+ {"kind": "detect_language", "name": "Vietnamese", "input": {"text": "Nơi này có anh"}, "expected": ["vi"]},
+ {"kind": "detect_language", "name": "plain Latin", "input": {"text": "Hello Adele"}, "expected": []},
+ {"kind": "lyrics_script", "name": "Japanese mix", "input": {"lines": ["きみの名は", "夜空"]}, "expected": "ja"},
+ {"kind": "lyrics_script", "name": "Korean", "input": {"lines": ["사랑해 널"]}, "expected": "ko"},
+ {"kind": "lyrics_script", "name": "too little evidence", "input": {"lines": ["love 愛"]}, "expected": null},
+ {"kind": "lang_mismatch", "name": "Japanese release of a Korean song", "input": {"base": "ko", "lines": ["きみがすきだよ"]}, "expected": true},
+ {"kind": "lang_mismatch", "name": "Latin lyrics are not judged", "input": {"base": "ko", "lines": ["all english here"]}, "expected": false}
+]

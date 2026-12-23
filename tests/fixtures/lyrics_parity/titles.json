@@ -1,0 +1,16 @@
+[
+ {"kind": "clean_title", "name": "Chinese tags", "input": {"title": "【HD】晴天（官方MV）"}, "expected": "晴天"},
+ {"kind": "clean_title", "name": "Latin suffix", "input": {"title": "Artist - Song (Official Music Video)"}, "expected": "Artist - Song"},
+ {"kind": "clean_title", "name": "Korean with lyrics tag", "input": {"title": "IU - 밤편지 [Lyrics]"}, "expected": "IU - 밤편지"},
+ {"kind": "clean_artist", "name": "topic channel", "input": {"artist": "IU - Topic"}, "expected": "IU"},
+ {"kind": "clean_artist", "name": "Chinese official", "input": {"artist": "周杰倫 官方"}, "expected": "周杰倫"},
+ {"kind": "norm_title", "name": "fullwidth and Chinese numerals", "input": {"title": "Ａbc 二〇二〇!"}, "expected": "abc二〇二〇"},
+ {"kind": "artist_title", "name": "later separators are preserved", "input": {"title": "A1 - B2 | C3"}, "expected": ["A1", "B2 | C3"]},
+ {"kind": "artist_title", "name": "repeated separator", "input": {"title": "A1 | B2 | C3"}, "expected": ["A1", "B2 | C3"]},
+ {"kind": "artist_title", "name": "no separator", "input": {"title": "晴天"}, "expected": []},
+ {"kind": "lrclib_pairs", "name": "heuristic pairs", "input": {"title": "IU - 밤편지 (Official MV)", "artist": "1theK"}, "expected": [["밤편지", "IU"], ["IU - 밤편지", "1theK"], ["밤편지", "1theK"], ["IU - 밤편지", ""]]},
+ {"kind": "lrclib_pairs", "name": "LLM pair first", "input": {"title": "Song", "artist": "Chan", "llm": {"title": "Real", "artist": ""}}, "expected": [["Real", "Chan"], ["Song", "Chan"], ["Song", ""]]},
+ {"kind": "title_match", "name": "containment", "input": {"expected": "周杰倫 晴天", "actual": "晴天"}, "expected": {"score": 1, "mismatch": false}},
+ {"kind": "title_match", "name": "short different title", "input": {"expected": "밤편지", "actual": "편지봉"}, "expected": {"score": 0.667, "mismatch": true}},
+ {"kind": "title_match", "name": "unrelated", "input": {"expected": "Yesterday", "actual": "Bohemian"}, "expected": {"score": 0.25, "mismatch": true}}
+]

@@ -1,0 +1,10 @@
+[
+ {"kind": "lrc", "name": "plain latin", "input": {"text": "[00:01.50]Hello\n[00:04.00]World"}, "expected": [[1.5, 4, "Hello", null], [4, 10, "World", null]]},
+ {"kind": "lrc", "name": "blank line ends the previous line", "input": {"text": "[00:10.00]a\n[00:14.00]\n[00:40.00]b"}, "expected": [[10, 14, "a", null], [40, 46, "b", null]]},
+ {"kind": "lrc", "name": "trailing blank line", "input": {"text": "[00:10.00]a\r\n[00:30.00]\r\n"}, "expected": [[10, 30, "a", null]]},
+ {"kind": "lrc", "name": "compressed timestamps", "input": {"text": "[00:10.00][00:40.00]chorus\n[00:20.00]verse"}, "expected": [[10, 20, "chorus", null], [20, 40, "verse", null], [40, 46, "chorus", null]]},
+ {"kind": "lrc", "name": "metadata tags skipped, CJK and Korean", "input": {"text": "﻿[ti:x]\n[ar:y]\n[offset:+500]\n[00:01.50]안녕하세요\n[00:03.000]\n[00:05.00]世界很大"}, "expected": [[1.5, 3, "안녕하세요", null], [5, 11, "世界很大", null]]},
+ {"kind": "lrc", "name": "word tags with a blank line", "input": {"text": "[00:10.00]<00:10.00>hello <00:10.50>world <00:11.00>\n[00:12.00]\n[00:20.00]<00:20.00>bye"}, "expected": [[10, 12, "hello world", [[10, 10.5, "hello"], [10.5, 11, "world"]]], [20, 21, "bye", [[20, 21, "bye"]]]]},
+ {"kind": "lrc", "name": "word tags, Chinese and Korean", "input": {"text": "[00:01.00]<00:01.00>你<00:01.40>好<00:01.80>\n[00:03.00]<00:03.00>사랑 <00:03.50>해"}, "expected": [[1, 3, "你好", [[1, 1.4, "你"], [1.4, 1.8, "好"]]], [3, 4.5, "사랑 해", [[3, 3.5, "사랑"], [3.5, 4.5, "해"]]]]},
+ {"kind": "lrc", "name": "compressed line with word tags", "input": {"text": "[00:10.00][00:30.00]<00:10.00>la <00:10.50>di <00:11.00>"}, "expected": [[10, 30, "la di", [[10, 10.5, "la"], [10.5, 11, "di"]]], [30, 31, "la di", [[30, 30.5, "la"], [30.5, 31, "di"]]]]}
+]
