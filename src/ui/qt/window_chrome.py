@@ -9,11 +9,12 @@ from PySide6.QtGui import QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QPushButton
 
 from ui.qt.effects import apply_shadow
+from ui.qt.screen_roles import ScreenRolesMixin
 from ui.qt.theme import _report, _s
 from ui.qt.widgets.controls import _ResizeHook
 
 
-class WindowChromeMixin:
+class WindowChromeMixin(ScreenRolesMixin):
     """Mixin providing fullscreen/maximize and top-right quit behavior."""
 
     def _install_fullscreen_shortcuts(self, root):
@@ -105,24 +106,15 @@ class WindowChromeMixin:
             avail.x(), avail.y() + caption, avail.width(), avail.height() - caption
         )
 
-    @staticmethod
-    def _pick_target_screen(screens, primary):
-        """Prefer a non-primary screen (second monitor), else primary/first."""
-        if len(screens) > 1:
-            for s in screens:
-                if primary is None or (s is not primary and s != primary):
-                    return s
-        if primary is not None:
-            return primary
-        return screens[0] if screens else None
-
     def _place_window(self):
         if self.window is None:
             return
         try:
             screens = QGuiApplication.screens()
             primary = QGuiApplication.primaryScreen()
-            target = self._pick_target_screen(screens, primary)
+            target = self._pick_target_screen(
+                screens, primary, swapped=self._screen_swapped()
+            )
             self._windowed_geometry = self._windowed_geometry_for_screen(target)
             self._fullscreen_screen = target
             self._apply_screen_min_size(target)

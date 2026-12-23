@@ -126,6 +126,10 @@ class PlayerCoreMixin:
 			pass
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
+		# Swap display roles: False = playing on primary / UI on secondary,
+		# True = playing on secondary / UI on primary.
+		self._swap_screens = False
+		self._playing_screen_index = None
 		# Optional live VR mix controller UI.
 		self._vr_mix_controller = None
 		self._vr_live_thread: Optional[threading.Thread] = None

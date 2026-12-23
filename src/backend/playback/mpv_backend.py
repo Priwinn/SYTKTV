@@ -252,6 +252,7 @@ class MpvBackendMixin:
 				title=_mpv_title,
 				gain_scale=gain_scale,
 				ref_peak=_ref_peak,
+				screen=self.get_playing_screen_index(),
 			)
 			# Close the tab of any browser-based previous track before mpv
 			# takes over (matches the cached-Spotify path).
@@ -351,6 +352,7 @@ class MpvBackendMixin:
 				title=_mpv_title,
 				gain_scale=1.0,
 				ref_peak=None,
+				screen=self.get_playing_screen_index(),
 			)
 			player.start()
 			self._mpv_player = player

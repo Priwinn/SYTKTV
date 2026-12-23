@@ -22,7 +22,7 @@ class SyncPlayer:
 
     def __init__(self, controller, video_path, vocals_path, inst_path,
                  subtitle_path=None, output_device=None, on_eof=None,
-                 title="SYTKTV", gain_scale=1.0, ref_peak=None):
+                 title="SYTKTV", gain_scale=1.0, ref_peak=None, screen=None):
         self.gain_scale = float(gain_scale)
         self.ref_peak = float(ref_peak) if ref_peak else None
         self.controller = controller
@@ -33,6 +33,10 @@ class SyncPlayer:
         self.output_device = output_device
         self.on_eof = on_eof
         self.title = title
+        try:
+            self.screen = max(0, int(screen)) if screen is not None else None
+        except Exception:
+            self.screen = None
         self.engine = None
         self.mpv = None
         self.proc = None
@@ -53,6 +57,9 @@ class SyncPlayer:
                 f"--input-ipc-server={pipe}",
                 f"--title={self.title}",
             ]
+            if self.screen is not None:
+                args.append(f"--fs-screen={self.screen}")
+                args.append(f"--screen={self.screen}")
             if self.subtitle_path and os.path.exists(self.subtitle_path):
                 args.append(f"--sub-file={self.subtitle_path}")
             args.append(self.video_path)
@@ -194,6 +201,30 @@ class SyncPlayer:
     @property
     def playing(self):
         return self._desired_playing
+
+    def set_screen(self, index):
+        """Move active mpv playback to the given monitor index."""
+        if self.mpv is None:
+            return
+        try:
+            idx = max(0, int(index))
+        except Exception:
+            return
+        self.screen = idx
+        try:
+            self.mpv.set("fs-screen", idx)
+            self.mpv.set("screen", idx)
+            is_fs = False
+            try:
+                is_fs = bool(self.mpv.get("fullscreen"))
+            except Exception:
+                is_fs = False
+            if is_fs:
+                self.mpv.command("set", "fullscreen", "no")
+                time.sleep(0.05)
+                self.mpv.command("set", "fullscreen", "yes")
+        except Exception as e:
+            print(f"[mpv-player] set_screen failed: {e}", flush=True)
 
     def set_sub_delay(self, sec):
         """Subtitle offset in seconds (extension offset mirror)."""

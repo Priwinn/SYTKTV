@@ -123,10 +123,13 @@ class Menu(
             self._owns_app = True
         self.app = app
         try:
+            screens = QGuiApplication.screens()
+            primary = QGuiApplication.primaryScreen()
             target = self._pick_target_screen(
-                QGuiApplication.screens(), QGuiApplication.primaryScreen()
+                screens, primary, swapped=self._screen_swapped()
             )
             apply_ui_scale_for_screen(target)
+            self._sync_player_playing_screen(screens, primary)
         except Exception as e:
             _report("UI scale setup failed", e)
         try:
@@ -370,6 +373,7 @@ class Menu(
         self._sync_slider_widths()
         self._sync_now_playing()
         self._sync_fullscreen_button()
+        self._sync_screen_swap_button()
 
     def _sync_slider_widths(self):
         """Keep both slider blocks the same width; shrink together on narrow
@@ -380,7 +384,7 @@ class Menu(
             avail = self._card1.contentsRect().width() - 2 * _s(16)
             spacing = _s(12)
             item_w = _s(126)
-            slider_w = avail - 3 * item_w - 3 * spacing
+            slider_w = avail - 4 * item_w - 4 * spacing
             slider_w = max(_s(170), min(_s(286), slider_w))
             self._sysvol_box.setFixedWidth(slider_w)
             self._vr_mix_box.setFixedWidth(slider_w)

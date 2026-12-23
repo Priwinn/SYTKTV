@@ -69,6 +69,11 @@ class SettingsMixin:
 							bool(_val) if isinstance(_val, bool)
 							else str(_val).strip().lower() in ("1", "true", "yes", "on")
 						)
+					elif _key == "__swap_screens__":
+						self._swap_screens = (
+							bool(_val) if isinstance(_val, bool)
+							else str(_val).strip().lower() in ("1", "true", "yes", "on")
+						)
 					elif _key == "__voice_mix__":
 						self._saved_voice_mix = max(0.0, min(1.0, float(_val)))
 				except Exception:
@@ -142,6 +147,7 @@ class SettingsMixin:
 			data["__display_lines__"] = int(getattr(self, "_display_lines", 1) or 1)
 			data["__romanization_mode__"] = str(getattr(self, "_romanization_mode", "above"))
 			data["__show_adder_nextup__"] = bool(getattr(self, "_show_adder_nextup", False))
+			data["__swap_screens__"] = bool(getattr(self, "_swap_screens", False))
 			_mix_ctrl = getattr(self, "_vr_mix_controller", None)
 			_vm = getattr(self, "_vr_last_mix", None)
 			if _vm is None and _mix_ctrl is not None:
@@ -272,6 +278,38 @@ class SettingsMixin:
 
 	def get_display_lines(self):
 		return int(getattr(self, "_display_lines", 1) or 1)
+
+	def get_swap_screens(self):
+		return bool(getattr(self, "_swap_screens", False))
+
+	def set_swap_screens(self, swapped):
+		self._swap_screens = bool(swapped)
+		self._save_offsets()
+		return self._swap_screens
+
+	def get_playing_screen_index(self):
+		val = getattr(self, "_playing_screen_index", None)
+		try:
+			val = int(val)
+			return val if val >= 0 else None
+		except Exception:
+			return None
+
+	def set_playing_screen_index(self, index):
+		try:
+			idx = max(0, int(index))
+		except Exception:
+			return None
+		self._playing_screen_index = idx
+		mpv_player = getattr(self, "_mpv_player", None)
+		if mpv_player is not None:
+			setter = getattr(mpv_player, "set_screen", None)
+			if callable(setter):
+				try:
+					setter(idx)
+				except Exception:
+					pass
+		return idx
 
 	def get_romanization_mode(self):
 		return getattr(self, "_romanization_mode", "above")

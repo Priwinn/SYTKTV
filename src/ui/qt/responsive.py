@@ -33,8 +33,13 @@ class ResponsiveLayoutMixin:
             screen = getattr(self, "_fullscreen_screen", None)
             if screen is None:
                 try:
+                    swapped = (
+                        self._screen_swapped()
+                        if hasattr(self, "_screen_swapped") else False
+                    )
                     screen = self._pick_target_screen(
-                        QGuiApplication.screens(), QGuiApplication.primaryScreen()
+                        QGuiApplication.screens(), QGuiApplication.primaryScreen(),
+                        swapped=swapped,
                     )
                 except Exception:
                     screen = None
