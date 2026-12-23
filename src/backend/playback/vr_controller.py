@@ -348,12 +348,8 @@ class VrControllerMixin:
 			print(f"[karaoke-live] separator unload failed: {exc}", flush=True)
 
 	def start_vr_live_processing(self):
-		"""Start the live VR processing harness on a background thread."""
-		with self._vr_live_lock:
-			if self._vr_live_thread and self._vr_live_thread.is_alive():
-				return
-			cancel = threading.Event()
-			self._vr_live_cancel = cancel
+		"""Start the live VR processing harness on a background thread. If the
+		previous run is still stopping, start once its thread has exited."""
 
 		def _runner():
 			com_initialized = False
@@ -374,11 +370,11 @@ class VrControllerMixin:
 				harness = self._build_vr_live_harness()
 				separator = getattr(harness, "separator", None)
 				model_name = getattr(separator, "model_name", "bs") or "bs"
-				if cancel.is_set():
-					harness.stop_event.set()
-					print("[vr-live] cancelled before start", flush=True)
-					return
 				with self._vr_live_lock:
+					if cancel.is_set():
+						harness.stop_event.set()
+						print("[vr-live] cancelled before start", flush=True)
+						return
 					self._vr_live_harness = harness
 				print("[vr-live] started")
 				harness.run(duration=0.0, verbose_interval=2.0)
@@ -393,10 +389,6 @@ class VrControllerMixin:
 				with self._vr_live_lock:
 					if self._vr_live_harness is harness:
 						self._vr_live_harness = None
-					if self._vr_live_thread is threading.current_thread():
-						self._vr_live_thread = None
-					if self._vr_live_cancel is cancel:
-						self._vr_live_cancel = None
 				# Drop harness/separator references before unloading the model.
 				if harness is not None:
 					try:
@@ -406,22 +398,46 @@ class VrControllerMixin:
 				harness = None
 				separator = None
 				self._unload_live_separator(model_name)
+				# Released last: a new run must not load before this unload.
+				with self._vr_live_lock:
+					pending = False
+					if self._vr_live_thread is threading.current_thread():
+						self._vr_live_thread = None
+						self._vr_live_cancel = None
+						pending, self._vr_start_pending = self._vr_start_pending, False
+				if pending:
+					self._dispatch("vr", self._start_pending_vr)
 
-		thread = threading.Thread(target=_runner, daemon=True)
-		self._vr_live_thread = thread
-		thread.start()
+		with self._vr_live_lock:
+			running = self._vr_live_thread
+			if running is not None and running.is_alive():
+				cancel = self._vr_live_cancel
+				self._vr_start_pending = cancel is not None and cancel.is_set()
+				return
+			self._vr_start_pending = False
+			cancel = threading.Event()
+			self._vr_live_cancel = cancel
+			self._vr_live_thread = threading.Thread(
+				target=_runner, daemon=True, name="vr-live"
+			)
+			self._vr_live_thread.start()
+
+	def _start_pending_vr(self):
+		if self._vr_live_active:
+			self.start_vr_live_processing()
 
 	def stop_vr_live_processing(self):
 		"""Stop the live VR processing harness if it's running and unload
 		the live separator model (used when VR turns off or a processed
 		track starts playing)."""
 		with self._vr_live_lock:
+			self._vr_start_pending = False
 			harness = self._vr_live_harness
 			thread = self._vr_live_thread
-			cancel = getattr(self, "_vr_live_cancel", None)
+			cancel = self._vr_live_cancel
+			if cancel is not None:
+				cancel.set()
 
-		if cancel is not None:
-			cancel.set()
 		if harness is not None:
 			harness.stop_event.set()
 

@@ -118,6 +118,7 @@ class PlayerCoreMixin:
 		self._vr_live_harness = None
 		self._vr_live_cancel: Optional[threading.Event] = None
 		self._vr_live_lock = threading.Lock()
+		self._vr_start_pending = False
 		# Vocal mix level to restore when VR is turned back on
 		self._vr_last_mix: Optional[float] = None
 		# Per-app output routing state (SoundVolumeView)
