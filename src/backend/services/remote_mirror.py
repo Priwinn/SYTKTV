@@ -21,6 +21,9 @@ class RemoteMirrorMixin:
     _LABEL = ""  # inserted into log messages
     _REQUIRED_FILES: tuple = ()
     _THREAD_NAME = "remote-cache-sync"
+    # Consecutive listings an entry must be absent from before the local
+    # copy is deleted.
+    _MISSING_CONFIRMATIONS = 3
 
     # ---------- hooks ----------
     def _remote_log(self, message: str) -> None:
@@ -50,6 +53,7 @@ class RemoteMirrorMixin:
         self.remote_token = os.getenv("SYTKTV_REMOTE_CACHE_TOKEN", "").strip()
         self._remote = None
         self._remote_entries = {}
+        self._remote_missing = {}  # id -> listings it has been absent from
         self._remote_lock = threading.RLock()
         self._remote_inflight = {}
         self._remote_sync_stop = threading.Event()
@@ -74,6 +78,7 @@ class RemoteMirrorMixin:
         self._stop_remote_sync()
         with self._remote_lock:
             self._remote_entries = {}
+            self._remote_missing = {}
             self._remote = None
         self.remote_url = str(url or "").strip()
         self.remote_token = str(token or "").strip()
@@ -134,15 +139,29 @@ class RemoteMirrorMixin:
             new = set(entries.keys())
             self._remote_entries = dict(entries)
             self._remote_manifest_ts = time.time()
-        removed = old - new
+            for entry_id in old - new:
+                self._remote_missing.setdefault(entry_id, 0)
+            for entry_id in new:
+                self._remote_missing.pop(entry_id, None)
+            removed = set()
+            # An empty listing is never grounds for deleting local copies.
+            if new:
+                for entry_id in self._remote_missing:
+                    self._remote_missing[entry_id] += 1
+                    if self._remote_missing[entry_id] >= self._MISSING_CONFIRMATIONS:
+                        removed.add(entry_id)
         added = new - old
         if removed:
             try:
                 protected = set(self._protected_ids(()))
             except Exception:
                 protected = set()
-            for entry_id in sorted(removed - protected):
+            removed -= protected  # retried on a later listing
+        if removed:
+            for entry_id in sorted(removed):
                 self._remove_mirrored(entry_id)
+                with self._remote_lock:
+                    self._remote_missing.pop(entry_id, None)
                 if notify:
                     self._notify_entry(entry_id)
             if announce:
@@ -381,6 +400,7 @@ class RemoteMirrorMixin:
             ev = str(ev)
             with self._remote_lock:
                 self._remote_entries.pop(ev, None)
+                self._remote_missing.pop(ev, None)
             self._remove_mirrored(ev)
             self._notify_entry(ev)
             self._remote_log(f"[remote-cache] {self._LABEL}evicted remotely: {ev}")

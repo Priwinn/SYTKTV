@@ -15,6 +15,11 @@ for _path in (ROOT / "src", ROOT):
         sys.path.insert(0, str(_path))
 
 from backend.services.preprocess import PreprocessManager
+from backend.services.remote_cache import (
+    RemoteCacheClient,
+    RemoteCacheError,
+    RemoteCacheServer,
+)
 
 VID = "vid12345678"
 
@@ -75,6 +80,71 @@ class SyncThreadTests(_MirrorCase):
         self.mgr._remote = old_client
         self.assertFalse(self.mgr.refresh_remote_entries())
         self.assertEqual(self.mgr._remote_entries, {})
+
+
+class MissingEntryTests(_MirrorCase):
+    def setUp(self):
+        super().setUp()
+        self.entry = self.make_entry()
+        self.mgr._remote = mock.Mock()
+
+    def _listings(self, *listings):
+        for listing in listings:
+            self.mgr._remote.list_entries.return_value = listing
+            self.assertTrue(self.mgr.refresh_remote_entries())
+
+    def test_empty_listings_never_delete(self):
+        self._listings({VID: {}}, {}, {}, {}, {}, {})
+        self.assertTrue(os.path.isdir(self.entry))
+
+    def test_deleted_only_after_three_listings_without_it(self):
+        self._listings({VID: {}}, {"other": {}}, {"other": {}})
+        self.assertTrue(os.path.isdir(self.entry))
+        self.assertTrue(self.mgr.is_ready(VID))
+        self.assertTrue(self.mgr.ensure_local(VID))
+        self._listings({"other": {}})
+        self.assertFalse(os.path.isdir(self.entry))
+
+    def test_reappearing_entry_restarts_the_count(self):
+        gone = {"other": {}}
+        self._listings({VID: {}}, gone, gone, {VID: {}}, gone, gone)
+        self.assertTrue(os.path.isdir(self.entry))
+
+    def test_failed_listing_does_not_count(self):
+        self._listings({VID: {}}, {"other": {}}, {"other": {}})
+        self.mgr._remote.list_entries.side_effect = RuntimeError("down")
+        self.assertFalse(self.mgr.refresh_remote_entries())
+        self.assertTrue(os.path.isdir(self.entry))
+
+    def test_local_only_entry_is_never_deleted(self):
+        self._listings({"other": {}}, {"other": {}}, {"other": {}}, {"other": {}})
+        self.assertTrue(os.path.isdir(self.entry))
+
+    def test_explicit_eviction_removes_at_once(self):
+        self._listings({VID: {}})
+        self.mgr._remote.mark_played.return_value = {"evicted": [VID]}
+        self.mgr.mark_played("another")
+        self.assertFalse(os.path.isdir(self.entry))
+
+
+class ListingErrorTests(_MirrorCase):
+    def test_server_answers_500_when_it_cannot_list(self):
+        server = RemoteCacheServer(
+            self.mgr, host="127.0.0.1", port=0, token="t", log=lambda *_a: None
+        ).start()
+        self.addCleanup(server.stop)
+        client = RemoteCacheClient(f"http://127.0.0.1:{server.port}", token="t", timeout=5)
+        self.assertEqual(client.list_entries(), {})
+        shutil.rmtree(self.mgr.root)
+        with self.assertRaisesRegex(RemoteCacheError, "HTTP 500"):
+            client.list_entries()
+
+    def test_client_rejects_malformed_listing(self):
+        client = RemoteCacheClient("http://127.0.0.1:1")
+        for reply in ({}, {"entries": []}, []):
+            with mock.patch.object(client, "_request_json", return_value=reply):
+                with self.assertRaises(RemoteCacheError):
+                    client.list_entries()
 
 
 if __name__ == "__main__":

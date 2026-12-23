@@ -153,15 +153,14 @@ def entry_manifest(manager, vid, include_hashes=False, hash_cache=None, kind="pr
 
 
 def local_ready_ids(manager, kind="preprocess"):
-    """Entry ids that exist completely in the local filesystem cache."""
+    """Entry ids that exist completely in the local filesystem cache.
+
+    Raises when the cache directory cannot be listed: an empty result would
+    tell clients that every entry was evicted."""
     kind = str(kind or "preprocess").strip().lower()
     out = []
-    try:
-        root = entry_root(manager, kind)
-        names = os.listdir(root)
-    except Exception:
-        return out
-    for name in names:
+    root = entry_root(manager, kind)
+    for name in os.listdir(root):
         if name.startswith(".") or ".old-" in name:
             continue
         path = os.path.join(root, name)
