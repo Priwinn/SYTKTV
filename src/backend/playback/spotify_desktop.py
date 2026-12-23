@@ -74,6 +74,7 @@ class SpotifyDesktopMixin:
 		except Exception:
 			pass
 		self._mpv_last_spid = None
+		self._mpv_last_vid = None
 
 		# Ensure browser YouTube tab is closed before switching to Spotify desktop playback.
 		if self._youtube_playing and self._current_track_title:

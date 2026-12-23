@@ -121,6 +121,7 @@ class PlaybackControllerMixin:
 		if not _preprocessed and not _cached_sp:
 			self._stop_mpv_player()
 			self._mpv_last_spid = None
+			self._mpv_last_vid = None
 		# For YouTube, try to reuse the existing browser tab instead of closing it.
 		# For Spotify, we handle closing inline to prevent title change issues.
 		if track.platform == "youtube" and not _preprocessed:

@@ -61,6 +61,11 @@ class AutoAdvanceMixin:
 				print(f"[bridge] video ended reported at {current_time:.1f}s — advancing")
 				self._on_track_end()
 				return True
+			if not getattr(track, "duration", None):
+				try:
+					track.duration = float(duration) if duration else None
+				except (TypeError, ValueError):
+					pass
 			self._resync_to_position(float(current_time or 0.0), bool(paused), track)
 			return True
 
@@ -72,6 +77,9 @@ class AutoAdvanceMixin:
 		time + 30s grace) in case the extension never reports.
 		"""
 		dur = float(getattr(track, "duration", 0) or 0)
+		if dur <= 0:
+			# Unknown length: a watchdog would fire mid-song; wait for 'ended'.
+			return
 		remaining = max(5.0, (dur - pos) + 30.0)
 		if paused:
 			if self._autoplay_timer:
