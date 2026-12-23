@@ -12,19 +12,37 @@ call to correct misheard words/line grouping while preserving speaker labels,
 guessed speaker genders and timestamps. Diarized lines are coloured per
 speaker, and simultaneous lines are shown in separate lanes. Sync follows the
 `<video>` element's own clock, so pauses and seeks stay accurate. No account
-or configuration needed beyond the Google API key for the Gemini source. See
-the main README for setup (including the Chrome local-network permission the
-extension needs to talk to the app).
+or configuration needed beyond the Google API key for the Gemini source.
+
+The extension is also how the SYTKTV app plays songs in the browser: without
+it, songs that are not cached are skipped. See the main README for setup.
+
+## App playback
+
+While a YouTube tab is open, the background worker asks the app
+(`127.0.0.1:8765`) for commands. It works with lyrics switched off, and does
+nothing visible when the app is not running.
+
+- Songs play in one tab that the app opened; other tabs are never navigated,
+  paused or closed.
+- The video fills the window and the window goes full screen. **Esc** leaves
+  that for the current song. The previous window state returns when the app
+  closes the tab.
+- Ads are not reported as the song ending; videos that cannot play are skipped.
 
 ## Install
 
-1. Open `chrome://extensions` in Chrome (or any Chromium browser).
+1. Open `chrome://extensions` in Chrome (or any Chromium browser) — for app
+   playback, your default browser.
 2. Enable **Developer mode** (top right).
 3. Click **Load unpacked** and select this `extension/` folder.
-4. Open any YouTube music video. The extension starts **disabled** — open the
+4. Open any YouTube music video. The lyrics overlay starts **disabled** — open the
    popup and tick **Show lyrics** (display only) or **Gemini services
    (start / finish)** (which also enables the overlay and starts Gemini
    parsing/transcription services) to begin.
+
+After updating the files, click the extension's reload button on
+`chrome://extensions` and close (or reload) open YouTube tabs.
 
 ## Settings (toolbar popup)
 
@@ -32,7 +50,7 @@ Click the SYTKTV Lyrics toolbar icon while a YouTube tab is active:
 
 - **Show lyrics** — master display on/off, default **off** (the × on the
   overlay hides it for the current video only). Turning it off also finishes
-  active Gemini jobs and pauses the position bridge/CC retries.
+  active Gemini jobs and pauses CC retries. App playback is not affected.
 - **Gemini services (start / finish)** — default **off**. Turning it on
   starts the on-demand Gemini services for the current tab (title parsing and
   Gemini download + Transcribe/correction; also enables Show lyrics if it was

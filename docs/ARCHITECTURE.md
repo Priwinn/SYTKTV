@@ -24,7 +24,7 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
   - `core/queue.py`: queue state, play-count tiers, queue-added order, playlists
   - `core/remote_settings.py`: remote cache role/URL/token and live apply
 - `src/backend/audio/`: system volume and audio-device helpers
-- `src/backend/playback/`: transport, mpv/stem playback, browser automation,
+- `src/backend/playback/`: transport, mpv/stem playback, browser playback,
   autoplay/position sync, capture controls, VR controls and desktop Spotify API.
   - `playback/mpv/`: mpv discovery, stem engine and synced player
 - `src/backend/lyrics/`: LLM config/quota/Gemini client, metadata parsing, ASR
@@ -38,6 +38,8 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
     routing, desktop audio helpers and public facades
   - `separator/`: separator weights, offline separation, streaming separator
   - `remote_cache/`: HTTP server/client and protocol for sharing caches
+  - `browser_link.py`, `position_bridge.py`: commands, acknowledgements and
+    heartbeat of the browser extension, and the loopback HTTP server for them
   - `cache_base.py`, `remote_mirror.py`, `json_io.py`: cache bookkeeping,
     remote mirroring and atomic metadata shared by the preprocess and Spotify
     caches
@@ -54,7 +56,8 @@ the root (`tests/`, `docs/`, `extension/`, `scripts/`, `tools/`).
   `lyrics_gemini_download.js`, `lyrics.js`,
   `content_state.js`, `content_controls.js`, `content_render.js`,
   `content.js`, plus `romanization*.js`; load order is declared in
-  `manifest.json`.
+  `manifest.json`. The app link is separate from the lyrics code:
+  `background_link.js` (service worker) and `content_link.js`.
 
 ## Compatibility facades
 
@@ -112,6 +115,14 @@ preferred limits, plus layer boundaries.
   `src/backend/services/preprocess/common.py`, `src/backend/services/spotify/compat.py`,
   and `src/backend/services/separator/_compat.py` preserve historical monkeypatch
   behavior without coupling implementation modules back to the facades.
+
+## Browser playback
+
+The app never automates windows or keystrokes. The extension's service worker
+runs one long poll (`POST /sytktv/poll`) that carries its heartbeat and command
+results and returns commands (`open`, `toggle`, `close`); content scripts report
+transport state through it to `POST /sytktv/position`. Only the tab the app
+opened is ever controlled.
 
 ## Test entrypoints
 
