@@ -1,8 +1,6 @@
 """Tests for Spotify startup detection and unprocessed-track queue filtering."""
 
-import os
 import sys
-import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace

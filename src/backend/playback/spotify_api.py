@@ -10,7 +10,6 @@ import spotipy
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
-from backend.services.media_ids import spotify_track_id
 from backend.services.spotify_audio import _pause_spotify_playback
 from models import Track
 

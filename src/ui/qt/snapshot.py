@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
 
 from backend.services.media_ids import spotify_track_id, youtube_video_id
 from ui.qt.theme import CYAN, GREEN, _s

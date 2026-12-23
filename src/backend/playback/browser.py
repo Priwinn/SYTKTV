@@ -1,38 +1,10 @@
 """Extracted player-core mixin: browser tab/window automation and Spotify window focus."""
 
-import json
-import os
-import random
-import re
-import subprocess
-import sys
-import threading
 import time
-import webbrowser
-import ctypes
 from typing import Optional
 
 import pyautogui
 import pygetwindow as gw
-
-from backend.services import app_audio
-from backend.services.cohere_config import normalize_cohere_model
-from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
-)
-from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
-from models import Track
 
 
 class BrowserAutomationMixin:
@@ -294,50 +266,3 @@ class BrowserAutomationMixin:
 			return w_w >= screen_w - tol and w_h >= screen_h - tol
 		except Exception:
 			return False
-
-	def refresh_current_tab(self) -> bool:
-		"""Find the currently playing browser tab (by title) and refresh it.
-
-		Returns True if a refresh keypress was attempted, False otherwise.
-		"""
-		pyautogui.FAILSAFE = False
-		if getattr(self, "_mpv_player", None) is not None:
-			print("[preprocess] Reset Tab is a no-op during mpv playback")
-			return True
-		title = self._current_track_title
-		if not title:
-			return False
-
-		# Try to focus the tab for the current track
-		focused = self._focus_tab_by_title(title)
-
-		if not focused:
-			return False
-
-		# Attempt Ctrl+R then fall back to F5. If successful, reset autoplay timer
-		pyautogui.hotkey("ctrl", "r")
-
-		# Reset autoplay timer based on the currently playing track (last played)
-		last = self.played_tracks[-1] if self.played_tracks else None
-		if last and getattr(last, "duration", None):
-			dur = float(last.duration)
-			if last.platform == "spotify":
-				# trigger a few seconds early for Spotify like in play_track
-				timer_dur = dur - 4 if dur > 4 else dur
-				if timer_dur < 1:
-					timer_dur = max(0.5, dur * 0.9)
-			else:
-				# YouTube: extension-driven advancement; watchdog only (+30s)
-				timer_dur = dur + 30
-			# start a fresh autoplay timer
-			self._start_autoplay_timer(timer_dur)
-
-		# give a short moment for the refresh to apply
-		time.sleep(0.15)
-
-		# Press F if youTube to restore fullscreen
-		if self.current_platform == "youtube":
-			time.sleep(2)
-			pyautogui.press("f")
-
-		return True

@@ -1,39 +1,9 @@
 """Extracted player-core mixin: autoplay timers, extension position resync and track end."""
 
-import json
-import os
-import random
 import re
-import subprocess
-import sys
 import threading
 import time
-import webbrowser
-import ctypes
 from typing import Optional
-
-import pyautogui
-import pygetwindow as gw
-
-from backend.services import app_audio
-from backend.services.cohere_config import normalize_cohere_model
-from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
-)
-from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
-from models import Track
-
 
 class AutoAdvanceMixin:
 

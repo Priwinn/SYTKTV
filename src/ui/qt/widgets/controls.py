@@ -9,7 +9,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProxyStyle,
-    QPushButton, QSizePolicy, QSlider, QStyle, QStyleOptionButton,
+    QPushButton, QSizePolicy, QStyle, QStyleOptionButton,
     QVBoxLayout, QWidget,
 )
 

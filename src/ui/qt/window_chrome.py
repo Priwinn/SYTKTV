@@ -110,9 +110,6 @@ class WindowChromeMixin(ScreenRolesMixin):
         self._position_corner_buttons()
         self._quit_resize_hook = _ResizeHook(root, self._position_corner_buttons)
 
-    def _create_quit_button(self, root):
-        self._create_corner_buttons(root)
-
     def _apply_screen_min_size(self, screen):
         """Keep the scaled minimum window size inside the current screen
         (portrait/secondary monitors can be narrower than the 1.5x minimum)."""
