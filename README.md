@@ -135,13 +135,13 @@ venv\Scripts\python.exe -m pip install -r requirements.txt
 
 #### CUDA PyTorch **[Preprocess / VR only — not needed for browser-only or cache-only client]**
 
-Local preprocessing/voice removal needs a **CUDA build of PyTorch** (the CPU-only build is too slow). Skip this for browser YouTube-only, Spotify-only, or a preprocess client using remote caches. Install PyTorch and, if needed, `torchaudio` from the same CUDA wheel index so the versions stay compatible, for example:
+Local preprocessing/voice removal needs a **CUDA build of PyTorch** (the CPU-only build is too slow). Skip this for browser YouTube-only, Spotify-only, or a preprocess client using remote caches. The app only imports `torch`; if `torchaudio` is also installed, take both from the same CUDA wheel index so the versions stay compatible, for example:
 
 ```powershell
-venv\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
+venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu126
 ```
 
-`requirements.txt` already pulls in a CPU-only `torch` from PyPI, so if pip answers "Requirement already satisfied", repeat the command with `--force-reinstall`.
+`requirements.txt` does not list `torch`, but `rotary-embedding-torch` depends on it, so installing the requirements pulls in the CPU-only `torch` from PyPI (not `torchaudio`). If pip then answers "Requirement already satisfied" for the CUDA command above, repeat it with `--force-reinstall`.
 
 If pip resolves mismatched torch/torchaudio versions, pin both to the same release from that index. Verify CUDA is visible:
 
