@@ -46,6 +46,13 @@ _USABLE = {
 _REPO_SUBDIRS = {
     "gabox": "bsroformers",
 }
+# Downloads are pinned to a reviewed commit of each repo; bump deliberately.
+_REVISIONS = {
+    "bs": "0d66103c6b79c0dd0e9efd38ca70db7042f6f695",
+    "anvuew": "0d4423d42e12cf2ba39ae09171028507b8a2a7be",
+    "mel": "93a5634182cd8a291e0c4177505d5761c7e6dfe6",
+    "gabox": "7860d31d8cc1c73b46c1cbdc2b497210c97478ae",
+}
 ENSEMBLE_WEIGHTS = (
     ("anvuew", 0.625),
     ("mel", 0.25),
@@ -119,7 +126,9 @@ def _ensure_weights(name, d):
             else norm_d
         )
         for fn in (conf, ckpt):
-            got = hf_hub_download(repo, f"{sub}/{fn}", local_dir=base)
+            got = hf_hub_download(
+                repo, f"{sub}/{fn}", revision=_REVISIONS[name], local_dir=base
+            )
             dst = os.path.join(d, fn)
             if os.path.exists(dst):
                 continue
@@ -131,7 +140,35 @@ def _ensure_weights(name, d):
                 shutil.copy2(got, dst)
     else:
         for fn in (conf, ckpt):
-            hf_hub_download(repo, fn, local_dir=d)
+            hf_hub_download(
+                repo, fn, revision=_REVISIONS[name], local_dir=d
+            )
+
+
+def _load_config(path):
+    """Parse a downloaded model config without allowing code execution.
+
+    The MSST configs need one tag beyond plain YAML: ``!!python/tuple``.
+    """
+    import yaml
+
+    class ConfigLoader(yaml.SafeLoader):
+        pass
+
+    ConfigLoader.add_constructor(
+        "tag:yaml.org,2002:python/tuple",
+        lambda loader, node: tuple(loader.construct_sequence(node, deep=True)),
+    )
+    with open(path, encoding="utf-8") as f:
+        return yaml.load(f, Loader=ConfigLoader)
+
+
+def _load_checkpoint(path):
+    """Load a downloaded checkpoint as tensors only (no arbitrary pickles)."""
+    import torch
+
+    raw = torch.load(path, map_location="cpu", weights_only=True)
+    return raw.get("state_dict", raw) if isinstance(raw, dict) else raw
 
 
 def _load_model(name):
@@ -143,7 +180,6 @@ def _load_model(name):
         import inspect
 
         import torch
-        import yaml
 
         cls_name, _repo, _dirname, conf, ckpt, _env_key = _USABLE[name]
         if cls_name == "BSRoformer":
@@ -156,18 +192,13 @@ def _load_model(name):
         _ensure_weights(name, d)
         print(f"[karaoke-sep] loading {name} weights from {d}", flush=True)
         t_load = time.monotonic()
-        with open(os.path.join(d, conf), encoding="utf-8") as f:
-            cfg = yaml.load(f, Loader=yaml.UnsafeLoader)
+        cfg = _load_config(os.path.join(d, conf))
         chunk = int((cfg.get("audio") or {}).get("chunk_size") or 352800)
         mc = dict(cfg["model"])
         params = inspect.signature(cls.__init__).parameters
         kwargs = {k: v for k, v in mc.items() if k in params}
         model = cls(**kwargs).eval()
-        raw = torch.load(
-            os.path.join(d, ckpt),
-            map_location="cpu", weights_only=False,
-        )
-        sd = raw.get("state_dict", raw) if isinstance(raw, dict) else raw
+        sd = _load_checkpoint(os.path.join(d, ckpt))
         missing, unexpected = model.load_state_dict(sd, strict=False)
         if missing or unexpected:
             raise RuntimeError(
