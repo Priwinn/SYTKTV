@@ -1,5 +1,8 @@
 // SYTKTV Lyrics background service worker: downloads YouTube audio streams
-// on behalf of the content script (extension host permissions bypass CORS).
+// on behalf of the content script (extension host permissions bypass CORS),
+// and links the SYTKTV app to its song tab (background_link.js).
+if (typeof importScripts === "function") importScripts("background_link.js");
+
 (function () {
   "use strict";
   // Multiple of 3 so each chunk's base64 has no '=' padding (the content

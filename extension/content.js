@@ -141,43 +141,6 @@
   C.loadForCurrentVideo = loadForCurrentVideo;
   C.stopServices = stopServices;
 
-  // Report transport changes (seek / pause / ended / video change) to the
-  // SYTKTV Python app's loopback bridge so its autoplay timer + sync clock
-  // stay correct when the user manipulates the YouTube UI directly instead
-  // of the SYTKTV UI. Fire-and-forget: silently no-ops when the app isn't
-  // running. text/plain keeps it a CORS "simple request" (no preflight).
-  const posState = { videoId: null, lastPos: 0, lastAt: 0, lastPaused: null, endedSent: false };
-  function reportPosition() {
-    const video = getVideoEl();
-    const id = getVideoId();
-    if (!video || !id) return;
-    const now = performance.now();
-    const pos = video.currentTime || 0;
-    const paused = !!video.paused;
-    const ended = !!video.ended;
-    let changed = false;
-    if (id !== posState.videoId) {
-      posState.videoId = id;
-      posState.endedSent = false;
-      changed = true;
-    } else {
-      const expected = posState.lastPos + (posState.lastPaused ? 0 : (now - posState.lastAt) / 1000);
-      if (!paused && Math.abs(pos - expected) > 1.0) changed = true; // seek
-      if (paused !== posState.lastPaused) changed = true;
-      if (ended && !posState.endedSent) changed = true;
-    }
-    posState.lastPos = pos;
-    posState.lastAt = now;
-    posState.lastPaused = paused;
-    if (ended) posState.endedSent = true;
-    if (!changed) return;
-    fetch("http://127.0.0.1:8765/sytktv/position", {
-      method: "POST",
-      headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ videoId: id, currentTime: pos, duration: video.duration || null, paused, ended }),
-    }).catch(() => {});
-  }
-
   // CC retry: timedtext needs the player's PO token, which only appears
   // after the player itself fetches captions (e.g. user toggles CC on,
   // sometimes only well after load). If the initial fetch found no lyrics,
@@ -211,14 +174,13 @@
 
   function tick() {
     if (!state.settings.enabled) {
-      // Extension starts disabled: no fetching, bridge reporting, or retries
+      // Extension starts disabled: no fetching or retries
       // until the user turns it on (and services are started explicitly).
       renderLines();
       return;
     }
     loadForCurrentVideo(false);
     renderLines();
-    reportPosition();
     maybeRetryCC();
   }
 
