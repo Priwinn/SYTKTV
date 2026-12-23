@@ -112,13 +112,25 @@ def _make_handler(player):
                 raise ValueError("not an object")
             return data
 
+        def _refuse(self, code: int):
+            """Answer a POST that is not going to be handled. Its body is read
+            first: closing with unread data makes Windows reset the connection,
+            and the client may then never see the answer."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if 0 < length <= _MAX_BODY:
+                    self.rfile.read(length)
+            except (OSError, ValueError):
+                pass
+            self._send_json(code, {"ok": False})
+
         def do_POST(self):
             path = self.path.split("?")[0]
             if path not in ("/sytktv/position", "/sytktv/poll"):
-                self._send_json(404, {"ok": False})
+                self._refuse(404)
                 return
             if not (self._host_ok() and self._origin_ok(path)):
-                self._send_json(403, {"ok": False})
+                self._refuse(403)
                 return
             try:
                 data = self._read_json()
