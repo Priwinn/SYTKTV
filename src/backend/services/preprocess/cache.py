@@ -83,9 +83,6 @@ class CacheMixin(EntryCacheBase):
             self._ready = fresh
             return set(fresh)
 
-    def is_processing(self, vid):
-        return self._processing == vid
-
     def clear_entry(self, vid, protected=frozenset()):
         """Delete one cached entry (for the Next Up per-row delete).
         Returns (removed, failed)."""
@@ -132,12 +129,6 @@ class CacheMixin(EntryCacheBase):
                 failed += 1
         self._wake.set()
         return removed, failed
-
-    def total_size(self):
-        try:
-            return self._cache_total_bytes()
-        except Exception:
-            return 0
 
     def _read_meta(self, vid):
         return self._load_meta(vid)

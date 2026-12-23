@@ -53,7 +53,6 @@ class SpotifyCaptureSession:
         self._monitor_lock = threading.Lock()
         self._max_monitor_blocks = 8
         self._stop_flag = threading.Event()
-        self._started = False
         self._write_error: Optional[BaseException] = None
         self._write_drops = 0
         self._monitor_underflows = 0
@@ -106,7 +105,6 @@ class SpotifyCaptureSession:
         try:
             self._input_stream = self._make_input_stream()
             self._input_stream.start()
-            self._started = True
             if self.monitor:
                 try:
                     self._output_stream = self._make_output_stream()
@@ -156,7 +154,6 @@ class SpotifyCaptureSession:
                 except Exception:
                     pass
                 self._sf = None
-            self._started = False
         frames = int(self._captured_frames)
         return {
             "frames": frames,

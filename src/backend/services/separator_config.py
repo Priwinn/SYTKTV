@@ -103,7 +103,3 @@ def separator_preset_weights(value):
         if preset_key == key:
             return tuple(weights)
     return tuple(SEPARATOR_PRESETS[0][2])
-
-
-def separator_preset_models(value):
-    return tuple(name for name, _weight in separator_preset_weights(value))

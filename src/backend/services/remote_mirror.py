@@ -64,7 +64,6 @@ class RemoteMirrorMixin:
         self._remote_inflight = {}
         self._remote_sync_stop = threading.Event()
         self._remote_sync_thread = None
-        self._remote_manifest_ts = 0.0
         if not self.remote_url:
             return
         self.configure_remote_cache(
@@ -88,7 +87,6 @@ class RemoteMirrorMixin:
             self._remote = None
         self.remote_url = str(url or "").strip()
         self.remote_token = str(token or "").strip()
-        self._remote_manifest_ts = 0.0
         if not self.remote_url:
             return
         try:
@@ -148,7 +146,6 @@ class RemoteMirrorMixin:
             }
             new = set(usable)
             self._remote_entries = usable
-            self._remote_manifest_ts = time.time()
             # Ignored entries are still listed, so they do not count as
             # missing and a local copy of them is left alone.
             for entry_id in old - set(entries):

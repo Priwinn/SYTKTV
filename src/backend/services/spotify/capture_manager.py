@@ -230,14 +230,6 @@ class SpotifyCaptureManager(
                     pass
 
     # ---------- lifecycle helpers ----------
-    def wait_idle(self, timeout: float = 120.0) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self._jobs.unfinished_tasks == 0 and not self._busy.is_set():
-                return True
-            time.sleep(0.05)
-        return False
-
     def shutdown(self) -> None:
         # Stop background prefetch from starting any new playback first.
         self._shutdown_flag.set()

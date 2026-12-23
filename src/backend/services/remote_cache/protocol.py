@@ -8,7 +8,6 @@ import os
 import time
 
 PROTOCOL_VERSION = 1
-API_PREFIX = "/v1/preprocess"
 KINDS = ("preprocess", "spotify")
 REQUIRED_FILES = {
     "preprocess": ("video.mp4", "vocals.wav", "instrumental.wav"),

@@ -80,7 +80,6 @@ class Menu(
         self._adv_card: Optional[QFrame] = None
         self._advanced_expanded = False
         self._np_last_text = "(nothing)"
-        self._last_progress = None
         self._sysvol_scale: Optional[QSlider] = None
         self._sysvol_value_lbl: Optional[QLabel] = None
         self._sysvol_box: Optional[QWidget] = None
