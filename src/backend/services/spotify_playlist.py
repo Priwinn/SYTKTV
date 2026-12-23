@@ -6,6 +6,10 @@ from typing import Optional
 from models import Track
 
 
+class _UnusablePage(Exception):
+    """A playlist response without the tracks it should have."""
+
+
 class SpotifyPlaylist:
     """Handles Spotify playlist extraction."""
 
@@ -19,6 +23,8 @@ class SpotifyPlaylist:
         # Reused across refreshes so client-credentials tokens aren't
         # requested on every poll; reset on error in fetch_tracks.
         self._client = None
+        # Which playlist endpoint last worked: "items" or "tracks".
+        self._endpoint = "items"
 
     def extract_playlist_id(self) -> Optional[str]:
         """Extract playlist ID from URL."""
@@ -31,6 +37,54 @@ class SpotifyPlaylist:
             if match:
                 return match.group(1)
         return None
+
+    def _request_first_page(self, sp, playlist_id: str, endpoint: str):
+        """Fetch one endpoint's first page; raise if it holds no track list."""
+        if endpoint == "items":
+            page = sp.playlist_items(playlist_id, additional_types=("track",))
+        else:
+            # The older endpoint, which spotipy >= 2.26 no longer exposes.
+            page = sp._get(
+                f"playlists/{playlist_id}/tracks",
+                limit=100,
+                additional_types="track",
+            )
+        items = page.get("items") if isinstance(page, dict) else None
+        if not isinstance(items, list):
+            raise _UnusablePage(f"/{endpoint} returned no track list")
+        total = page.get("total")
+        if not items and total != 0:
+            raise _UnusablePage(
+                f"/{endpoint} returned no tracks (total={total})"
+            )
+        return page
+
+    def _first_page(self, sp, playlist_id: str):
+        """First page from the remembered endpoint, else from the other one.
+
+        Spotify does not say clearly which of /items and /tracks serves a
+        client-credentials app for a given playlist, so try both.
+        """
+        endpoint = self._endpoint
+        other = "tracks" if endpoint == "items" else "items"
+        try:
+            return self._request_first_page(sp, playlist_id, endpoint)
+        except Exception as first:
+            # Rate limits, auth and network errors would hit both endpoints.
+            if not (
+                isinstance(first, _UnusablePage)
+                or getattr(first, "http_status", None) in (403, 404)
+            ):
+                raise
+            try:
+                page = self._request_first_page(sp, playlist_id, other)
+            except Exception as second:
+                raise RuntimeError(
+                    f"{first} (also tried /{other}: {second})"
+                ) from first
+        self._endpoint = other
+        print(f"[spotify] /{endpoint} failed for this playlist; using /{other}")
+        return page
 
     def fetch_tracks(self, quiet: bool = False) -> list[Track]:
         """Fetch tracks from the playlist using Spotipy."""
@@ -53,7 +107,7 @@ class SpotifyPlaylist:
             sp = self._client
 
             tracks: list[Track] = []
-            results = sp.playlist_items(playlist_id, additional_types=("track",))
+            results = self._first_page(sp, playlist_id)
             failed_users: set[str] = set()  # look each user up once per refresh
 
             while results:

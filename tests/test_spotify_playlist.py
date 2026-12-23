@@ -1,0 +1,137 @@
+"""Spotify playlist paging and the /items -> /tracks fallback."""
+
+import io
+import os
+import sys
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from backend.services.spotify_playlist import SpotifyPlaylist
+
+
+class HttpError(Exception):
+    """Shaped like spotipy's SpotifyException."""
+
+    def __init__(self, status, message="nope"):
+        super().__init__(f"http {status}: {message}")
+        self.http_status = status
+
+
+def page(*names, key="item", total=None, next_url=None):
+    result = {
+        "items": [
+            {key: {"id": name, "name": name, "artists": []}} for name in names
+        ],
+        "next": next_url,
+    }
+    result["total"] = len(names) if total is None else total
+    return result
+
+
+class SpotifyPlaylistTests(unittest.TestCase):
+    def setUp(self):
+        self.playlist = SpotifyPlaylist(
+            "https://open.spotify.com/playlist/abc123", "id", "secret"
+        )
+        self.client = mock.Mock()
+
+    def fetch(self):
+        # fetch_tracks drops the client after an error; give it the fake again.
+        self.playlist._client = self.client
+        output = io.StringIO()
+        with redirect_stdout(output):
+            tracks = self.playlist.fetch_tracks(quiet=True)
+        return [t.title for t in tracks], output.getvalue()
+
+    def calls(self):
+        return self.client.playlist_items.call_count, self.client._get.call_count
+
+    def test_items_reads_every_page_in_both_item_shapes(self):
+        self.client.playlist_items.return_value = page("a", next_url="page-2")
+        self.client.next.return_value = page("b", key="track")
+
+        self.assertEqual(self.fetch()[0], ["a", "b"])
+        self.client.playlist_items.assert_called_once_with(
+            "abc123", additional_types=("track",)
+        )
+        self.client._get.assert_not_called()
+
+    def test_falls_back_to_tracks_and_pages(self):
+        no_list = {"name": "metadata only"}
+        empty_without_total = {"items": [], "next": None}
+        for failure in (
+            HttpError(403),
+            HttpError(404),
+            no_list,
+            None,
+            empty_without_total,
+            page(total=5),
+        ):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.client.playlist_items.side_effect = [failure]
+                self.client._get.return_value = page(
+                    "a", key="track", next_url="page-2"
+                )
+                self.client.next.return_value = page("b", key="track")
+
+                self.assertEqual(self.fetch()[0], ["a", "b"])
+                self.client._get.assert_called_once_with(
+                    "playlists/abc123/tracks",
+                    limit=100,
+                    additional_types="track",
+                )
+                self.client.next.assert_called_once()
+
+    def test_remembers_the_endpoint_that_worked(self):
+        self.client.playlist_items.side_effect = HttpError(403)
+        self.client._get.return_value = page("a")
+
+        for _ in range(3):
+            self.assertEqual(self.fetch()[0], ["a"])
+
+        self.assertEqual(self.calls(), (1, 3))
+
+    def test_tries_the_other_endpoint_when_the_remembered_one_fails(self):
+        self.client.playlist_items.side_effect = [HttpError(403), page("b")]
+        self.client._get.side_effect = [page("a"), HttpError(404)]
+
+        self.assertEqual(self.fetch()[0], ["a"])
+        self.assertEqual(self.fetch()[0], ["b"])
+        self.assertEqual(self.playlist._endpoint, "items")
+        self.assertEqual(self.calls(), (2, 2))
+
+    def test_both_failing_reports_the_first_error(self):
+        self.client.playlist_items.side_effect = HttpError(403, "first")
+        self.client._get.side_effect = HttpError(404, "second")
+        self.playlist.tracks = ["kept"]
+
+        titles, output = self.fetch()
+
+        self.assertEqual(titles, [])
+        self.assertIn("Error fetching Spotify playlist: http 403: first", output)
+        self.assertIn("also tried /tracks: http 404: second", output)
+        self.assertEqual(self.playlist.tracks, ["kept"])
+        self.assertEqual(self.calls(), (1, 1))
+
+    def test_empty_playlist_does_not_fall_back(self):
+        self.client.playlist_items.return_value = page(total=0)
+
+        self.assertEqual(self.fetch(), ([], ""))
+        self.client._get.assert_not_called()
+
+    def test_other_errors_do_not_fall_back(self):
+        for error in (HttpError(429), HttpError(401), ConnectionError("down")):
+            with self.subTest(error=error):
+                self.setUp()
+                self.client.playlist_items.side_effect = error
+
+                self.assertIn(str(error), self.fetch()[1])
+                self.client._get.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

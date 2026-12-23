@@ -1,11 +1,10 @@
-"""requirements.txt declares what src/ imports; playlist loading works."""
+"""requirements.txt declares what src/ imports."""
 
 import ast
 import pathlib
 import re
 import sys
 import unittest
-from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -64,33 +63,6 @@ class RequirementsTests(unittest.TestCase):
             if _normalize(DISTRIBUTIONS.get(name, name)) not in declared
         )
         self.assertEqual(missing, [])
-
-
-class SpotifyPlaylistPagingTests(unittest.TestCase):
-    def test_reads_every_page_in_both_item_shapes(self):
-        sys.path.insert(0, str(SRC))
-        self.addCleanup(sys.path.remove, str(SRC))
-        from backend.services.spotify_playlist import SpotifyPlaylist
-
-        def entry(key, track_id):
-            return {key: {"id": track_id, "name": track_id, "artists": []}}
-
-        client = mock.Mock()
-        client.playlist_items.return_value = {
-            "items": [entry("item", "a")], "next": "page-2",
-        }
-        client.next.return_value = {"items": [entry("track", "b")], "next": None}
-        playlist = SpotifyPlaylist(
-            "https://open.spotify.com/playlist/abc123", "id", "secret"
-        )
-        playlist._client = client
-
-        tracks = playlist.fetch_tracks(quiet=True)
-
-        self.assertEqual([t.title for t in tracks], ["a", "b"])
-        client.playlist_items.assert_called_once_with(
-            "abc123", additional_types=("track",)
-        )
 
 
 if __name__ == "__main__":
