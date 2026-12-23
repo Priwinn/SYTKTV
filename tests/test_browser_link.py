@@ -271,6 +271,44 @@ class AdoptTests(_Case):
         self.assertNotEqual(other.id, command.id)
 
 
+class AutoplayHintTests(_Case):
+    HINT = "a · click the video once to start it"
+
+    def blocked(self, *tracks):
+        p = self.player(*tracks)
+        ext = self.extension(p, answer=lambda c: {
+            "ok": True, "closed": True, "blocked": c.get("videoId") == VIDEO["a"],
+        })
+        self.next(p)
+        return p, ext
+
+    def position(self, player, paused, name="a"):
+        post(self.port, "/sytktv/position",
+             {"videoId": VIDEO[name], "currentTime": 1, "paused": paused})
+        wait_idle(player)
+
+    def test_hint_stays_until_the_video_plays(self):
+        p, _ext = self.blocked(yt("a"))
+        self.assertEqual(self.title(p), self.HINT)
+        self.position(p, paused=True)
+        self.assertEqual(self.title(p), self.HINT)
+        self.position(p, paused=False, name="b")  # another video
+        self.assertEqual(self.title(p), self.HINT)
+        self.position(p, paused=False)
+        self.assertEqual(self.title(p), "a")
+
+    def test_hint_ends_with_the_song(self):
+        p, _ext = self.blocked(yt("a"), yt("b"))
+        self.next(p)
+        self.assertEqual(self.title(p), "b")
+
+    def test_no_hint_when_autoplay_works(self):
+        p = self.player(yt("a"))
+        self.extension(p)
+        self.next(p)
+        self.assertEqual(self.title(p), "a")
+
+
 class NoExtensionTests(_Case):
     def test_all_browser_queue_stops_with_one_tab_and_a_message(self):
         p = self.player(*[yt(n) for n in "abcdefg"])

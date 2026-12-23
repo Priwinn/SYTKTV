@@ -54,6 +54,8 @@ class AutoAdvanceMixin:
 		track = self._current_track
 		if token != self._session_token or track is None:
 			return
+		if not paused:
+			self._autoplay_blocked_token = None  # the video is playing
 		if not getattr(track, "duration", None):
 			try:
 				track.duration = float(duration) if duration else None

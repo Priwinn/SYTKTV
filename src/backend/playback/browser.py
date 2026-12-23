@@ -18,6 +18,10 @@ from backend.services.media_ids import youtube_video_id
 class BrowserAutomationMixin:
 	# The player only uses the four browser_* methods, on the playback worker.
 
+	# Session token of a song waiting for a click because the browser blocked
+	# autoplay. Leaving the song changes the token, which ends the hint.
+	_autoplay_blocked_token = None
+
 	def browser_open(self, url: str) -> bool:
 		"""Ask for the video of ``url`` in the song tab. Returns True when
 		the tab is reused; raises if it cannot be opened."""
@@ -70,6 +74,7 @@ class BrowserAutomationMixin:
 		result = command.result or {}
 		if result.get("ok"):
 			if result.get("blocked"):
+				self._autoplay_blocked_token = self._session_token
 				print(
 					"[browser] the browser blocked autoplay: click the video once "
 					"(and allow sound for youtube.com in the browser's site settings)"

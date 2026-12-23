@@ -56,6 +56,8 @@ class PlaybackControllerMixin:
 		skipping = self._browser_link.unavailable
 		if skipping:
 			title = f"{title} · {skipping}"
+		if self._autoplay_blocked_token == self._session_token:
+			title = f"{title} · click the video once to start it"
 		platform = getattr(self, "current_platform", None) or (
 			getattr(tr, "platform", "") if tr is not None else ""
 		)
