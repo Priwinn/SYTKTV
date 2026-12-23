@@ -45,6 +45,7 @@ from backend.lyrics.render.lines import (
     _karaoke_current_text,
     _lrc_enhanced_lines,
     _lrc_to_events,
+    _parse_lyricsfile,
     _vtt_to_events,
     _vtt_to_lines,
     _words_to_lines,

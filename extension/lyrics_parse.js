@@ -44,10 +44,10 @@
     if (!t) return null;
     const seps = [/\s+-\s+/, /\s+–\s+/, /\s+—\s+/, /\s+·\s+/, /\s*\|\s*/, /\s+:\s+/];
     for (const sep of seps) {
-      const parts = t.split(sep);
-      if (parts.length >= 2) {
-        const left = parts[0].trim();
-        const right = parts.slice(1).join(" - ").trim();
+      const m = t.match(sep);
+      if (m) {
+        const left = t.slice(0, m.index).trim();
+        const right = t.slice(m.index + m[0].length).trim();
         if (left.length >= 2 && right.length >= 2 && left !== t && right !== t) {
           return { artist: left, title: right };
         }
@@ -183,42 +183,81 @@
     return inter / Math.max(qSet.size, mSet.size) < 0.5;
   }
 
+  const LRC_LEAD_RE = /^(?:\[\d+:\d+(?:\.\d+)?\]\s*)+/;
+  const LRC_TIME_RE = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
+  const WORD_TAG_RE = /<(\d+):(\d+(?:\.\d+)?)>/g;
+
+  // [time, firstTimeOfSourceLine, rest] rows sorted by time. A compressed
+  // line ("[00:10.00][00:40.00]chorus") yields one row per timestamp;
+  // [ti:]/[ar:]/[offset:] tags are skipped ([offset:] is not applied, here
+  // or in the Python backend).
+  function lrcRows(text) {
+    const rows = [];
+    for (const raw of (text || "").split(/\r?\n/)) {
+      const line = raw.trim();
+      const lead = line.match(LRC_LEAD_RE);
+      if (!lead) continue;
+      const times = Array.from(lead[0].matchAll(LRC_TIME_RE), (m) => parseInt(m[1], 10) * 60 + parseFloat(m[2]));
+      const rest = line.slice(lead[0].length).trim();
+      for (const t of times) rows.push([t, times[0], rest]);
+    }
+    return rows.sort((a, b) => a[0] - b[0]);
+  }
+
+  function isBlankRest(rest) {
+    return !rest.replace(WORD_TAG_RE, "").trim();
+  }
+
+  // A blank timed line is an end marker (instrumental break): it gives the
+  // line before it an end time and is not a line of its own.
+  function endPrevious(lines, t) {
+    const prev = lines[lines.length - 1];
+    if (prev && prev[2] == null && t > prev[0]) prev[2] = t;
+  }
+
   // Enhanced LRC with inline word tags: [00:12.00]<00:12.00>word1 <00:12.50>word2
-  // Returns lines [start, text, null, words] when any tags are present,
+  // Returns lines [start, text, end|null, words] when any tags are present,
   // else null (caller falls back to plain parseLrc).
   function parseEnhancedLrc(text) {
     const lines = [];
     let sawWords = false;
-    for (const raw of (text || "").split("\n")) {
-      const m = raw.trim().match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
-      if (!m) continue;
-      const t = parseInt(m[1], 10) * 60 + parseFloat(m[2]);
-      const rest = m[3] || "";
-      const tagRe = /<(\d+):(\d+(?:\.\d+)?)>/g;
-      const tags = [];
-      let tm;
-      while ((tm = tagRe.exec(rest))) tags.push({ at: tm.index, end: tagRe.lastIndex, t: parseInt(tm[1], 10) * 60 + parseFloat(tm[2]) });
-      if (!tags.length) {
-        lines.push([t, rest.trim()]);
+    for (const [t, first, rest] of lrcRows(text)) {
+      const shift = t - first; // repeated (compressed) lines move their words too
+      const tags = Array.from(rest.matchAll(WORD_TAG_RE), (m) => ({
+        at: m.index, end: m.index + m[0].length, t: parseInt(m[1], 10) * 60 + parseFloat(m[2]) + shift,
+      }));
+      if (tags.length) sawWords = true;
+      if (isBlankRest(rest)) {
+        endPrevious(lines, t);
         continue;
       }
-      sawWords = true;
+      if (!tags.length) {
+        lines.push([t, rest]);
+        continue;
+      }
       const words = tags.map((tag, i) => ({
         t: tag.t,
         end: i + 1 < tags.length ? tags[i + 1].t : null,
         text: rest.slice(tag.end, i + 1 < tags.length ? tags[i + 1].at : rest.length),
-      }));
-      lines.push([t, rest.replace(/<[^>]+>/g, "").trim(), null, words]);
+      })).filter((w) => w.text.trim());
+      lines.push([t, rest.replace(WORD_TAG_RE, "").trim(), null, words]);
     }
     if (!sawWords) return null;
+    fillWordEnds(lines);
+    return lines;
+  }
+
+  // Give each line's last word an end: the line end, else the next line's
+  // start, else one second.
+  function fillWordEnds(lines) {
     for (let i = 0; i < lines.length; i++) {
       const w = lines[i][3];
       if (!w) continue;
+      const bound = lines[i][2] != null ? lines[i][2] : (i + 1 < lines.length ? lines[i + 1][0] : null);
       for (let j = 0; j < w.length; j++) {
-        if (w[j].end == null) w[j].end = j + 1 < w.length ? w[j + 1].t : (i + 1 < lines.length ? lines[i + 1][0] : w[j].t + 1);
+        if (w[j].end == null) w[j].end = j + 1 < w.length ? w[j + 1].t : (bound != null ? bound : w[j].t + 1);
       }
     }
-    return lines;
   }
 
   function parseLyricsLines(text) {
@@ -238,14 +277,14 @@
       }
       return v;
     };
-    const lines = [];
+    const parsed = [];
     let cur = null;
     let inWords = false;
-    for (const raw of text.split("\n")) {
+    for (const raw of text.split(/\r?\n/)) {
       let m;
       if ((m = raw.match(/^- text:\s?(.*)$/))) {
         cur = [0, unq(m[1]), null, []];
-        lines.push(cur);
+        parsed.push(cur);
         inWords = false;
       } else if (!cur) {
         continue;
@@ -263,15 +302,19 @@
         if (w) w.t = Number(m[1]) / 1000;
       }
     }
-    if (!lines.length) return null;
-    for (let i = 0; i < lines.length; i++) {
-      const w = lines[i][3];
-      for (let j = 0; j < w.length; j++) {
-        if (w[j].end == null) w[j].end = j + 1 < w.length ? w[j + 1].t : (lines[i][2] != null ? lines[i][2] : (i + 1 < lines.length ? lines[i + 1][0] : w[j].t + 1));
-      }
-      if (!w.length) lines[i] = lines[i][2] != null ? [lines[i][0], lines[i][1], lines[i][2]] : [lines[i][0], lines[i][1]];
+    const lines = [];
+    for (const line of parsed) {
+      line[1] = line[1].trim();
+      line[3] = line[3].filter((w) => w.text.trim());
+      if (line[1] || line[3].length) lines.push(line);
+      else endPrevious(lines, line[0]);
     }
-    return lines;
+    if (!lines.length) return null;
+    fillWordEnds(lines);
+    return lines.map((line) => {
+      if (line[3].length) return line;
+      return line[2] != null ? [line[0], line[1], line[2]] : [line[0], line[1]];
+    });
   }
 
   // Karaoke progress fraction for a line (KM-style): word lines are
@@ -298,10 +341,9 @@
 
   function parseLrc(text) {
     const lines = [];
-    const re = /\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)/;
-    for (const raw of (text || "").split("\n")) {
-      const m = raw.trim().match(re);
-      if (m) lines.push([parseInt(m[1], 10) * 60 + parseFloat(m[2]), m[3].trim()]);
+    for (const [t, , rest] of lrcRows(text)) {
+      if (isBlankRest(rest)) endPrevious(lines, t);
+      else lines.push([t, rest]);
     }
     return lines;
   }

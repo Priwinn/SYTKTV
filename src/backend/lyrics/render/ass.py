@@ -320,12 +320,11 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
             ))
             continue
         # Current segment: held through the gap until the next line
-        # starts (capped +4s for word-timed lines, mirroring the
+        # starts (capped +4s past the line end, mirroring the
         # extension's display-window blanking); scrolls up from the
         # bottom slot over the first 350ms (mode >= 2, not first line).
         seg_end = float(lines[i + 1]["start"]) if i + 1 < n else end
-        if line.get("words"):
-            seg_end = min(seg_end, end + 4.0)
+        seg_end = min(seg_end, end + 4.0)
         seg_end = max(seg_end, end, start + 0.5)
         if zh_schedules and zh_schedules[i] and ruby_per_line[i]:
             _zt, _zs = zh_schedules[i]

@@ -13,77 +13,18 @@ from backend.lyrics.render.fonts import (
     _line_font_key,
     _text_width,
 )
+from backend.lyrics.render.lrc import (
+    _CJK_RANGE,
+    _LRC_RE,
+    _despace_cjk_text,
+    _lrc_enhanced_lines,
+    _lrc_to_events,
+    _parse_lyricsfile,
+)
 from backend.lyrics.render.speakers import (
     speaker_karaoke_override,
     speaker_theme,
 )
-
-def _lrc_enhanced_lines(text):
-    """Enhanced LRC with inline word tags (<mm:ss.xx>word) -> structured
-    lines with word timings (extension parseEnhancedLrc port).
-    Returns None when no word tags are present."""
-    lines = []
-    saw_words = False
-    for raw in (text or "").splitlines():
-        m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$", raw.strip())
-        if not m:
-            continue
-        t = int(m.group(1)) * 60 + float(m.group(2))
-        rest = m.group(3) or ""
-        tags = list(re.finditer(r"<(\d+):(\d+(?:\.\d+)?)>", rest))
-        if not tags:
-            lines.append({"start": t, "end": None, "text": rest.strip(), "words": None})
-            continue
-        saw_words = True
-        words = []
-        for idx, tm in enumerate(tags):
-            wstart = int(tm.group(1)) * 60 + float(tm.group(2))
-            wend = None
-            if idx + 1 < len(tags):
-                wend = int(tags[idx + 1].group(1)) * 60 + float(tags[idx + 1].group(2))
-            seg_end = tags[idx + 1].start() if idx + 1 < len(tags) else len(rest)
-            wtext = rest[tm.end():seg_end].strip()
-            if wtext:
-                words.append({"text": wtext, "start": wstart, "end": wend})
-        lines.append({"start": t, "end": None, "text": rest, "words": words or None})
-    if not saw_words:
-        return None
-    for i, line in enumerate(lines):
-        nxt = lines[i + 1]["start"] if i + 1 < len(lines) else None
-        if line.get("words"):
-            if line["words"][-1]["end"] is None:
-                line["words"][-1]["end"] = nxt if nxt is not None else line["words"][-1]["start"] + 1.0
-            line["end"] = nxt if nxt is not None else line["words"][-1]["end"]
-            line["text"] = " ".join(w["text"] for w in line["words"])
-        else:
-            line["end"] = nxt if nxt is not None else line["start"] + 6.0
-    return lines
-
-_LRC_RE = re.compile(r"\[(\d+):(\d{1,2})(?:\.(\d{1,3}))?\](.*)")
-
-
-def _lrc_to_events(lrc_text, duration):
-    events = []
-    for line in lrc_text.splitlines():
-        m = _LRC_RE.match(line.strip())
-        if not m:
-            continue
-        text = m.group(4).strip()
-        if not text:
-            continue
-        start = int(m.group(1)) * 60 + int(m.group(2))
-        frac = (m.group(3) or "0").ljust(3, "0")[:3]
-        start += int(frac) / 1000.0
-        events.append([start, None, text])
-    events.sort(key=lambda e: e[0])
-    for i, ev in enumerate(events):
-        if i + 1 < len(events):
-            ev[1] = events[i + 1][0]
-        elif duration and duration > ev[0]:
-            ev[1] = min(duration, ev[0] + 6.0)
-        else:
-            ev[1] = ev[0] + 6.0
-    return [(s, e, t) for s, e, t in events if e > s]
 
 def _escape_ass_text(text):
     return (
@@ -123,15 +64,6 @@ def _join_cjk_words(words, family):
         parts.append(w["text"])
         pos += len(w["text"])
     return "".join(parts), ranges
-
-
-# No-space scripts only (han + kana). Hangul deliberately excluded:
-# Korean text keeps its word spaces and must never be de-spaced.
-_CJK_RANGE = "[\u3400-\u9fff\u3040-\u30ff\uf900-\ufaff]"
-
-
-def _despace_cjk_text(text):
-    return re.sub(r"(?<=" + _CJK_RANGE + r") (?=" + _CJK_RANGE + r")", "", text or "")
 
 
 def _words_to_lines(words):
@@ -202,6 +134,9 @@ def _words_to_lines(words):
         out.append(entry)
     return out
 
+_HAN_RE = re.compile("[\u3400-\u9fff\uf900-\ufaff]")
+
+
 def split_cjk_lrc_lines(lines, family="zh", max_chars=8):
     """Split overlong synced LRC lines for no-space CJK scripts (currently
     Chinese) into <= max_chars chunks, distributing each line's duration by
@@ -213,7 +148,8 @@ def split_cjk_lrc_lines(lines, family="zh", max_chars=8):
         if not isinstance(line, dict):
             continue
         text = str(line.get("text") or "").strip()
-        if not text or line.get("words"):
+        # Latin-only lines inside a Chinese song keep their words together.
+        if not text or line.get("words") or not _HAN_RE.search(text):
             out.append(line)
             continue
         tokens = text.split()
@@ -319,35 +255,32 @@ def _karaoke_current_text(line, speaker_themes=None):
 
 def _cc_to_lines(data):
     """YouTube json3 captions -> structured lines (one per caption event,
-    per-segment word timings with absolute times)."""
+    per-segment word timings with absolute times; extension parseJson3)."""
     lines = []
     for ev in data.get("events", []) or []:
         segs = ev.get("segs") or []
-        words = []
-        ev_start = float(ev.get("tStartMs", 0)) / 1000.0
-        for seg in segs:
-            text = (seg.get("utf8") or "").strip()
-            if not text:
-                continue
-            ws = ev_start + float(seg.get("tStartMs", 0) or 0) / 1000.0
-            dur_ms = float(seg.get("dDurationMs", 0) or 0)
-            words.append({
-                "text": text, "start": ws,
-                "end": ws + dur_ms / 1000.0 if dur_ms else ws + 0.3,
-            })
-        if not words:
+        text = " ".join("".join(s.get("utf8") or "" for s in segs).split())
+        if not text or (lines and lines[-1]["text"] == text):
             continue
-        ev_dur = ev.get("dDurationMs")
-        if ev_dur:
-            end = ev_start + float(ev_dur) / 1000.0
-        else:
-            end = max(w["end"] for w in words)
-        lines.append({
-            "start": words[0]["start"],
-            "end": max(end, words[-1]["end"]),
-            "text": " ".join(w["text"] for w in words),
-            "words": words,
-        })
+        ev_start = float(ev.get("tStartMs", 0) or 0) / 1000.0
+        ev_dur = float(ev.get("dDurationMs", 0) or 0) / 1000.0
+        words = []
+        for seg in segs:
+            wtext = " ".join((seg.get("utf8") or "").split())
+            if not wtext:
+                continue
+            ws = ev_start + float(seg.get("tOffsetMs", 0) or 0) / 1000.0
+            dur = float(seg.get("dDurationMs", 0) or 0) / 1000.0
+            words.append({"text": wtext, "start": ws,
+                          "end": ws + dur if dur else None})
+        for i, word in enumerate(words):
+            if word["end"] is None:
+                if i + 1 < len(words):
+                    word["end"] = words[i + 1]["start"]
+                else:
+                    word["end"] = ev_start + ev_dur if ev_dur else word["start"] + 1.0
+        end = max([w["end"] for w in words] + [ev_start + ev_dur])
+        lines.append({"start": ev_start, "end": end, "text": text, "words": words})
     return lines
 
 _VTT_TIMING_RE = re.compile(

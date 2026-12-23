@@ -60,6 +60,7 @@ from backend.services.lyrics_render import (
     _lines_to_ass_events,
     _lrc_enhanced_lines,
     _lrc_to_events,
+    _parse_lyricsfile,
     _pick_entry_subs,
     _render_entry_play_subs,
     _vtt_to_lines,

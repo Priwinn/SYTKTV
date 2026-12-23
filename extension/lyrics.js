@@ -116,14 +116,14 @@
         if (lines[i][0] <= at) idx = i;
         else break;
       }
-      // Lines with end times (CC events, lyricsfile): match YouTube's
+      // Lines with end times (CC events, lyricsfile, LRC blank lines): match YouTube's
       // display windows during long silences only — blank before the
       // first event and when the next line is >4s away (intro credits,
       // instrumental breaks); normal inter-line gaps hold the previous
       // line (karaoke standard, avoids flicker at every line end).
       // Sources without end times keep hold-until-next-line.
       if (idx < 0) {
-        if (lines[0][2] != null) return [];
+        if (lines.every((line) => line[2] != null)) return [];
         idx = 0;
       } else if (lines[idx][2] != null && at > lines[idx][2]) {
         const nextStart = idx + 1 < lines.length ? lines[idx + 1][0] : Infinity;
