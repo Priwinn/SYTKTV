@@ -3,6 +3,7 @@
 import threading
 import time
 import unittest
+from unittest import mock
 
 from playback_fakes import finish, make_player, opened, sp, wait_idle, yt
 
@@ -265,6 +266,18 @@ class ShutdownTests(_Case):
         self.assertIn(("close", "y"), p.events)
         p.request_next()
         self.assertEqual(opened(p), ["y"])
+
+    def test_background_capture_is_held_before_the_song_is_left(self):
+        p = self.player(yt("y"))
+        p.request_next()
+        wait_idle(p)
+        calls = []
+        p._spotify_capture = mock.Mock()
+        p._spotify_capture.suspend_background = lambda reason: calls.append("hold")
+        p._spotify_capture.stop_track = lambda **kw: calls.append("leave")
+        p._spotify_capture.shutdown = lambda: calls.append("shutdown")
+        p.shutdown()
+        self.assertEqual(calls, ["hold", "leave", "shutdown"])
 
     def test_shutdown_interrupts_a_load(self):
         p = self.player(yt("y", duration=None))

@@ -461,8 +461,15 @@ class PlaybackSessionMixin:
 		self._vr_live_active = False
 		self._run_steps(self.stop_vr_live_processing, self._restore_app_routing)
 
+	def _hold_background_capture(self):
+		"""Leaving the current song would otherwise let the background
+		capture start the next one in Spotify while the app quits."""
+		if self._spotify_capture is not None:
+			self._spotify_capture.suspend_background("shutdown")
+
 	def _shutdown_steps(self):
 		steps = [
+			self._hold_background_capture,
 			self.stop_auto_refresh,
 			getattr(self, "_stop_spotify_poller", None),
 			self._leave_current_track,
