@@ -274,6 +274,10 @@ def make_hold_button(menu, text: str, callback, size: int = 34) -> QPushButton:
 def bind_text_apply(entry: QLineEdit, getter, setter, ok_msg: str, label: str):
     def _apply():
         try:
+            # editingFinished also fires on plain focus loss; re-applying an
+            # unchanged value would e.g. restart the remote cache server.
+            if entry.text() == str(getter() or ""):
+                return
             res = setter(entry.text())
             if res is not None:
                 text = str(res)

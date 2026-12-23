@@ -36,10 +36,10 @@ def build_lyrics_card(menu) -> QFrame:
         return box, cb
 
     try:
-        lyr_init = str(menu.player.get_lyrics_source()).capitalize()
+        lyr_init = str(menu.player.get_lyrics_source()).upper()
     except Exception:
         lyr_init = "Auto"
-    if lyr_init not in ("Auto", "LRC", "CC", "ASR"):
+    if lyr_init not in ("LRC", "CC", "ASR"):
         lyr_init = "Auto"
     box, menu._lyr_combo = _combo_block(
         "Lyrics", ["Auto", "LRC", "CC", "ASR"], lyr_init, 126,
