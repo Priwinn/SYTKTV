@@ -40,7 +40,6 @@ class PlaybackSessionMixin:
 		self._shutdown_done = False
 		self._app_closed = False
 		self._browser_link = BrowserLink()
-		self._browser_paused = None
 
 	# --- worker plumbing -------------------------------------------------
 	def _playback_worker(self) -> PlaybackWorker:
@@ -80,9 +79,6 @@ class PlaybackSessionMixin:
 
 	def request_stop(self, wait_after: bool = True):
 		self._dispatch("stop", self._cmd_stop, wait_after)
-
-	def request_toggle_pause(self):
-		self._dispatch("pause", self._toggle_pause)
 
 	def notify_track_ended(self, token=None, player_died: bool = False):
 		if token is None:

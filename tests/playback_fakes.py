@@ -63,7 +63,6 @@ def make_player(*tracks):
     p.browser_open = lambda url: p.events.append(("open", url[-11:].rstrip("_"))) or False
     p.browser_present = lambda: None
     p.browser_close = lambda title: p.events.append(("close", title)) or True
-    p.browser_toggle_pause = lambda title: p.events.append(("toggle", title)) or True
     p._start_autoplay_timer = lambda seconds: None
     p._get_spotify_api = lambda: object()
     p._spotify_start_track = lambda t: p.events.append(("spotify", t.title)) or True

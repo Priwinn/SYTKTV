@@ -40,17 +40,6 @@ class SpotifyDesktopMixin:
 		except Exception as exc:
 			print(f"   [DEBUG] Could not focus Spotify: {exc}")
 
-	def _toggle_pause(self) -> bool:
-		"""Cached mpv and browser playback via base; live Spotify via API."""
-		if self._mpv_player is None and self._spotify_playing:
-			# API position polling is the source of truth for pause state.
-			if not self._spotify_toggle_playback():
-				print("   [DEBUG] Spotify API pause/play failed.")
-				return False
-			self._invalidate_spotify_capture(self._session_token, "paused from SYTKTV")
-			return True
-		return super()._toggle_pause()
-
 	def _focus_spotify_app(self):
 		"""Find and focus the Spotify desktop app by process name."""
 		import ctypes

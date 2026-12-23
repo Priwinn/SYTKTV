@@ -74,17 +74,10 @@ class PollerTests(_Case):
         self.poll(pb(1.1, playing=False))
         self.assertEqual(len(self.player._spotify_capture.reasons), 1)
 
-    def test_pause_button_invalidates_the_recording(self):
-        self.player._spotify_toggle_playback = lambda: True
-        self.player.request_toggle_pause()
-        wait_idle(self.player)
-        self.assertEqual(len(self.player._spotify_capture.reasons), 1)
-
     def test_capture_without_the_method_is_fine(self):
         self.player._spotify_capture = SimpleNamespace(stop_track=lambda **k: None)
-        self.player._spotify_toggle_playback = lambda: True
-        self.player.request_toggle_pause()
-        wait_idle(self.player)
+        self.poll(pb(1))
+        self.poll(pb(1.1, playing=False))
 
 
 class Api:

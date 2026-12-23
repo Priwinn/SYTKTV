@@ -170,12 +170,6 @@
   async function run(command, arrived) {
     if (command.cmd === "open") return open(command, arrived);
     if (command.cmd === "close") return close(command);
-    if (["pause", "resume", "toggle"].includes(command.cmd)) {
-      const tab = await ownTab();
-      if (!tab) return finish(command.id, { ok: false, error: "no-tab" });
-      const reply = await control(tab.id, command.cmd);
-      return finish(command.id, reply.ok ? { ok: true, paused: !!reply.paused } : { ok: false, error: "no-reply" });
-    }
     finish(command.id, { ok: false, error: "bad-request" });
   }
 

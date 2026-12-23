@@ -1,7 +1,5 @@
 """Extracted player-core mixin: track playback, transport and current-playing state."""
 
-import time
-
 from backend.playback.worker import Superseded
 from backend.services.media_ids import youtube_video_id
 from models import Track
@@ -88,39 +86,3 @@ class PlaybackControllerMixin:
 		# report gets lost (+30s grace past expected end).
 		if track.duration:
 			self._start_autoplay_timer(track.duration + 30)
-
-	def _toggle_watchdog(self):
-		"""Hold or re-arm the autoplay watchdog around a pause."""
-		if self._autoplay_timer and not self._autoplay_paused:
-			remaining = None
-			if self._autoplay_start_time and self._autoplay_duration:
-				remaining = self._autoplay_duration - (time.time() - self._autoplay_start_time)
-			self._autoplay_timer.cancel()
-			self._autoplay_timer = None
-			self._autoplay_remaining = None if remaining is None else max(0.1, float(remaining))
-			self._autoplay_paused = True
-		elif self._autoplay_paused and self._autoplay_remaining is not None:
-			self._start_autoplay_timer(self._autoplay_remaining)
-			self._autoplay_remaining = None
-			self._autoplay_paused = False
-
-	def _toggle_pause(self) -> bool:
-		"""Pause/resume mpv or the browser video (worker thread)."""
-		player = getattr(self, "_mpv_player", None)
-		if player is not None:
-			self._toggle_watchdog()
-			if player.playing:
-				player.pause()
-			else:
-				player.play()
-			return True
-		if not (self._via_browser and self._current_track_title):
-			return False
-		if not self.browser_toggle_pause(self._current_track_title):
-			print("[playback] pause: the browser did not respond for the song's tab")
-			return False
-		# The user may have paused in the browser: follow the resulting state.
-		paused = getattr(self, "_browser_paused", None)
-		if paused is None or paused != self._autoplay_paused:
-			self._toggle_watchdog()
-		return True

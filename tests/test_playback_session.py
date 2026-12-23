@@ -83,7 +83,6 @@ class OrderingTests(_Case):
         p.request_next()
         self.assertTrue(entered.wait(5))
         started = time.monotonic()
-        p.request_toggle_pause()
         p.activate_vr()
         p.deactivate_vr()
         p.notify_track_ended()

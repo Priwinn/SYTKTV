@@ -111,7 +111,6 @@ function startWorker(browser, app, config) {
           c.sent.push(msg);
           if (msg.type === "present") c.present = msg.on;
           if (msg.type !== "control") return;
-          if (msg.action === "toggle") c.paused = !c.paused;
           if (msg.action === "pause") c.paused = true;
           const extra = msg.action === "start" ? start : { paused: c.paused };
           setTimeout(() => port.onMessage.fire({ type: "reply", id: msg.id, ok: true, ...extra }), 1);
@@ -203,10 +202,6 @@ const tests = {
 
     const next = await openSong(env, "b");
     assert.strictEqual(next.tab.id, tab.id, "same tab");
-    const toggle = cmd("toggle");
-    env.app.send(toggle);
-    await until(() => env.app.result(toggle.id), "toggle");
-    assert.strictEqual(env.app.result(toggle.id).paused, true);
 
     const close = cmd("close");
     env.app.send(close);
@@ -218,13 +213,12 @@ const tests = {
     assert.ok(env.browser.calls.every((c) => c[1] !== env.own.id));
   },
 
-  async nothingToPauseOrCloseWithoutASongTab() {
+  async nothingToCloseWithoutASongTab() {
     const env = setup();
-    const commands = [cmd("toggle"), cmd("pause"), cmd("close")];
-    env.app.send(...commands);
-    await until(() => env.app.result(commands[2].id), "results");
-    assert.strictEqual(env.app.result(commands[0].id).error, "no-tab");
-    assert.strictEqual(env.app.result(commands[2].id).closed, false);
+    const close = cmd("close");
+    env.app.send(close);
+    await until(() => env.app.result(close.id), "result");
+    assert.strictEqual(env.app.result(close.id).closed, false);
     assert.deepStrictEqual(env.browser.calls, []);
     assert.deepStrictEqual(env.ownContent.actions(), []);
   },

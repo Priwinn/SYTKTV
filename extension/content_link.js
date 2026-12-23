@@ -71,7 +71,7 @@
       fillWanted = !!msg.on;
       applyFill();
     } else if (msg.type === "control") {
-      const reply = msg.action === "start" ? await start() : await setPaused(msg.action);
+      const reply = msg.action === "start" ? await start() : pause();
       send({ type: "reply", id: msg.id, ...reply });
     }
   }
@@ -98,17 +98,10 @@
     }
   }
 
-  async function setPaused(action) {
+  function pause() {
     const video = videoEl();
-    if (!video) return { ok: false };
-    const pause = action === "pause" || (action === "toggle" && !video.paused);
-    try {
-      if (pause) video.pause();
-      else await video.play();
-    } catch (e) {
-      return { ok: false };
-    }
-    return { ok: true, paused: !!video.paused };
+    if (video) video.pause();
+    return { ok: !!video };
   }
 
   // --- fill the window with the video ------------------------------------------

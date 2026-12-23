@@ -1,7 +1,7 @@
 """Extracted player-core mixin: YouTube in the browser, through the extension.
 
 The app never touches browser windows itself: it asks the SYTKTV extension to
-open, pause and close the one tab it uses for songs (see browser_link).
+open and close the one tab it uses for songs (see browser_link).
 """
 
 import time
@@ -16,7 +16,7 @@ from backend.services.media_ids import youtube_video_id
 
 
 class BrowserAutomationMixin:
-	# The player only uses the four browser_* methods, on the playback worker.
+	# The player only uses the three browser_* methods, on the playback worker.
 
 	# Session token of a song waiting for a click because the browser blocked
 	# autoplay. Leaving the song changes the token, which ends the hint.
@@ -118,19 +118,3 @@ class BrowserAutomationMixin:
 			return False
 		result = link.wait(command, link.reply_timeout)
 		return bool(result and result.get("ok") and result.get("closed"))
-
-	def browser_toggle_pause(self, title: str) -> bool:
-		"""Pause/resume the video in the song tab. True if it happened;
-		``_browser_paused`` then holds the resulting state."""
-		link = self._browser_link
-		self._browser_paused = None
-		client = link.connected_client()
-		if client is None:
-			return False
-		command = link.send("toggle", target=client)
-		result = link.wait(command, link.reply_timeout)
-		if not (result and result.get("ok")):
-			link.drop(command)  # must not happen later
-			return False
-		self._browser_paused = bool(result.get("paused"))
-		return True

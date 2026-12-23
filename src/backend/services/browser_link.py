@@ -55,7 +55,7 @@ class BrowserLink:
 	receipt_timeout = 4.0  # a connected client picks a command up at once
 	report_timeout = 15.0  # for the song's page to appear
 	open_timeout = 24.0  # report plus the autoplay check
-	reply_timeout = 3.0  # pause and close
+	reply_timeout = 3.0  # close
 
 	def __init__(self):
 		self._cond = threading.Condition()

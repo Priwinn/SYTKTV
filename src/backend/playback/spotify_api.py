@@ -428,27 +428,3 @@ class SpotifyApiMixin:
 		if sp is not None and self._spotify_api_pause(sp):
 			return True
 		return _pause_spotify_compat()
-
-	def _spotify_toggle_playback(self) -> bool:
-		"""Toggle Spotify playback via API (pause if playing, otherwise resume)."""
-		sp = self._get_spotify_api()
-		if sp is None:
-			return False
-
-		device_id = self._pick_spotify_device_id(sp)
-		try:
-			playback = sp.current_playback() or {}
-			if playback.get("is_playing"):
-				if self._spotify_api_pause(sp):
-					return True
-				return _pause_spotify_compat()
-			self._on_spotify_device(sp, device_id, lambda d: sp.start_playback(
-				**({"device_id": d} if d else {})
-			))
-			return True
-		except SpotifyException as exc:
-			print(f"   [DEBUG] Spotify API play/pause toggle failed: {exc}")
-			return False
-		except Exception as exc:
-			self._mark_spotify_auth_failed(exc)
-			return False

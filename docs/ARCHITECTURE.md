@@ -28,7 +28,7 @@ binaries go in a local `tools` folder that is not committed.
   - `playback/session.py`: public entry points, queue stepping and the track
     lifecycle
   - `playback/controller.py`, `playback/auto_advance.py`,
-    `playback/browser.py`: now-playing info and pause, watchdog timer and
+    `playback/browser.py`: now-playing info, watchdog timer and
     extension reports, browser songs
   - `playback/spotify_api.py`, `playback/spotify_desktop.py`: Spotify Web API
     and desktop playback
@@ -120,7 +120,7 @@ preferred limits, plus layer boundaries.
 
 - One worker thread (`PlaybackWorker`) owns the playback state. The GUI, mpv
   callbacks, timers, the Spotify poller and the extension bridge only queue
-  commands (`request_next`, `request_toggle_pause`, `notify_track_ended`, ...);
+  commands (`request_next`, `notify_track_ended`, ...);
   these return at once.
 - Every change of track gets a new session token. An end-of-track event carries
   the token it was created for and is ignored once that is stale.
@@ -141,7 +141,7 @@ preferred limits, plus layer boundaries.
 
 The app never automates windows or keystrokes. The extension's service worker
 runs one long poll (`POST /sytktv/poll`) that carries its heartbeat and command
-results and returns commands (`open`, `toggle`, `close`); content scripts report
+results and returns commands (`open`, `close`); content scripts report
 transport state through it to `POST /sytktv/position`. Only the tab the app
 opened is ever controlled. `src/backend/services/browser_link.py` holds the
 shared state, `src/backend/services/position_bridge.py` serves it on

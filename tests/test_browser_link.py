@@ -35,7 +35,7 @@ class FakeExtension:
 
     def __init__(self, port, answer=None, client_id="one", tab=None):
         self.port, self.client_id, self.tab = port, client_id, tab
-        self.answer = answer or (lambda command: {"ok": True, "closed": True, "paused": True})
+        self.answer = answer or (lambda command: {"ok": True, "closed": True})
         self.commands, self.seen, self.outbox = [], [], []
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -75,7 +75,7 @@ class _Case(unittest.TestCase):
     def player(self, *tracks):
         p = make_player(*tracks)
         for name in ("browser_open", "browser_present", "browser_close",
-                     "browser_toggle_pause", "_playback_sleep"):
+                     "_playback_sleep"):
             delattr(p, name)  # the real ones
         link = p._browser_link
         link.poll_hold = 0.2
@@ -185,38 +185,6 @@ class ConnectedTests(_Case):
         self.next(p)
         self.webbrowser.assert_called_once()
 
-    def test_pause_follows_the_resulting_state(self):
-        p = self.player(yt("a"))
-        state = {"paused": False}
-
-        def answer(command):
-            if command["cmd"] == "toggle":
-                state["paused"] = not state["paused"]
-            return {"ok": True, "paused": state["paused"]}
-
-        self.extension(p, answer=answer)
-        p._start_autoplay_timer = p.__class__._start_autoplay_timer.__get__(p)
-        self.next(p)
-        p.request_toggle_pause()
-        wait_idle(p)
-        self.assertTrue(p._autoplay_paused)
-        # Resumed in the browser, then paused there again, unreported.
-        state["paused"] = False
-        p.request_toggle_pause()
-        wait_idle(p)
-        self.assertTrue(p._autoplay_paused)
-        p.request_toggle_pause()
-        wait_idle(p)
-        self.assertFalse(p._autoplay_paused)
-        p._clear_autoplay_bookkeeping()
-
-    def test_unanswered_pause_is_not_reported_as_done_nor_delivered_later(self):
-        p = self.player(yt("a"))
-        self.extension(p, answer=lambda c: {"ok": True} if c["cmd"] != "toggle" else None)
-        self.next(p)
-        self.assertFalse(p.browser_toggle_pause("a"))
-        self.assertNotIn("toggle", [c.name for c in p._browser_link._commands])
-
     def test_shutdown_closes_the_tab_quickly(self):
         p = self.player(yt("a"))
         ext = self.extension(p)
@@ -263,11 +231,11 @@ class AdoptTests(_Case):
     def test_received_commands_are_not_repeated_but_lost_ones_are(self):
         link = browser_link.BrowserLink()
         link.poll_hold = 0
-        command = link.send("toggle")
+        command = link.send("close")
         self.assertEqual([c["id"] for c in link.poll("x", set(), [], None)], [command.id])
         self.assertEqual([c["id"] for c in link.poll("x", set(), [], None)], [command.id])
         self.assertEqual(link.poll("x", {command.id}, [], None), [])
-        other = browser_link.BrowserLink().send("toggle")
+        other = browser_link.BrowserLink().send("close")
         self.assertNotEqual(other.id, command.id)
 
 

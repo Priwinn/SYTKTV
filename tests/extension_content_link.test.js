@@ -140,12 +140,11 @@ const tests = {
     assert.strictEqual(page.posted.find((m) => m.id === 2).blocked, true);
   },
 
-  async toggleReportsTheResultingState() {
+  async pausesALeftoverVideo() {
     const page = fakePage();
-    page.video.paused = true; // paused by the user in the browser
-    page.receive({ type: "control", id: 3, action: "toggle" });
-    await until(() => page.posted.some((m) => m.id === 3), "toggle");
-    assert.strictEqual(page.posted.find((m) => m.id === 3).paused, false);
+    page.receive({ type: "control", id: 3, action: "pause" });
+    await until(() => page.posted.some((m) => m.id === 3), "pause");
+    assert.strictEqual(page.video.paused, true);
   },
 
   // FILL_CSS hides the body; the overlay shows only as a child of the player.
