@@ -1,5 +1,4 @@
 """Romanization/ruby expansion, layout and reading text helpers."""
-import math
 import re
 
 from backend.lyrics.diarization import (

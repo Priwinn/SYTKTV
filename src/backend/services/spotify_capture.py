@@ -12,20 +12,9 @@ Implementation lives in :mod:`backend.services.spotify` submodules:
 ``capture_manager``, ``cache``, ``routing``, ``foreground``, ``background``,
 ``finalize``, ``session``, ``desktop_audio`` and ``constants``.
 """
+# ruff: noqa: F401  (re-exports for the facade's users)
 
 from __future__ import annotations
-
-import json
-import os
-import queue
-import shutil
-import subprocess
-import threading
-import time
-from typing import Callable, Optional
-
-import numpy as np
-import soundfile as sf
 
 from backend.services import app_audio
 from backend.services.lyrics_render import _render_entry_play_subs

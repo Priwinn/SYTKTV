@@ -1,6 +1,5 @@
 """meta.json updates are atomic and never replace an unreadable file."""
 
-import json
 import os
 import shutil
 import sys

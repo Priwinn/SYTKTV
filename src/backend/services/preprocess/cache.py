@@ -1,7 +1,6 @@
 """Preprocess cache bookkeeping, eviction, peaks, and protected IDs."""
 
 import os
-import shutil
 
 from backend.services.cache_base import EntryCacheBase, remove_path
 

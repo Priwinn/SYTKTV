@@ -13,9 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from backend.services.json_io import read_json_meta, write_json_atomic
 
 from .protocol import (
-    KINDS,
     PROTOCOL_VERSION,
-    api_prefix,
     entry_dir,
     entry_paths,
     local_entry_ready,

@@ -20,30 +20,15 @@ Object with kill-on-close, so Windows ends it when the app exits for any
 reason, including ``os._exit`` or a crash. This is best effort (a failure
 is logged once); ``stop()`` also terminates it explicitly.
 """
-
-import glob
-import json
-import os
-import re
-import shutil
-import socket
-import subprocess
-import threading
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
+# ruff: noqa: F401  (re-exports for the facade's users)
 
 from backend.services.lyrics_llm import (
     _AsrCorrectionJob,
     _gemini_api_key,
     _llm_asr_correction_enabled,
-    _llm_correct_asr_words,
     _llm_parse,
-    _sanitize_api_key,
 )
 from backend.services.lyrics_metadata import (
-    _TRAD_ONLY,
     _detect_song_language,
     _lang_mismatch,
     _lrclib_pairs,
@@ -55,9 +40,6 @@ from backend.services.lyrics_metadata import (
 )
 from backend.services.lyrics_render import (
     _cc_to_lines,
-    _despace_cjk_text,
-    _is_nospace_char,
-    _join_cjk_words,
     _lines_to_ass_events,
     _lrc_enhanced_lines,
     _lrc_to_events,
@@ -69,7 +51,6 @@ from backend.services.lyrics_render import (
     _write_ass,
 )
 from backend.services.cohere_config import (
-    COHERE_MODEL_2,
     GEMINI_TRANSCRIBE_MODEL,
     normalize_cohere_model,
 )
@@ -79,7 +60,6 @@ from .common import (
     FAILED_RETRY_SEC,
     POT_PORT,
     _COHERE_CHUNK_PAUSE_SEC,
-    _REPO_ROOT,
 )
 from .pot_server import _KillOnCloseJob, _find_deno
 from .stems import _peak_of_mix

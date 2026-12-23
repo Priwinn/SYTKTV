@@ -1,4 +1,5 @@
 """Lyrics line parsing (LRC/VTT/CC), word grouping, karaoke text and banner events."""
+# ruff: noqa: F401  (re-exports the .lrc helpers)
 import math
 import re
 
@@ -14,8 +15,6 @@ from backend.lyrics.render.fonts import (
     _text_width,
 )
 from backend.lyrics.render.lrc import (
-    _CJK_RANGE,
-    _LRC_RE,
     _despace_cjk_text,
     _lrc_enhanced_lines,
     _lrc_to_events,

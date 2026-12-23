@@ -1,7 +1,7 @@
 """ASS subtitle event generation, dialogue formatting and file writing."""
 import math
 
-from backend.lyrics.diarization import line_speaker, word_speaker
+from backend.lyrics.diarization import line_speaker
 from backend.lyrics.render.fonts import _font_spec, _line_font_key, _text_width
 from backend.lyrics.render.lines import (
     _despace_cjk_text,

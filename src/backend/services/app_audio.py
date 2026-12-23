@@ -6,10 +6,6 @@ Implementation lives in :mod:`backend.platform.windows.soundvolumeview`,
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
-
 from backend.audio.devices import (
     _output_devices,
     list_wasapi_outputs,

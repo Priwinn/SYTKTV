@@ -2,7 +2,7 @@
 from functools import partial
 
 import torch
-from torch import nn, einsum, tensor, Tensor
+from torch import nn
 from torch.nn import Module, ModuleList
 import torch.nn.functional as F
 
@@ -10,7 +10,7 @@ from backend.services.roformer.attend_msst import Attend
 
 from torch.utils.checkpoint import checkpoint
 
-from beartype.typing import Tuple, Optional, List, Callable
+from beartype.typing import Tuple, Optional, Callable
 from beartype import beartype
 
 from rotary_embedding_torch import RotaryEmbedding
@@ -327,8 +327,6 @@ class MaskEstimator(Module):
         dim_hidden = dim * mlp_expansion_factor
 
         for dim_in in dim_inputs:
-            net = []
-
             mlp = nn.Sequential(
                 MLP(dim, dim_in * 2, dim_hidden=dim_hidden, depth=depth),
                 nn.GLU(dim=-1)
