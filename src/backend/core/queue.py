@@ -131,8 +131,17 @@ class QueueMixin:
 		path = self._play_counts_path()
 		if not os.path.exists(path):
 			return
-		with open(path, "r", encoding="utf-8") as f:
-			data = json.load(f)
+		try:
+			with open(path, "r", encoding="utf-8") as f:
+				data = json.load(f)
+		except Exception as e:
+			# Keep the bad file aside; the next play saves a fresh one.
+			print(f"[play-counts] unreadable, moved to {path}.bad: {e}")
+			try:
+				os.replace(path, path + ".bad")
+			except OSError:
+				pass
+			return
 		if not isinstance(data, dict):
 			return
 

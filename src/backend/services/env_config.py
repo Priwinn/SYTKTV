@@ -30,8 +30,10 @@ def update_env_file(path, updates):
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
                 lines = f.read().splitlines()
-    except Exception:
-        lines = []
+    except Exception as e:
+        # Never rewrite a file we could not read: that would drop every
+        # comment and key not present in ``updates``.
+        raise RuntimeError(f"cannot read {path}: {e}") from e
     seen = set()
     out = []
     for line in lines:

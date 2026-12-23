@@ -150,11 +150,11 @@ class SettingsMixin:
 			data["__swap_screens__"] = bool(getattr(self, "_swap_screens", False))
 			_mix_ctrl = getattr(self, "_vr_mix_controller", None)
 			_vm = getattr(self, "_vr_last_mix", None)
-			if _vm is None and _mix_ctrl is not None:
+			if _mix_ctrl is not None and (_vm is None or getattr(self, "_vr_on", False)):
 				try:
 					_vm = float(_mix_ctrl.get_vocal_mix())
 				except Exception:
-					_vm = None
+					pass
 			if _vm is not None:
 				data["__voice_mix__"] = round(max(0.0, min(1.0, float(_vm))), 3)
 			with open(tmp, "w", encoding="utf-8") as f:
