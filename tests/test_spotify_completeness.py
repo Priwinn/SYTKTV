@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -130,6 +131,24 @@ class FinalizeLengthTests(_SpotifyCase):
         self.assertFalse(mgr.is_cached("abc"))
         self.assertIn("abc", mgr._bg_failed)
         self.assertEqual(os.listdir(self.root), [])
+
+    def test_background_gives_up_after_two_length_rejects(self):
+        mgr = self.manager()
+        logged = []
+        mgr.log = logged.append
+        track = SimpleNamespace(platform="spotify", uri="spotify:track:abc", url="")
+        mgr._queue_provider = lambda: [track]
+        for attempt in (1, 2):
+            mgr._bg_failed.clear()  # cooldown elapsed
+            self.assertIs(mgr._pick_background_track(), track, attempt)
+            mgr._finalize_job(
+                self.job(12, background=True, expected_duration=DURATION)
+            )
+        mgr._bg_failed.clear()
+        self.assertIsNone(mgr._pick_background_track())
+        self.assertEqual(sum("again this session" in m for m in logged), 1)
+        mgr.clear_entry("abc")
+        self.assertIs(mgr._pick_background_track(), track)
 
     def test_recording_with_embedded_pause_is_rejected(self):
         mgr = self.manager()

@@ -91,6 +91,7 @@ class SpotifyCaptureManager(
         self._bg_idle = threading.Event()
         self._bg_idle.set()
         self._bg_failed: dict[str, float] = {}
+        self._bg_length_rejects: dict[str, int] = {}
         self._pending_tracks: set[str] = set()
         self._bg_pause_unknown = False
         self._bg_playback_owned = False

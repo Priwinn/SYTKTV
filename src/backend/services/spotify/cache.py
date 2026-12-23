@@ -230,6 +230,7 @@ class CacheMixin(EntryCacheBase):
                 pass
         with self._lock:
             self._bg_failed.pop(sid, None)
+            self._bg_length_rejects.pop(sid, None)
         return removed, failed
 
     def clear_cache(self) -> tuple[int, int]:

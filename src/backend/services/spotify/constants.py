@@ -14,6 +14,9 @@ MIN_PEAK = 1e-4
 # rewound). The margin allows for trimmed silence at the start and end.
 LENGTH_TOLERANCE_SEC = 10.0
 LENGTH_TOLERANCE_FRACTION = 0.07
+# Background captures of a track rejected on length this often are not retried
+# again this session (long real silence at its edges would reject every one).
+MAX_BG_LENGTH_REJECTS = 2
 _SENTINEL = object()
 
 

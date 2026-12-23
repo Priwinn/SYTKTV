@@ -14,6 +14,7 @@ import soundfile as sf
 from backend.services.spotify.cache import capture_length_problem
 from backend.services.spotify.constants import (
     CAPTURE_SR,
+    MAX_BG_LENGTH_REJECTS,
     MIN_PROCESS_SEC,
     MODEL_SR,
 )
@@ -144,13 +145,22 @@ class FinalizeMixin:
             shutil.rmtree(tmpdir, ignore_errors=True)
             # Cooldown for background captures only, so they do not loop; a
             # rejected foreground track may be prefetched straight away.
+            rejects = 0
             if job.get("background"):
+                sid = str(job["track_id"])
                 with self._lock:
-                    self._bg_failed[str(job["track_id"])] = time.time()
+                    self._bg_failed[sid] = time.time()
+                    rejects = self._bg_length_rejects.get(sid, 0) + 1
+                    self._bg_length_rejects[sid] = rejects
             self.log(
                 f"[spotify-capture] skipped '{title}': recording {problem} "
                 f"({length:.1f}s of {float(duration):.1f}s)"
             )
+            if rejects == MAX_BG_LENGTH_REJECTS:
+                self.log(
+                    f"[spotify-capture] not prefetching '{title}' again this "
+                    f"session after {rejects} rejected captures"
+                )
             return
 
         from scipy.signal import resample_poly
