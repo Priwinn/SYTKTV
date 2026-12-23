@@ -57,8 +57,8 @@ def make_player(*tracks):
     p.stop_vr_live_processing = lambda: None
 
     p.events = []  # what reached the outside world, in order
-    p.browser_open = lambda url, previous=None: p.events.append(("open", url[-11:].rstrip("_"))) or False
-    p.browser_present = lambda first=False: None
+    p.browser_open = lambda url: p.events.append(("open", url[-11:].rstrip("_"))) or False
+    p.browser_present = lambda: None
     p.browser_close = lambda title: p.events.append(("close", title)) or True
     p.browser_toggle_pause = lambda title: p.events.append(("toggle", title)) or True
     p._start_autoplay_timer = lambda seconds: None
