@@ -116,10 +116,11 @@ class RemoteMirrorMixin:
         self._forget_entry(entry_id)
 
     def refresh_remote_entries(self, timeout=5.0, announce=True, notify=True):
-        if self._remote is None:
+        client = self._remote
+        if client is None:
             return False
         try:
-            entries = self._remote.list_entries(timeout=timeout, kind=self._KIND)
+            entries = client.list_entries(timeout=timeout, kind=self._KIND)
         except Exception as exc:
             if announce:
                 self._remote_log(
@@ -127,6 +128,8 @@ class RemoteMirrorMixin:
                 )
             return False
         with self._remote_lock:
+            if client is not self._remote:
+                return False  # reconfigured while the request was in flight
             old = set(self._remote_entries.keys())
             new = set(entries.keys())
             self._remote_entries = dict(entries)
@@ -158,9 +161,13 @@ class RemoteMirrorMixin:
             return
         if self._remote_sync_thread and self._remote_sync_thread.is_alive():
             return
-        self._remote_sync_stop.clear()
+        # Each thread owns its stop event: a loop that outlives the join
+        # below (mid-download) must not be revived by the next start.
+        stop = threading.Event()
+        self._remote_sync_stop = stop
         self._remote_sync_thread = threading.Thread(
             target=self._remote_sync_loop,
+            args=(stop,),
             daemon=True,
             name=self._THREAD_NAME,
         )
@@ -173,8 +180,8 @@ class RemoteMirrorMixin:
             t.join(timeout=2.0)
         self._remote_sync_thread = None
 
-    def _remote_sync_loop(self):
-        while not self._remote_sync_stop.is_set():
+    def _remote_sync_loop(self, stop):
+        while not stop.is_set():
             try:
                 self.refresh_remote_entries(timeout=5.0)
             except Exception as exc:
@@ -185,7 +192,7 @@ class RemoteMirrorMixin:
             except Exception:
                 queue = []
             for track in queue:
-                if self._remote_sync_stop.is_set():
+                if stop.is_set():
                     return
                 entry_id = self._queue_track_id(track)
                 if not entry_id or not self._remote_has(entry_id):
@@ -206,7 +213,7 @@ class RemoteMirrorMixin:
                         f"{entry_id}: {exc}"
                     )
                     break
-            self._remote_sync_stop.wait(5.0)
+            stop.wait(5.0)
 
     # ---------- download ----------
     def _remote_file_size(self, entry):
@@ -271,6 +278,8 @@ class RemoteMirrorMixin:
     def _remote_fetch_entry(self, entry_id):
         t0 = time.monotonic()
         client = self._remote
+        if client is None:
+            return
         label = self._LABEL
         manifest = client.get_entry(entry_id, timeout=60.0, kind=self._KIND)
         files = manifest.get("files") if isinstance(manifest, dict) else None
