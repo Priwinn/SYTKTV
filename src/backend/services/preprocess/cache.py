@@ -2,63 +2,44 @@
 
 import os
 import shutil
-import time
 
-from backend.services.json_io import read_json_meta, write_json_atomic
+from backend.services.cache_base import EntryCacheBase, remove_path
 
 from . import common
 
 
-class CacheMixin:
+class CacheMixin(EntryCacheBase):
     """Cache management methods mixed into PreprocessManager."""
 
+    _LOG_TAG = "preprocess"
+
     # ---------- cache bookkeeping ----------
+    def _cache_root_dir(self):
+        return self.root
+
+    def _cache_log(self, message):
+        print(message, flush=True)
+
+    def _limit_bytes(self):
+        return max(0, int(self.cache_mb or 0) * 1024 * 1024)
+
     def _entry_dir(self, vid):
-        return os.path.join(self.root, vid)
+        return self._entry_path(vid)
 
-    def _cache_entries(self):
-        """Real cache entry directories (excludes staging and dot files)."""
-        out = []
-        try:
-            names = os.listdir(self.root)
-        except Exception:
-            return out
-        for name in names:
-            if name.startswith("."):
-                continue
-            path = os.path.join(self.root, name)
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    out.append(name)
-            except Exception:
-                pass
-        return out
+    def _queue_track_id(self, track):
+        if getattr(track, "platform", None) != "youtube":
+            return None
+        return common.facade().youtube_video_id(getattr(track, "url", "") or "")
 
-    def _cleanup_stale_tmp(self, keep=()):
-        """Remove leftover staging directories from interrupted runs."""
-        keep = {str(k) for k in (keep or ()) if k}
-        removed = 0
-        try:
-            names = os.listdir(self.root)
-        except Exception:
-            return 0
-        for name in names:
-            if not name.startswith(".tmp-"):
-                continue
-            if any(name.startswith(f".tmp-{k}-") for k in keep):
-                continue
-            path = os.path.join(self.root, name)
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
-                removed += 1
-            except Exception:
-                pass
-        if removed:
-            print(f"[preprocess] cleaned {removed} leftover temp folder(s)", flush=True)
-        return removed
+    def _busy_ids(self):
+        return {str(self._processing)} if self._processing else set()
+
+    def _forget_entry(self, vid):
+        with self._mu:
+            self._ready.discard(vid)
+            self._failed.pop(vid, None)
+            self._llm_cache.pop(vid, None)
+            self._llm_meta_cache.pop(vid, None)
 
     def _scan_ready(self):
         try:
@@ -89,6 +70,9 @@ class CacheMixin:
             for k in ("video", "vocals", "instrumental")
         )
 
+    def _is_local_entry(self, vid):
+        return self._is_local_ready(vid)
+
     def is_ready(self, vid):
         return self._is_local_ready(vid)
 
@@ -113,23 +97,11 @@ class CacheMixin:
         dest = self._entry_dir(vid)
         if not os.path.exists(dest):
             return (0, 0)
-        removed = failed = 0
-        try:
-            if os.path.isdir(dest):
-                shutil.rmtree(dest)
-            else:
-                os.remove(dest)
-            removed = 1
-        except Exception:
-            failed = 1
-        if removed:
-            with self._mu:
-                self._ready.discard(vid)
-                self._failed.pop(vid, None)
-                self._llm_cache.pop(vid, None)
-                self._llm_meta_cache.pop(vid, None)
-            self._wake.set()
-        return removed, failed
+        if not remove_path(dest):
+            return (0, 1)
+        self._forget_entry(vid)
+        self._wake.set()
+        return (1, 0)
 
     def clear_cache(self, protected=frozenset()):
         """Delete all cache entries (tracks reprocess on demand).
@@ -143,7 +115,7 @@ class CacheMixin:
             self._failed.clear()
             self._llm_cache.clear()
             self._llm_meta_cache.clear()
-        removed = self._cleanup_stale_tmp(
+        removed, _ = self._cleanup_stale_tmp(
             keep=({self._processing} if self._processing else ())
         )
         failed = 0
@@ -154,55 +126,26 @@ class CacheMixin:
         for name in names:
             if name in protected or name == "pot_server.log" or name.startswith(".tmp-"):
                 continue
-            path = os.path.join(self.root, name)
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
+            if remove_path(os.path.join(self.root, name)):
                 removed += 1
-            except Exception:
+            else:
                 failed += 1
         self._wake.set()
         return removed, failed
 
-    def _entry_size(self, vid):
-        d = self._entry_dir(vid)
-        total = 0
-        try:
-            for fn in os.listdir(d):
-                fp = os.path.join(d, fn)
-                if os.path.isfile(fp):
-                    total += os.path.getsize(fp)
-        except Exception:
-            pass
-        return total
-
     def total_size(self):
         try:
-            return sum(self._entry_size(n) for n in self._cache_entries())
+            return self._cache_total_bytes()
         except Exception:
             return 0
 
     def _read_meta(self, vid):
-        return read_json_meta(self.entry_paths(vid)["meta"]) or {}
-
-    def _update_meta(self, vid, **changes):
-        """Merge changes into meta.json; leaves an unreadable meta untouched."""
-        path = self.entry_paths(vid)["meta"]
-        meta = read_json_meta(path)
-        if meta is None:
-            return
-        meta.update(changes)
-        try:
-            write_json_atomic(path, meta, indent=1)
-        except Exception:
-            pass
+        return self._load_meta(vid)
 
     def mark_played(self, vid):
         if not vid or not self.is_ready(vid):
             return
-        self._update_meta(vid, last_played_at=time.time())
+        self._mark_played_local(vid)
 
     def track_peak(self, vid):
         """Cached peak amplitude for an entry (computed + stored if missing)."""
@@ -225,117 +168,6 @@ class CacheMixin:
                 peaks.append(p)
         return (sum(peaks) / len(peaks)) if peaks else None
 
-    def _upcoming_order(self):
-        """video_id -> queue position for songs still coming up."""
-        order = {}
-        try:
-            queue = self._queue_provider() or []
-        except Exception:
-            queue = []
-        youtube_video_id = common.facade().youtube_video_id
-        for idx, track in enumerate(queue):
-            if getattr(track, "platform", None) != "youtube":
-                continue
-            vid = youtube_video_id(getattr(track, "url", "") or "")
-            if vid and vid not in order:
-                order[vid] = idx
-        return order
-
-    def _protected_ids(self, protected=()):
-        ids = {str(x) for x in (protected or ()) if x}
-        if self._processing:
-            ids.add(str(self._processing))
-        provider = getattr(self, "_protected_provider", None)
-        if provider is not None:
-            try:
-                ids.update(str(x) for x in (provider() or ()) if x)
-            except Exception:
-                pass
-        return ids
-
-    def _evict_entry(self, vid, reason="over cache limit"):
-        size = self._entry_size(vid)
-        try:
-            shutil.rmtree(self._entry_dir(vid), ignore_errors=True)
-        finally:
-            with self._mu:
-                self._ready.discard(vid)
-                self._failed.pop(vid, None)
-                self._llm_cache.pop(vid, None)
-                self._llm_meta_cache.pop(vid, None)
-        print(f"[preprocess] evicted {vid} ({size/1e6:.0f}MB) {reason}", flush=True)
-        return size
-
-    def enforce_limit(self, protected=()):
-        """Delete already-played/stale entries until under the size cap.
-
-        Upcoming queued songs are kept. If the cache is already full of
-        upcoming songs, they stay until played or until a more urgent
-        (earlier-queued) song needs room."""
-        limit = int(self.cache_mb or 0) * 1024 * 1024
-        if limit <= 0:
-            return 0
-        skipped = self._protected_ids(protected)
-        upcoming = self._upcoming_order()
-        entries = self._cache_entries()
-        total = sum(self._entry_size(v) for v in entries)
-        if total <= limit:
-            return 0
-
-        def sort_key(vid):
-            if vid in upcoming:
-                return (2, float(upcoming[vid]), 0.0)
-            meta = self._read_meta(vid)
-            played_at = meta.get("last_played_at")
-            try:
-                ts = (
-                    float(played_at)
-                    if played_at is not None
-                    else float(meta.get("processed_at") or 0)
-                )
-            except Exception:
-                ts = 0.0
-            return (0, ts, 0.0)
-
-        evicted = 0
-        for vid in sorted(entries, key=sort_key):
-            if total <= limit:
-                break
-            if vid in skipped or vid in upcoming:
-                continue
-            total -= self._evict_entry(vid, "over cache limit")
-            evicted += 1
-        return evicted
-
     def _ensure_cache_room(self, next_vid):
         """True if next_vid can be cached without dropping earlier upcoming songs."""
-        limit = int(self.cache_mb or 0) * 1024 * 1024
-        if limit <= 0:
-            return True
-        entries = self._cache_entries()
-        total = sum(self._entry_size(v) for v in entries)
-        if total < limit:
-            return True
-        self.enforce_limit()
-        entries = self._cache_entries()
-        total = sum(self._entry_size(v) for v in entries)
-        if total < limit:
-            return True
-        upcoming = self._upcoming_order()
-        next_idx = upcoming.get(next_vid)
-        if next_idx is None:
-            return False
-        skipped = self._protected_ids()
-        while total >= limit:
-            later = [
-                v for v in entries
-                if v in upcoming and upcoming[v] > next_idx and v not in skipped
-            ]
-            if not later:
-                return False
-            victim = max(later, key=lambda v: upcoming[v])
-            total -= self._evict_entry(
-                victim, "cache full; prioritising upcoming songs"
-            )
-            entries = self._cache_entries()
-        return total < limit
+        return self._make_room_for(next_vid)

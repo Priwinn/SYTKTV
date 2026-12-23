@@ -5,20 +5,51 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import time
 
-from backend.services.json_io import read_json_meta, write_json_atomic
+from backend.services.cache_base import EntryCacheBase, remove_path
 from backend.services.lyrics_render import _render_entry_play_subs
 from backend.services.media_ids import spotify_track_id
 from backend.services.spotify.compat import legacy_symbol
 
 
-class CacheMixin:
+class CacheMixin(EntryCacheBase):
     """Cache paths, metadata, size limits, eviction and entry lifecycle."""
+
+    _META_INDENT = 2
+    _LOG_TAG = "spotify-capture"
+
+    # ---------- hooks ----------
+    def _cache_root_dir(self):
+        return self.cache_root
+
+    def _cache_log(self, message):
+        self.log(message)
+
+    def _queue_track_id(self, track):
+        if getattr(track, "platform", None) != "spotify":
+            return None
+        return spotify_track_id(
+            getattr(track, "uri", None) or getattr(track, "url", "") or ""
+        )
+
+    def _busy_ids(self):
+        ids = set()
+        with self._lock:
+            if self._active and self._active.get("track_id"):
+                ids.add(str(self._active["track_id"]))
+            if self._bg_active and self._bg_active.get("track_id"):
+                ids.add(str(self._bg_active["track_id"]))
+            ids.update(str(x) for x in self._pending_tracks if x)
+            ids.update(str(x) for x in self._bg_partials.keys() if x)
+        return ids
+
+    def _forget_entry(self, track_id):
+        with self._lock:
+            self._bg_failed.pop(track_id, None)
 
     # ---------- cache paths ----------
     def cache_dir(self, track_id: str) -> str:
-        return os.path.join(self.cache_root, track_id)
+        return self._entry_path(track_id)
 
     def cache_entry_paths(self, track_id: str) -> dict:
         d = self.cache_dir(track_id)
@@ -40,25 +71,15 @@ class CacheMixin:
             for k in ("raw", "vocals", "instrumental", "meta")
         )
 
+    def _is_local_entry(self, track_id):
+        return self._is_local_cached(track_id)
+
     def is_cached(self, track_id: str) -> bool:
         return self._is_local_cached(track_id)
 
     def ready_ids(self) -> set[str]:
-        """Track ids with complete cached stems (for the UI legend/rows)."""
-        ready: set[str] = set()
-        try:
-            names = os.listdir(self.cache_root)
-        except Exception:
-            return ready
-        for name in names:
-            if name.startswith("."):
-                continue
-            try:
-                if os.path.isdir(os.path.join(self.cache_root, name)) and self.is_cached(name):
-                    ready.add(name)
-            except Exception:
-                continue
-        return ready
+        """Track ids with complete local stems (for the UI legend/rows)."""
+        return {name for name in self._cache_entries() if self._is_local_cached(name)}
 
     def render_play_subs(self, track_id: str, source="auto", display_lines=1,
                          romanize="off", scale=1.0,
@@ -96,137 +117,11 @@ class CacheMixin:
             duration=duration,
         )
 
-    def _cleanup_stale_tmp(self, keep_ids=()):
-        """Remove leftover staging/swap folders from interrupted runs."""
-        keep_ids = {str(x) for x in (keep_ids or ()) if x}
-        removed = failed = 0
-        try:
-            names = os.listdir(self.cache_root)
-        except Exception:
-            return 0, 0
-        for name in names:
-            is_tmp = name.startswith(".tmp-")
-            is_old = ".old-" in name
-            if not (is_tmp or is_old):
-                continue
-            if is_tmp and any(name.startswith(f".tmp-{k}-") for k in keep_ids):
-                continue
-            path = os.path.join(self.cache_root, name)
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
-                removed += 1
-            except Exception:
-                failed += 1
-        if removed or failed:
-            self.log(
-                f"[spotify-capture] cleaned {removed} leftover temp folder(s)"
-                + (f" ({failed} failed)" if failed else "")
-            )
-        return removed, failed
-
-    def _cache_entries(self):
-        out = []
-        try:
-            names = os.listdir(self.cache_root)
-        except Exception:
-            return out
-        for name in names:
-            if name.startswith(".") or ".old-" in name:
-                continue
-            path = os.path.join(self.cache_root, name)
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    out.append(name)
-            except Exception:
-                pass
-        return out
-
-    def _cache_entry_size(self, track_id: str) -> int:
-        d = self.cache_dir(track_id)
-        total = 0
-        try:
-            for fn in os.listdir(d):
-                fp = os.path.join(d, fn)
-                if os.path.isfile(fp):
-                    total += os.path.getsize(fp)
-        except Exception:
-            pass
-        return total
-
-    def _cache_total_bytes(self) -> int:
-        return sum(self._cache_entry_size(sid) for sid in self._cache_entries())
-
     def _cache_meta(self, track_id: str) -> dict:
-        try:
-            with open(self.cache_entry_paths(track_id)["meta"], encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-
-    def _upcoming_order(self):
-        order = {}
-        provider = getattr(self, "_queue_provider", None)
-        if provider is None:
-            return order
-        try:
-            items = list(provider() or [])
-        except Exception:
-            return order
-        for idx, track in enumerate(items):
-            if getattr(track, "platform", None) != "spotify":
-                continue
-            sid = spotify_track_id(
-                getattr(track, "uri", None) or getattr(track, "url", "") or ""
-            )
-            if sid and sid not in order:
-                order[sid] = idx
-        return order
-
-    def _protected_ids(self, protected=()):
-        ids = {str(x) for x in (protected or ()) if x}
-        with self._lock:
-            if self._active and self._active.get("track_id"):
-                ids.add(str(self._active["track_id"]))
-            if self._bg_active and self._bg_active.get("track_id"):
-                ids.add(str(self._bg_active["track_id"]))
-            ids.update(str(x) for x in self._pending_tracks if x)
-            ids.update(str(x) for x in self._bg_partials.keys() if x)
-        provider = getattr(self, "_protected_provider", None)
-        if provider is not None:
-            try:
-                ids.update(str(x) for x in (provider() or ()) if x)
-            except Exception:
-                pass
-        return ids
-
-    def _evict_entry(self, track_id: str, reason: str = "over cache limit"):
-        size = self._cache_entry_size(track_id)
-        try:
-            shutil.rmtree(self.cache_dir(track_id), ignore_errors=True)
-        finally:
-            with self._lock:
-                self._bg_failed.pop(track_id, None)
-        self.log(
-            f"[spotify-capture] evicted {track_id} ({size/1e6:.0f}MB) {reason}"
-        )
-        return size
+        return self._load_meta(track_id)
 
     def mark_played(self, track_id: str) -> None:
-        sid = str(track_id or "")
-        if not sid or not self.is_cached(sid):
-            return
-        meta_path = self.cache_entry_paths(sid)["meta"]
-        meta = read_json_meta(meta_path)
-        if meta is None:
-            return
-        meta["last_played_at"] = time.time()
-        try:
-            write_json_atomic(meta_path, meta, indent=2)
-        except Exception:
-            pass
+        self._mark_played_local(str(track_id or ""))
 
     def _limit_bytes(self) -> int:
         provider = getattr(self, "_cache_limit_provider", None)
@@ -237,93 +132,12 @@ class CacheMixin:
         except Exception:
             return 0
 
-    def enforce_limit(self, protected=()) -> int:
-        """Delete already-played/stale entries until under the size cap.
-
-        Upcoming queued songs are kept; if the cache is full of upcoming
-        songs, they stay until played or until an earlier upcoming song
-        needs room."""
-        limit = self._limit_bytes()
-        if limit <= 0:
-            return 0
-        skipped = self._protected_ids(protected)
-        upcoming = self._upcoming_order()
-        entries = self._cache_entries()
-        total = sum(self._cache_entry_size(s) for s in entries)
-        if total <= limit:
-            return 0
-
-        def sort_key(sid):
-            if sid in upcoming:
-                return (2, float(upcoming[sid]), 0.0)
-            meta = self._cache_meta(sid)
-            played_at = meta.get("last_played_at")
-            ts = 0.0
-            if isinstance(played_at, (int, float)):
-                ts = float(played_at)
-            else:
-                processed = meta.get("processed_at")
-                if isinstance(processed, (int, float)):
-                    ts = float(processed)
-                elif isinstance(processed, str):
-                    try:
-                        ts = time.mktime(time.strptime(processed[:19], "%Y-%m-%dT%H:%M:%S"))
-                    except Exception:
-                        ts = 0.0
-            return (0, ts, 0.0)
-
-        evicted = 0
-        for sid in sorted(entries, key=sort_key):
-            if total <= limit:
-                break
-            if sid in skipped or sid in upcoming:
-                continue
-            total -= self._evict_entry(sid, "over cache limit")
-            evicted += 1
-        return evicted
-
     def _ensure_space_for_upcoming(self, next_sid: str) -> bool:
-        limit = self._limit_bytes()
-        if limit <= 0:
-            return True
-        entries = self._cache_entries()
-        total = sum(self._cache_entry_size(s) for s in entries)
-        if total < limit:
-            return True
-        self.enforce_limit()
-        entries = self._cache_entries()
-        total = sum(self._cache_entry_size(s) for s in entries)
-        if total < limit:
-            return True
-        upcoming = self._upcoming_order()
-        next_idx = upcoming.get(next_sid)
-        if next_idx is None:
-            return False
-        skipped = self._protected_ids()
-        while total >= limit:
-            later = [
-                s for s in entries
-                if s in upcoming and upcoming[s] > next_idx and s not in skipped
-            ]
-            if not later:
-                return False
-            victim = max(later, key=lambda s: upcoming[s])
-            total -= self._evict_entry(
-                victim, "cache full; prioritising upcoming songs"
-            )
-            entries = self._cache_entries()
-        return total < limit
+        return self._make_room_for(next_sid)
 
     def _within_cache_limit(self) -> bool:
-        if self._cache_limit_provider is None:
-            return True
-        try:
-            limit = int(self._cache_limit_provider() or 0)
-        except Exception:
-            limit = 0
-        if limit <= 0:
-            return True
-        return self._cache_total_bytes() < limit
+        limit = self._limit_bytes()
+        return limit <= 0 or self._cache_total_bytes() < limit
 
     def _discard_partial(self, sid: str, remove_dir: bool = True) -> None:
         with self._lock:
@@ -359,10 +173,9 @@ class CacheMixin:
         removed = failed = 0
         path = self.cache_dir(sid)
         if os.path.isdir(path):
-            try:
-                shutil.rmtree(path)
+            if remove_path(path):
                 removed += 1
-            except Exception:
+            else:
                 failed += 1
         if partial and partial.get("tmpdir"):
             try:
