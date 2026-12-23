@@ -116,7 +116,6 @@ class FinalizeMixin:
                 data = np.concatenate([data[:-seam], mixed, piece[seam:]], axis=0)
             else:
                 data = np.concatenate([data, piece], axis=0)
-        sr = CAPTURE_SR
 
         # Trim digital silence / capture pre-roll (relative threshold, 0.1s pad).
         peak = float(np.max(np.abs(data))) if data.size else 0.0

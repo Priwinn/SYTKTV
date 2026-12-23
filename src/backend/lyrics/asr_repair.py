@@ -72,7 +72,6 @@ def _match_reference_chunk(block_text, ref_items, words, bad, start_idx, end_idx
             if ref_end <= ref_start:
                 ref_end = ref_items[b][3]
             if next_start is not None:
-                target = next_start
                 if approx_offset is not None:
                     target_pen = abs((ref_end + approx_offset) - next_start)
                 else:

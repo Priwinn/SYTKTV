@@ -43,7 +43,6 @@ class DownloadMixin:
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         opts = {
             "format": (
-                f"bv*[height<={self.height}]+ba/"
                 f"bv*[height<={self.height}]+ba/best[height<={self.height}]"
             ),
             "merge_output_format": "mp4",
