@@ -171,7 +171,7 @@ class ConnectedTests(_Case):
         ext = self.extension(p, answer=lambda c: None if c["cmd"] == "open" else {"ok": True})
         p.request_next()
         self.until(lambda: ext.opened() == ["a"])
-        p.stop_current(wait_after=False)
+        p.request_stop(wait_after=False)
         wait_idle(p)
         self.until(lambda: "close" in ext.names())
         self.assertIsNone(p.current_playing_info())
@@ -312,7 +312,7 @@ class NoExtensionTests(_Case):
     def test_play_by_hand_tries_once_more(self):
         p = self.player(yt("a"), sp("s"))
         self.next(p)
-        p.play_track(yt("a"))
+        p.request_play(yt("a"))
         wait_idle(p)
         self.assertEqual(self.webbrowser.call_count, 2)
         self.assertEqual(p._current_track.title, "s")

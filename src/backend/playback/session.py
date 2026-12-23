@@ -89,22 +89,6 @@ class PlaybackSessionMixin:
 			token = self._session_token
 		self._dispatch("ended", self._cmd_ended, token, player_died)
 
-	def _play_next_from_queue(self):
-		self.request_next()
-
-	def play_track(self, track: Track):
-		self.request_play(track)
-
-	def stop_current(self, wait_after: bool = True):
-		self.request_stop(wait_after)
-
-	def pause_playback(self) -> bool:
-		self.request_toggle_pause()
-		return True
-
-	def _on_track_end(self, token=None):
-		self.notify_track_ended(token)
-
 	# --- commands (worker thread only) -----------------------------------
 	def _cmd_next(self, presses: int = 1):
 		self._browser_link.clear_unavailable()  # by hand: try the browser again

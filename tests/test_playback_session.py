@@ -86,7 +86,7 @@ class OrderingTests(_Case):
         p.activate_vr()
         p.deactivate_vr()
         p.notify_track_ended()
-        p.stop_current()
+        p.request_stop()
         self.assertLess(time.monotonic() - started, 0.5)
         gate.set()
         wait_idle(p)
@@ -171,7 +171,7 @@ class FailureTests(_Case):
     def test_explicit_play_failure_falls_through_to_the_queue(self):
         p = self.player(sp("bad"), yt("y"))
         p._spotify_start_track = lambda t: False
-        p.play_track(p._queue[0])
+        p.request_play(p._queue[0])
         wait_idle(p)
         self.assertEqual(opened(p), ["y"])
 
@@ -228,7 +228,7 @@ class LeaveTests(_Case):
         p = self.player(yt("y"))
         p.request_next()
         wait_idle(p)
-        p.stop_current(wait_after=False)
+        p.request_stop(wait_after=False)
         wait_idle(p)
         self.assertIn(("close", "y"), p.events)
         self.assertIsNone(p.current_playing_info())

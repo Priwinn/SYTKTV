@@ -235,7 +235,7 @@ class MpvBackendMixin:
 			self._youtube_playing = True
 			self._via_browser = False  # mpv owns playback; no tab to close
 			# Advancement is EOF-driven (SyncPlayer end-file/position ->
-			# _eof -> _on_track_end); no wall-clock watchdog for mpv —
+			# _eof -> notify_track_ended); no wall-clock watchdog for mpv —
 			# it cannot be paused/seek-synced reliably and only caused
 			# advances during mpv-UI pauses.
 			try:
