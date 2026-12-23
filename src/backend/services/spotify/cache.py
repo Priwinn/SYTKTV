@@ -242,12 +242,8 @@ class CacheMixin(EntryCacheBase):
         with self._lock:
             active_id = self._active.get("track_id") if self._active else None
             bg_id = self._bg_active.get("track_id") if self._bg_active else None
-            keep_ids = set(self._pending_tracks)
-            keep_ids.update(self._bg_partials.keys())
-        if active_id:
-            keep_ids.add(str(active_id))
-        if bg_id:
-            keep_ids.add(str(bg_id))
+        # Also covers pending jobs and whatever is playing right now.
+        keep_ids = self._protected_ids()
         tmp_removed, tmp_failed = self._cleanup_stale_tmp(keep_ids)
         removed += tmp_removed
         failed += tmp_failed
@@ -258,9 +254,7 @@ class CacheMixin(EntryCacheBase):
         for name in names:
             if name.startswith("."):
                 continue
-            if active_id and name == active_id:
-                continue
-            if bg_id and name == bg_id:
+            if name in keep_ids or name in (active_id, bg_id):
                 continue
             path = os.path.join(self.cache_root, name)
             if not os.path.isdir(path):

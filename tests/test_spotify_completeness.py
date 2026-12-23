@@ -214,6 +214,16 @@ class RawRecordingTests(_SpotifyCase):
         self.assertEqual(fetched, ["vocals.wav", "instrumental.wav", "meta.json"])
 
 
+class ClearCacheTests(_SpotifyCase):
+    def test_clear_cache_keeps_the_playing_track(self):
+        mgr = self.manager()
+        for name in ("playing", "old"):
+            os.makedirs(mgr.cache_dir(name))
+        mgr._protected_provider = lambda: {"playing"}
+        self.assertEqual(mgr.clear_cache(), (1, 0))
+        self.assertEqual(os.listdir(self.root), ["playing"])
+
+
 class DamagedRemoteEntryTests(_SpotifyCase):
     def listing(self, seconds):
         return {"meta": {
