@@ -88,6 +88,15 @@ class ForegroundMixin:
             self.resume_background("foreground")
             return False
 
+    def invalidate_active(self, reason: str) -> bool:
+        """Mark the active foreground capture as damaged (pause, seek) so
+        stop_track discards it. False when nothing is being captured."""
+        with self._lock:
+            if self._active is None:
+                return False
+            self._active.setdefault("invalid_reason", str(reason))
+        return True
+
     def stop_track(self, reason: str = "stop", process: bool = True, discard: bool = False):
         with self._lock:
             active = self._active
@@ -119,10 +128,13 @@ class ForegroundMixin:
             or seconds < MIN_RECORD_SEC
             or peak < MIN_PEAK
             or incomplete
+            or active.get("invalid_reason")
         ):
             shutil.rmtree(tmpdir, ignore_errors=True)
             why = "discarded"
-            if not discard and not process:
+            if not discard and active.get("invalid_reason"):
+                why = f"damaged ({active['invalid_reason']})"
+            elif not discard and not process:
                 why = "not processed"
             elif not discard and process and seconds < MIN_RECORD_SEC:
                 why = f"too short ({seconds:.1f}s)"

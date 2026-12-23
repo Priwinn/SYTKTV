@@ -104,6 +104,23 @@ class FinalizeLengthTests(_SpotifyCase):
         self.assertNotIn("abc", mgr._bg_failed)
         self.assertNotIn("abc", mgr._pending_tracks)
 
+    def test_invalidated_capture_is_dropped_whatever_its_length(self):
+        mgr = self.manager()
+        self.assertFalse(mgr.invalidate_active("pause"))
+        tmp, raw = self.recording(29)
+        mgr._active = dict(
+            track_id="abc", title="Song", artist="", uri="", url="",
+            duration=DURATION, tmpdir=tmp, raw48=raw, session=_Session(29.0),
+        )
+        logged = []
+        mgr.log = logged.append
+        self.assertTrue(mgr.invalidate_active("pause"))
+        mgr.stop_track("track end")
+        self.assertEqual(mgr._jobs.unfinished_tasks, 0)
+        self.assertFalse(os.path.exists(tmp))
+        self.assertNotIn("abc", mgr._bg_failed)
+        self.assertTrue(any("damaged (pause)" in line for line in logged))
+
     def test_cooldown_applies_to_background_rejects_only(self):
         mgr = self.manager()
         mgr._finalize_job(self.job(12))
