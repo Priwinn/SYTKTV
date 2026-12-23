@@ -260,7 +260,9 @@ where "start", "end", and "speaker" are optional. "start"/"end" are only needed 
     }
 
     let duration = Number(opts.duration || (meta && meta.duration) || 0);
-    if (!Number.isFinite(duration) || duration <= 0) duration = null;
+    if (!Number.isFinite(duration) || duration <= 0) {
+      duration = Math.max(...words.map((w) => Number(w.end) || 0)) + 5;
+    }
 
     const inp = inputLines.map((line) => {
       const entry = {
@@ -362,5 +364,7 @@ where "start", "end", and "speaker" are optional. "start"/"end" are only needed 
     geminiCorrectionPromptTemplate: CORRECTION_PROMPT,
     geminiCorrectionSchema: RESPONSE_SCHEMA,
     geminiCorrectionModels: CORRECTION_MODELS,
+    geminiReferenceModels: REFERENCE_MODELS,
+    geminiBuildCorrectionPrompt: buildPrompt,
   });
 })(globalThis);

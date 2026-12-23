@@ -7,7 +7,7 @@
   const CACHE_STORE = "download";
   // Bump when line-joining/parsing/diarization changes so stale cached lines
   // are ignored.
-  const CACHE_VERSION = 4;
+  const CACHE_VERSION = 5;
 
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -73,81 +73,11 @@
     return chunks.join("\n").trim();
   }
 
-  // No-space scripts only (han + kana), matching the Python backend.
-  // Hangul/Korean uses spaces between words and must never be de-spaced.
-  function isNospaceChar(ch) {
-    return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(ch);
-  }
-
-  function hasHangul(text) {
-    return /[\uac00-\ud7af]/.test(text || "");
-  }
-
-  function joinWord(cur, word, lineHasHangul) {
-    if (!cur) return word;
-    const last = cur.slice(-1);
-    const first = word.charAt(0);
-    if (/^[,.;:!?%)}\]\u3002\uff0c\u3001\uff01\uff1f\uff1b\uff1a\u300d\u300f\u3011\uff09]/.test(word)) return cur + word;
-    if (!lineHasHangul && !hasHangul(word) && isNospaceChar(last) && isNospaceChar(first)) {
-      return cur + word;
-    }
-    return cur + " " + word;
-  }
-
-  function joinLineWords(lineWords) {
-    const lineHasHangul = lineWords.some((w) => hasHangul(w.text));
-    let out = "";
-    for (const w of lineWords) out = joinWord(out, w.text, lineHasHangul);
-    return out;
-  }
-
+  // Same grouping as the backend's _words_to_lines, as overlay tuples.
   function wordsToLines(words, offsetSec) {
     const off = Number(offsetSec) || 0;
-    const lines = [];
-    let lineWords = [];
-    let lineStart = 0;
-    let lineEnd = 0;
-    let lineChars = 0;
-    let prevAudioEnd = null;
-
-    function flush() {
-      if (!lineWords.length) return;
-      const clean = joinLineWords(lineWords).trim();
-      if (clean) {
-        const entry = [lineStart, clean, lineEnd, lineWords];
-        const speaker = S.uniformSpeaker ? S.uniformSpeaker(lineWords) : "";
-        if (speaker) entry[4] = { speaker: speaker };
-        lines.push(entry);
-      }
-      lineWords = [];
-      lineChars = 0;
-      lineStart = 0;
-      lineEnd = 0;
-    }
-
-    for (const w of words) {
-      const wStart = w.start + off;
-      const wEnd = w.end + off;
-      const gap = prevAudioEnd === null ? 0 : w.start - prevAudioEnd;
-      const wSpeaker = String(w.speaker || "").trim();
-      if (lineWords.length) {
-        const prevSpeaker = String(lineWords[lineWords.length - 1].speaker || "");
-        if (gap >= 0.65 || (wEnd - lineStart) >= 8.0 || lineChars >= 52 ||
-            lineWords.length >= 14 || wSpeaker !== prevSpeaker) {
-          flush();
-        }
-      }
-      if (!lineWords.length) lineStart = wStart;
-      const word = { t: wStart, end: wEnd, text: w.text };
-      if (wSpeaker) word.speaker = wSpeaker;
-      lineWords.push(word);
-      lineChars += w.text.length + 1;
-      lineEnd = wEnd;
-      prevAudioEnd = w.end;
-      if (/[.!?\u3002\uff01\uff1f]$/.test(w.text) && joinLineWords(lineWords).length >= 18) flush();
-    }
-    flush();
-    return lines;
+    const shifted = (words || []).map((w) => Object.assign({}, w, { start: w.start + off, end: w.end + off }));
+    return S.geminiStructuredLinesToTuples(S.geminiGroupWords(shifted));
   }
 
   // ---- IndexedDB cache per video id ----

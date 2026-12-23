@@ -64,8 +64,8 @@
         if (prevT && ".,!?;:、，。！？…".includes(prevT[prevT.length - 1])) score += 4.0;
         if (
           base !== "zh" && base !== "ja" &&
-          prevT && /[a-zA-Z]$/.test(prevT) &&
-          nextT && /[A-Z]/.test(nextT[0]) &&
+          prevT && /[a-zA-Z]/.test(prevT) &&
+          nextT && /\p{Lu}/u.test(nextT[0]) &&
           k >= 2
         ) {
           score += 3.0;
@@ -115,7 +115,11 @@
     return w;
   }
 
-  function pregroupAsrWords(words) {
+  // Port of backend _pregroup_asr_words; with {raw: true} of _words_to_lines
+  // (display lines from uncorrected ASR: every sentence end breaks, Chinese
+  // lines cap at 8 characters, no ids).
+  function pregroupAsrWords(words, opts) {
+    const raw = !!(opts && opts.raw);
     const grouped = [];
     let cur = [];
     const list = words || [];
@@ -126,7 +130,11 @@
         const dur = Number(w.end) - Number(cur[0].start);
         const chars = cur.reduce((sum, x) => sum + String(x.text || "").length + 1, 0);
         const speakerChanged = wordSpeaker(cur[cur.length - 1]) !== wordSpeaker(w);
-        if (gap > 0.7 || dur > 6.5 || chars > 48 || speakerChanged) {
+        const text = raw ? cur.map((x) => String(x.text || "")).join("") : "";
+        const hanOnly = /[\u3400-\u9fff\uf900-\ufaff]/.test(text) &&
+          !/[\u3040-\u30ff\uff66-\uff9d\uac00-\ud7a3]/.test(text);
+        const overLimit = hanOnly ? text.length > 8 : chars > 48;
+        if (gap > 0.7 || dur > 6.5 || overLimit || speakerChanged) {
           grouped.push(cur);
           cur = [];
         }
@@ -139,7 +147,7 @@
         const nxtText = nxt ? String(nxt.text || "").trim() : "";
         const chars = cur.reduce((sum, x) => sum + String(x.text || "").length + 1, 0);
         const looksStrayPeriod = (
-          nxt &&
+          !raw && nxt &&
           nxtGap < 0.25 &&
           wText.endsWith(".") &&
           chars < 28 &&
@@ -169,7 +177,6 @@
       const fam = familyForText(allText);
       const wordsOut = line.map((w) => roundWordTime(copyWord(w)));
       const entry = {
-        id: li,
         start: start,
         end: Math.max(end, start + 0.5),
         text: joinCjkWords(line, fam),
@@ -177,6 +184,7 @@
       };
       const lineSp = uniformSpeaker(wordsOut);
       if (lineSp) entry.speaker = lineSp;
+      if (!raw) entry.id = li;
       lines.push(entry);
     }
     return lines;
@@ -247,9 +255,14 @@
       return item;
     };
 
+    // Without usable source_ids, align all corrected text globally.
+    const alignGlobally = () => {
+      const words = S.geminiMapCorrectedWords(correctedLines, origWords, duration, language);
+      return { words, lines: attachGenders(pregroupAsrWords(words, { raw: true })) };
+    };
     const hasIds = correctedLines.length > 0 &&
       correctedLines.every((line) => Array.isArray(line.source_ids));
-    if (!hasIds || nIn === 0) return null;
+    if (!hasIds || nIn === 0) return alignGlobally();
 
     const lrcNorm = normScriptText(opts.lrcText || "");
     const groups = [];
@@ -279,7 +292,7 @@
               continue;
             }
           }
-          if (curMin < prevMax) return null; // non-monotonic: fall back to raw ASR
+          if (curMin < prevMax) return alignGlobally(); // non-monotonic ids
         }
       }
       groups.push({ sids: sids, items: [corrItem(cl, text)] });
@@ -389,8 +402,8 @@
           let restoredSp = canonicalSpeaker(it.speaker, known);
           if (!restoredSp) restoredSp = prevSpeaker || nextSpeaker;
           let ls, le;
-          ls = Number(it.start !== undefined && it.start !== null ? it.start : prevEnd);
-          le = Number(it.end !== undefined && it.end !== null ? it.end : (ls + Math.max(0.5, 0.25 * toks.length)));
+          ls = Number(it.start || prevEnd);
+          le = Number(it.end || (ls + Math.max(0.5, 0.25 * toks.length)));
           if (!Number.isFinite(ls)) ls = prevEnd;
           if (!Number.isFinite(le) || le <= ls) le = ls + Math.max(0.4, 0.2 * toks.length);
           ls = Math.max(prevEnd, ls);
@@ -474,6 +487,7 @@
 
   Object.assign(S, {
     geminiPregroupWords: pregroupAsrWords,
+    geminiGroupWords: (words) => pregroupAsrWords(words, { raw: true }),
     geminiMapCorrectedLines: mapCorrectedLines,
     geminiStructuredLinesToTuples: structuredLinesToTuples,
     geminiSplitOverlongLineWords: splitOverlongLineWords,

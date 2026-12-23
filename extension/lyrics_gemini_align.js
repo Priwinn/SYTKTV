@@ -262,6 +262,34 @@
     return { words, end: 0 };
   }
 
-  Object.assign(S, { geminiAlignTokensToWords: alignTokensToWords });
+  // Port of backend _asr_map_corrected_words: align all corrected lines onto
+  // the ASR words at once, ignoring source_ids.
+  function mapCorrectedWords(correctedLines, origWords, duration, language) {
+    const base = Text.langBase(language);
+    const known = Speakers.knownSpeakersFromWords(origWords);
+    const dur = duration && Number(duration) > 0 ? Number(duration) : null;
+    const clamp = (v) => {
+      const n = Number(v) || 0;
+      if (!Number.isFinite(n)) return 0;
+      return dur === null ? n : Math.max(0, Math.min(dur, n));
+    };
+    const tokens = [];
+    const lineSpans = [];
+    const lineSpeakers = [];
+    for (const line of correctedLines || []) {
+      const toks = Text.tokenizeLine(String(line.text || "").trim(), base);
+      if (!toks.length) continue;
+      const a = tokens.length;
+      tokens.push(...toks);
+      lineSpans.push([a, tokens.length, clamp(line.start), clamp(line.end)]);
+      lineSpeakers.push(Speakers.canonicalSpeaker(line.speaker, known));
+    }
+    return alignTokensToWords(tokens, origWords, base, { duration, lineSpans, lineSpeakers }).words;
+  }
+
+  Object.assign(S, {
+    geminiAlignTokensToWords: alignTokensToWords,
+    geminiMapCorrectedWords: mapCorrectedWords,
+  });
   global.SYTKTVGeminiAlign = { alignTokensToWords };
 })(globalThis);

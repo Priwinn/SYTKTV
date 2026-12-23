@@ -125,7 +125,7 @@ function testPregroupAndMapping() {
   ok(splitMap.words.every((w, i, arr) => i === 0 || w.start >= arr[i - 1].start),
     "split words monotonic");
 
-  // Non-monotonic source ids with a gap > 2 fall back (return null).
+  // Non-monotonic source ids with a gap > 2 fall back to global alignment.
   const many = [];
   for (let i = 0; i < 4; i++) {
     many.push({ text: "w" + i, start: i * 1.5, end: i * 1.5 + 0.4, speaker: "spk:0" });
@@ -136,7 +136,10 @@ function testPregroupAndMapping() {
     { source_ids: [3], text: "w3" },
     { source_ids: [0], text: "w0" },
   ], manyIn, many, 8.0, "en", {});
-  ok(nonMono === null, "non-monotonic source ids rejected");
+  eq(nonMono.words.map((w) => w.text), ["w3", "w0"],
+    "non-monotonic source ids are aligned globally");
+  ok(nonMono.words.every((w, i, arr) => i === 0 || w.start >= arr[i - 1].start),
+    "globally aligned words stay monotonic");
 }
 
 function testSpeakerThemes() {
