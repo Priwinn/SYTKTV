@@ -16,7 +16,7 @@ A small Python utility that queues content from YouTube and Spotify playlists an
 
 ## Installation presets
 
-Choose the preset that matches how you use SYTKTV. Python 3.11+, the virtualenv and `requirements.txt` are required for every preset.
+Choose the preset that matches how you use SYTKTV. **YouTube is the recommended source** in every setup; Spotify is optional. Python 3.11+, the virtualenv and `requirements.txt` are required for every preset.
 
 | Preset | Features enabled | Install / configure | Features not enabled (unless you add the optional stack) |
 | --- | --- | --- | --- |
@@ -302,8 +302,9 @@ To keep a log, redirect the output to a file; it is written as UTF-8.
 - YouTube extraction doesn't require any API keys
 - Reading public Spotify playlists only needs API credentials; playback control additionally asks you to log in to Spotify once in the browser
 - Songs play full screen. Tip: use Alt+TAB and/or a second monitor to interact with the menu
+- **YouTube is the recommended source for all songs**, ideally prepared with ASR lyrics. Use Spotify for songs you can't find on YouTube.
 - Lyrics made with speech recognition (ASR) are timed to the song's own audio, so they also fit YouTube videos with talking or extra scenes. Prepared songs use ASR automatically when it is available; in the browser, pick the extension's **Gemini download + Transcribe** source.
-- Without ASR, YouTube lyrics are less reliable: LRCLIB lyrics are timed to the released recording, so they work best with official MVs that have no non-music segments in the middle (extra time at the start can be corrected with the lyrics offset). If lyrics matter more than the video for such a song, use Spotify.
+- Without ASR, YouTube lyrics are less reliable: LRCLIB lyrics are timed to the released recording, so they work best with official MVs that have no non-music segments in the middle (extra time at the start can be corrected with the lyrics offset).
 - Next-track advancement is driven by playback state, not a wall-clock timer: YouTube tracks advance when the SYTKTV Lyrics extension reports the video ended (lyrics can be off), and Spotify tracks advance when the API reports the track ended. A generous watchdog timer remains only in case a report gets lost.
 - **Next** skips one song per press. A song that is still being prepared shows as **Loading: <song>** (the current one keeps playing); pressing Next again skips it. Pause and resume in the player itself: YouTube, Spotify or mpv.
 - A song that cannot start is skipped. After 5 failures in a row (or every song in a shorter queue) playback stops; press Next to try again. Browser songs skipped because the extension is missing do not count as failures.
