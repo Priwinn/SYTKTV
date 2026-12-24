@@ -7,7 +7,7 @@ importable from here unchanged.
 import sys as _sys
 import types as _types
 import urllib.error
-import urllib.request
+import urllib.request  # noqa: F401  (tests patch it through here)
 
 from backend.lyrics import asr_alignment as _asr_alignment
 from backend.lyrics import asr_line_mapping as _asr_line_mapping

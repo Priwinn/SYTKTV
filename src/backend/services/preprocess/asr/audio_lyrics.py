@@ -145,10 +145,3 @@ class AudioLyricsMixin:
         except Exception as e:
             print(f"[preprocess] audio lyrics unavailable for {track.title}: {e}", flush=True)
             return {}
-
-    def build_audio_lyrics(self, track, tmp, audio_path, duration_hint=None):
-        """Synchronous wrapper for the two-phase audio lyrics pipeline."""
-        state = self.prepare_audio_lyrics(
-            track, tmp, audio_path, duration_hint=duration_hint
-        )
-        return self.finish_audio_lyrics(state)

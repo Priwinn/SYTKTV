@@ -1,0 +1,7 @@
+[
+ {"kind": "caption", "name": "song language over English", "input": {"tracks": [{"languageCode": "en"}, {"languageCode": "ko"}], "prefs": ["ko"], "mode": "manual"}, "expected": ["ko", "manual"]},
+ {"kind": "caption", "name": "Traditional variant", "input": {"tracks": [{"languageCode": "zh-CN"}, {"languageCode": "zh-TW"}], "prefs": ["zh-Hant", "zh"], "mode": "manual"}, "expected": ["zh-TW", "manual"]},
+ {"kind": "caption", "name": "manual mode ignores auto captions", "input": {"tracks": [{"languageCode": "ko", "kind": "asr"}], "prefs": ["ko"], "mode": "manual"}, "expected": null},
+ {"kind": "caption", "name": "manual preferred at equal language", "input": {"tracks": [{"languageCode": "ja", "kind": "asr"}, {"languageCode": "ja"}], "prefs": ["ja"], "mode": "any"}, "expected": ["ja", "manual"]},
+ {"kind": "caption", "name": "auto captions in the song language beat other manual", "input": {"tracks": [{"languageCode": "fr"}, {"languageCode": "ko", "kind": "asr"}], "prefs": ["ko"], "mode": "any"}, "expected": ["ko", "asr"]}
+]

@@ -1,39 +1,6 @@
 """Extracted player-core mixin: mpv synced playback, stems and subtitle banner handling."""
 
-import json
 import os
-import random
-import re
-import subprocess
-import sys
-import threading
-import time
-import webbrowser
-import ctypes
-from typing import Optional
-
-import pyautogui
-import pygetwindow as gw
-
-from backend.services import app_audio
-from backend.services.cohere_config import normalize_cohere_model
-from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
-)
-from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
-from models import Track
-
 
 class MpvBackendMixin:
 
@@ -187,7 +154,6 @@ class MpvBackendMixin:
 		return None
 
 	def _stop_mpv_player(self):
-		self._mpv_generation = getattr(self, "_mpv_generation", 0) + 1
 		p = getattr(self, "_mpv_player", None)
 		self._mpv_player = None
 		self._mpv_banner_key = None
@@ -210,16 +176,12 @@ class MpvBackendMixin:
 			if not find_mpv():
 				print("[preprocess] mpv not found; using browser playback")
 				return False
-			ensure_local = getattr(self._preprocess, "ensure_local", None)
-			if callable(ensure_local) and not ensure_local(vid):
-				raise RuntimeError("preprocessed cache entry is not available locally")
 			paths = self._preprocess.entry_paths(vid)
 			self._stop_mpv_player()
-			gen = self._mpv_generation
+			token = self._session_token
 
-			def _eof(gen=gen):
-				if gen == self._mpv_generation and self._mpv_player is not None:
-					self._on_track_end()
+			def _eof():
+				self.notify_track_ended(token, bool(getattr(player, "died", False)))
 
 			subs = self._resolve_play_subs(vid, track)
 			# Loudness-match: scale this track's peak to the cache mean peak.
@@ -256,17 +218,11 @@ class MpvBackendMixin:
 			)
 			# Close the tab of any browser-based previous track before mpv
 			# takes over (matches the cached-Spotify path).
-			if (
-				(self._youtube_playing or self._spotify_playing)
-				and getattr(self, "_via_browser", False)
-				and self._current_track_title
-			):
+			if self._via_browser and self._current_track_title:
 				try:
-					self._close_browser_tab(self._current_track_title)
+					self.browser_close(self._current_track_title)
 				except Exception:
 					pass
-				self._youtube_playing = False
-				self._spotify_playing = False
 				self._via_browser = False
 			player.start()
 			self._mpv_player = player
@@ -279,7 +235,7 @@ class MpvBackendMixin:
 			self._youtube_playing = True
 			self._via_browser = False  # mpv owns playback; no tab to close
 			# Advancement is EOF-driven (SyncPlayer end-file/position ->
-			# _eof -> _on_track_end); no wall-clock watchdog for mpv —
+			# _eof -> notify_track_ended); no wall-clock watchdog for mpv —
 			# it cannot be paused/seek-synced reliably and only caused
 			# advances during mpv-UI pauses.
 			try:
@@ -305,9 +261,6 @@ class MpvBackendMixin:
 
 			if self._spotify_capture is None:
 				return False
-			ensure_local = getattr(self._spotify_capture, "ensure_local", None)
-			if callable(ensure_local) and not ensure_local(sp_id):
-				raise RuntimeError("cached Spotify entry is not available locally")
 			paths = self._spotify_capture.cache_entry_paths(sp_id)
 			for key in ("vocals", "instrumental"):
 				if not (os.path.exists(paths[key]) and os.path.getsize(paths[key]) > 0):
@@ -319,23 +272,11 @@ class MpvBackendMixin:
 			except Exception:
 				video_path = None
 			subs = self._resolve_spotify_subs(sp_id, track) if video_path else None
-			# Stop any previous source (browser tab / desktop Spotify / old
-			# stem player) so it doesn't overlap the cached playback.
-			if (
-				(self._youtube_playing or self._spotify_playing)
-				and getattr(self, "_via_browser", False)
-				and self._current_track_title
-			):
-				try:
-					self._close_browser_tab(self._current_track_title)
-				except Exception:
-					pass
 			self._stop_mpv_player()
-			gen = self._mpv_generation
+			token = self._session_token
 
-			def _eof(gen=gen):
-				if gen == self._mpv_generation and self._mpv_player is not None:
-					self._on_track_end()
+			def _eof():
+				self.notify_track_ended(token, bool(getattr(player, "died", False)))
 
 			_disp_title, _disp_artist = self.display_title_artist(track)
 			_mpv_title = " — ".join(

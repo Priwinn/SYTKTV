@@ -10,10 +10,10 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from backend.services.json_io import read_json_meta, write_json_atomic
+
 from .protocol import (
-    KINDS,
     PROTOCOL_VERSION,
-    api_prefix,
     entry_dir,
     entry_paths,
     local_entry_ready,
@@ -80,7 +80,11 @@ class _Handler(BaseHTTPRequestHandler):
         mgr = self.svc.manager_for(kind)
         if mgr is None:
             return kind, None, None
-        return kind, parts[2:], mgr
+        rest = parts[2:]
+        # Entry ids are joined into cache paths: reject separators/"..".
+        if len(rest) >= 2 and rest[0] == "entries" and not safe_entry_name(rest[1]):
+            return kind, None, None
+        return kind, rest, mgr
 
     def do_GET(self):
         try:
@@ -192,25 +196,16 @@ class _Handler(BaseHTTPRequestHandler):
         with self.svc.op_lock:
             if not local_entry_ready(mgr, vid, kind):
                 return self._error(404, "entry not found")
-            meta = read_entry_meta(mgr, vid, kind) or {}
-            meta["last_played_at"] = played_at
             meta_path = entry_paths(mgr, vid, kind).get("meta")
             if not meta_path:
                 return self._error(500, "entry has no meta path")
-            tmp = os.path.join(
-                os.path.dirname(meta_path),
-                f".meta.{os.getpid()}.{threading.get_ident()}.tmp",
-            )
+            meta = read_json_meta(meta_path)
+            if meta is None:
+                return self._error(500, "could not read meta")
+            meta["last_played_at"] = played_at
             try:
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(meta, fh, ensure_ascii=False, indent=2)
-                os.replace(tmp, meta_path)
+                write_json_atomic(meta_path, meta, indent=2)
             except Exception as exc:
-                try:
-                    if os.path.exists(tmp):
-                        os.remove(tmp)
-                except Exception:
-                    pass
                 return self._error(500, f"could not update meta: {exc}")
             before = set(local_ready_ids(mgr, kind))
             try:

@@ -40,7 +40,7 @@
   }
 
   // Hold-to-repeat for the ±250ms offset buttons: pointerdown steps
-  // immediately, then repeats every 60ms until release. Offsets are
+  // immediately, then repeats every 150ms until release. Offsets are
   // unclamped (no ±10s limit).
   let offsetHoldTimer = null;
   let offsetHoldLastAt = 0;

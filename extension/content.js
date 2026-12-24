@@ -10,69 +10,6 @@
   if (window.__sytktvLyricsLoaded) return;
   window.__sytktvLyricsLoaded = true;
 
-  const CONTENT_PARTS = ["lyrics_diarization.js", "content_state.js", "content_controls.js", "content_render.js"];
-
-  // The extension loads the part scripts via manifest.json before this file.
-  // When this file is evaluated standalone (VM-based unit tests), load the
-  // sibling part files synchronously from the extension directory instead.
-  function loadStandaloneParts(fileNames) {
-    var req = null;
-    try {
-      if (typeof require === "function") req = require;
-      else {
-        var hostProcess = console.constructor.constructor("return typeof process !== 'undefined' ? process : null")();
-        if (hostProcess && hostProcess.mainModule && hostProcess.mainModule.require) {
-          req = hostProcess.mainModule.require.bind(hostProcess.mainModule);
-        }
-      }
-    } catch (e) { req = null; }
-    if (!req) throw new Error("SYTKTV parts not loaded and no standalone loader available");
-    var fs = req("fs");
-    var path = req("path");
-    var proc = req("process");
-    var dirs = [];
-    function addAncestors(start) {
-      if (!start) return;
-      var cur = path.resolve(start);
-      for (;;) {
-        dirs.push(path.join(cur, "extension"));
-        dirs.push(cur);
-        var parent = path.dirname(cur);
-        if (parent === cur) break;
-        cur = parent;
-      }
-    }
-    try { addAncestors(proc.cwd()); } catch (e) {}
-    if (proc.mainModule && proc.mainModule.filename) {
-      try {
-        addAncestors(path.dirname(proc.mainModule.filename));
-        var src = fs.readFileSync(proc.mainModule.filename, "utf8");
-        var re = /["'`]([^"'`\r\n]*?)[\\/]+extension[\\/]+/g;
-        var m;
-        while ((m = re.exec(src))) {
-          var raw = m[0].slice(1).replace(/\\\\/g, "/").replace(/\\/g, "/");
-          var idx = raw.lastIndexOf("extension");
-          if (idx >= 0) dirs.push(path.join(raw.slice(0, idx), "extension"));
-        }
-      } catch (e) {}
-    }
-    for (var i = 0; i < dirs.length; i++) {
-      var dir = dirs[i];
-      var ok = true;
-      for (var j = 0; j < fileNames.length; j++) {
-        if (!fs.existsSync(path.join(dir, fileNames[j]))) { ok = false; break; }
-      }
-      if (!ok || !fs.existsSync(path.join(dir, "manifest.json"))) continue;
-      for (var k = 0; k < fileNames.length; k++) (0, eval)(fs.readFileSync(path.join(dir, fileNames[k]), "utf8"));
-      return;
-    }
-    throw new Error("SYTKTV parts not found");
-  }
-
-  const P = globalThis.__sytktvContentParts;
-  if (!P || !P.loadSettings || !P.renderLines || !P.onControlsClick) {
-    loadStandaloneParts(CONTENT_PARTS);
-  }
   const C = globalThis.__sytktvContentParts;
   const {
     state, OVERLAY_ID, DEFAULT_PARSE_ENDPOINT, normalizeParseEndpoint,
@@ -204,43 +141,6 @@
   C.loadForCurrentVideo = loadForCurrentVideo;
   C.stopServices = stopServices;
 
-  // Report transport changes (seek / pause / ended / video change) to the
-  // SYTKTV Python app's loopback bridge so its autoplay timer + sync clock
-  // stay correct when the user manipulates the YouTube UI directly instead
-  // of the SYTKTV UI. Fire-and-forget: silently no-ops when the app isn't
-  // running. text/plain keeps it a CORS "simple request" (no preflight).
-  const posState = { videoId: null, lastPos: 0, lastAt: 0, lastPaused: null, endedSent: false };
-  function reportPosition() {
-    const video = getVideoEl();
-    const id = getVideoId();
-    if (!video || !id) return;
-    const now = performance.now();
-    const pos = video.currentTime || 0;
-    const paused = !!video.paused;
-    const ended = !!video.ended;
-    let changed = false;
-    if (id !== posState.videoId) {
-      posState.videoId = id;
-      posState.endedSent = false;
-      changed = true;
-    } else {
-      const expected = posState.lastPos + (posState.lastPaused ? 0 : (now - posState.lastAt) / 1000);
-      if (!paused && Math.abs(pos - expected) > 1.0) changed = true; // seek
-      if (paused !== posState.lastPaused) changed = true;
-      if (ended && !posState.endedSent) changed = true;
-    }
-    posState.lastPos = pos;
-    posState.lastAt = now;
-    posState.lastPaused = paused;
-    if (ended) posState.endedSent = true;
-    if (!changed) return;
-    fetch("http://127.0.0.1:8765/sytktv/position", {
-      method: "POST",
-      headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ videoId: id, currentTime: pos, duration: video.duration || null, paused, ended }),
-    }).catch(() => {});
-  }
-
   // CC retry: timedtext needs the player's PO token, which only appears
   // after the player itself fetches captions (e.g. user toggles CC on,
   // sometimes only well after load). If the initial fetch found no lyrics,
@@ -274,14 +174,13 @@
 
   function tick() {
     if (!state.settings.enabled) {
-      // Extension starts disabled: no fetching, bridge reporting, or retries
+      // Extension starts disabled: no fetching or retries
       // until the user turns it on (and services are started explicitly).
       renderLines();
       return;
     }
     loadForCurrentVideo(false);
     renderLines();
-    reportPosition();
     maybeRetryCC();
   }
 

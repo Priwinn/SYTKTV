@@ -5,26 +5,16 @@ stays on the speakers), captures CABLE Output at 48 kHz stereo, monitors
 it to the speakers while recording, then resamples/trims the recording
 to 44.1 kHz and runs the karaoke separator, LRCLIB + Cohere ASR lyrics
 and a black mpv display video in a background worker. The finished
-stems/raw/lyrics/video/meta are cached under data/spotify_cache/<track_id>/.
+stems/lyrics/video/meta are cached under data/spotify_cache/<track_id>/
+(the raw recording is deleted once separation and ASR are done).
 
 Implementation lives in :mod:`backend.services.spotify` submodules:
 ``capture_manager``, ``cache``, ``routing``, ``foreground``, ``background``,
 ``finalize``, ``session``, ``desktop_audio`` and ``constants``.
 """
+# ruff: noqa: F401  (re-exports for the facade's users)
 
 from __future__ import annotations
-
-import json
-import os
-import queue
-import shutil
-import subprocess
-import threading
-import time
-from typing import Callable, Optional
-
-import numpy as np
-import soundfile as sf
 
 from backend.services import app_audio
 from backend.services.lyrics_render import _render_entry_play_subs

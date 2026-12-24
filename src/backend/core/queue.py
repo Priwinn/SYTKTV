@@ -3,33 +3,10 @@
 import json
 import os
 import random
-import re
-import subprocess
-import sys
 import threading
-import time
-import webbrowser
-import ctypes
 from typing import Optional
 
-import pyautogui
-import pygetwindow as gw
-
-from backend.services import app_audio
-from backend.services.cohere_config import normalize_cohere_model
-from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
-)
-from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
+from backend.services.media_ids import spotify_track_id
 from backend.services.spotify_playlist import SpotifyPlaylist
 from backend.services.youtube_playlist import YouTubePlaylist
 from models import Track
@@ -131,8 +108,17 @@ class QueueMixin:
 		path = self._play_counts_path()
 		if not os.path.exists(path):
 			return
-		with open(path, "r", encoding="utf-8") as f:
-			data = json.load(f)
+		try:
+			with open(path, "r", encoding="utf-8") as f:
+				data = json.load(f)
+		except Exception as e:
+			# Keep the bad file aside; the next play saves a fresh one.
+			print(f"[play-counts] unreadable, moved to {path}.bad: {e}")
+			try:
+				os.replace(path, path + ".bad")
+			except OSError:
+				pass
+			return
 		if not isinstance(data, dict):
 			return
 
@@ -260,27 +246,6 @@ class QueueMixin:
 				for idx, track in zip(positions, group):
 					self._queue[idx] = track
 
-	def _play_next_from_queue(self):
-		"""Play the next track from the queue, keeping it in the queue.
-
-		The played song stays visible in Next Up, reinserted at the end of
-		its post-play play-count tier (least-played songs stay ahead)."""
-		if not self._queue:
-			self._fill_queue()
-		if not self._queue:
-			print("No tracks in queue!")
-			return
-		with self._playlist_lock:
-			track = self._queue.pop(0)
-			key = self._track_key(track)
-			# play_track() increments the count; reserve the new tier now so
-			# the treeview keeps showing this song in its updated position.
-			self._insert_track_by_tier(
-				track, self.play_counts.get(key, 0) + 1
-			)
-		self.update_menu_file()
-		self.play_track(track)
-
 	def load_playlists(
 		self,
 		youtube_url: str,
@@ -398,13 +363,16 @@ class QueueMixin:
 		"""Background thread that refreshes playlists periodically."""
 		print("🔄 Refresh thread started")
 		while not self._stop_refresh.wait(self.refresh_interval):
-			self.load_playlists(
-				self._youtube_url,
-				self._spotify_url,
-				self._spotify_client_id,
-				self._spotify_client_secret,
-				silent=True,
-			)
+			try:
+				self.load_playlists(
+					self._youtube_url,
+					self._spotify_url,
+					self._spotify_client_id,
+					self._spotify_client_secret,
+					silent=True,
+				)
+			except Exception as exc:
+				print(f"[playlists] refresh failed: {exc}")
 
 	def start_auto_refresh(self):
 		"""Start the background playlist refresh thread."""
@@ -419,9 +387,21 @@ class QueueMixin:
 		if self._refresh_thread:
 			self._refresh_thread.join(timeout=1)
 
-	def move_track(self, from_idx, to_idx):
+	def _resolve_row(self, idx, key):
+		"""``idx`` unless the queue changed since the row was drawn: then the
+		position of the track ``key`` (-1 when it is gone). Caller locks."""
+		if key is None:
+			return idx
+		if 0 <= idx < len(self._queue) and self._track_key(self._queue[idx]) == key:
+			return idx
+		return next(
+			(i for i, t in enumerate(self._queue) if self._track_key(t) == key), -1
+		)
+
+	def move_track(self, from_idx, to_idx, key=None):
 		"""Move a queue item (UI drag/drop command); None moves to the end."""
 		with self._playlist_lock:
+			from_idx = self._resolve_row(from_idx, key)
 			if not (0 <= from_idx < len(self._queue)):
 				return False
 			item = self._queue.pop(from_idx)
@@ -432,9 +412,10 @@ class QueueMixin:
 				self._queue.insert(insert_at, item)
 		return True
 
-	def move_track_to_next(self, idx):
+	def move_track_to_next(self, idx, key=None):
 		"""Move a queue item to the front (double-click next command)."""
 		with self._playlist_lock:
+			idx = self._resolve_row(idx, key)
 			if not (0 <= idx < len(self._queue)):
 				return False
 			track = self._queue.pop(idx)
@@ -446,23 +427,3 @@ class QueueMixin:
 		"""Return a thread-safe immutable queue snapshot."""
 		with self._playlist_lock:
 			return list(self._queue)
-
-	def latest_added(self, limit=3):
-		"""Return up to ``limit`` most recently added tracks, newest first."""
-		tracks = self.snapshot()
-		try:
-			limit = max(0, int(limit))
-		except Exception:
-			limit = 3
-
-		def _key(pair):
-			idx, track = pair
-			raw = getattr(track, "queue_added_seq", None)
-			try:
-				seq = int(raw) if raw is not None else -1
-			except Exception:
-				seq = -1
-			return (seq, idx)
-
-		ranked = sorted(enumerate(tracks), key=_key, reverse=True)
-		return [track for _idx, track in ranked[:limit]]

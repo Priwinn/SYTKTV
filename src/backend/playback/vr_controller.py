@@ -1,38 +1,12 @@
 """Extracted player-core mixin: VR routing, output selection and live harness lifecycle."""
 
-import json
 import os
-import random
-import re
-import subprocess
 import sys
 import threading
 import time
-import webbrowser
 import ctypes
-from typing import Optional
-
-import pyautogui
-import pygetwindow as gw
 
 from backend.services import app_audio
-from backend.services.cohere_config import normalize_cohere_model
-from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
-)
-from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
-from models import Track
 
 
 class VrControllerMixin:
@@ -170,6 +144,9 @@ class VrControllerMixin:
 		return int(get_system_default_output_index())
 
 	def _restart_vr_if_running(self):
+		self._dispatch("vr", self._cmd_restart_vr)
+
+	def _cmd_restart_vr(self):
 		if self._vr_live_thread and self._vr_live_thread.is_alive():
 			self.stop_vr_live_processing()
 			self.start_vr_live_processing()
@@ -260,8 +237,17 @@ class VrControllerMixin:
 					self._spotify_capture.resume_background("VR ON")
 				except Exception:
 					pass
+		elif self._spotify_capture is not None:
+			# Held for a live song that then did not start.
+			self._spotify_capture.resume_background("VR ON")
 
 	def activate_vr(self):
+		self._dispatch("vr", self._activate_vr)
+
+	def deactivate_vr(self):
+		self._dispatch("vr", self._deactivate_vr)
+
+	def _activate_vr(self):
 		"""VR ON: enable VR. For unprocessed browser/desktop playback, route
 		apps to CABLE and start live karaoke separation; for processed mpv+
 		stems playback only restore the saved Voice Mix."""
@@ -276,7 +262,7 @@ class VrControllerMixin:
 			f"{controller.get_vocal_mix():.2f})"
 		)
 
-	def deactivate_vr(self):
+	def _deactivate_vr(self):
 		"""VR OFF: save mix, set passthrough 1.0, stop live VR streaming and
 		restore routing/background prefetch."""
 		controller = self._vr_mix_controller
@@ -365,12 +351,8 @@ class VrControllerMixin:
 			print(f"[karaoke-live] separator unload failed: {exc}", flush=True)
 
 	def start_vr_live_processing(self):
-		"""Start the live VR processing harness on a background thread."""
-		with self._vr_live_lock:
-			if self._vr_live_thread and self._vr_live_thread.is_alive():
-				return
-			cancel = threading.Event()
-			self._vr_live_cancel = cancel
+		"""Start the live VR processing harness on a background thread. If the
+		previous run is still stopping, start once its thread has exited."""
 
 		def _runner():
 			com_initialized = False
@@ -391,11 +373,11 @@ class VrControllerMixin:
 				harness = self._build_vr_live_harness()
 				separator = getattr(harness, "separator", None)
 				model_name = getattr(separator, "model_name", "bs") or "bs"
-				if cancel.is_set():
-					harness.stop_event.set()
-					print("[vr-live] cancelled before start", flush=True)
-					return
 				with self._vr_live_lock:
+					if cancel.is_set():
+						harness.stop_event.set()
+						print("[vr-live] cancelled before start", flush=True)
+						return
 					self._vr_live_harness = harness
 				print("[vr-live] started")
 				harness.run(duration=0.0, verbose_interval=2.0)
@@ -410,10 +392,6 @@ class VrControllerMixin:
 				with self._vr_live_lock:
 					if self._vr_live_harness is harness:
 						self._vr_live_harness = None
-					if self._vr_live_thread is threading.current_thread():
-						self._vr_live_thread = None
-					if self._vr_live_cancel is cancel:
-						self._vr_live_cancel = None
 				# Drop harness/separator references before unloading the model.
 				if harness is not None:
 					try:
@@ -423,22 +401,46 @@ class VrControllerMixin:
 				harness = None
 				separator = None
 				self._unload_live_separator(model_name)
+				# Released last: a new run must not load before this unload.
+				with self._vr_live_lock:
+					pending = False
+					if self._vr_live_thread is threading.current_thread():
+						self._vr_live_thread = None
+						self._vr_live_cancel = None
+						pending, self._vr_start_pending = self._vr_start_pending, False
+				if pending:
+					self._dispatch("vr", self._start_pending_vr)
 
-		thread = threading.Thread(target=_runner, daemon=True)
-		self._vr_live_thread = thread
-		thread.start()
+		with self._vr_live_lock:
+			running = self._vr_live_thread
+			if running is not None and running.is_alive():
+				cancel = self._vr_live_cancel
+				self._vr_start_pending = cancel is not None and cancel.is_set()
+				return
+			self._vr_start_pending = False
+			cancel = threading.Event()
+			self._vr_live_cancel = cancel
+			self._vr_live_thread = threading.Thread(
+				target=_runner, daemon=True, name="vr-live"
+			)
+			self._vr_live_thread.start()
+
+	def _start_pending_vr(self):
+		if self._vr_live_active:
+			self.start_vr_live_processing()
 
 	def stop_vr_live_processing(self):
 		"""Stop the live VR processing harness if it's running and unload
 		the live separator model (used when VR turns off or a processed
 		track starts playing)."""
 		with self._vr_live_lock:
+			self._vr_start_pending = False
 			harness = self._vr_live_harness
 			thread = self._vr_live_thread
-			cancel = getattr(self, "_vr_live_cancel", None)
+			cancel = self._vr_live_cancel
+			if cancel is not None:
+				cancel.set()
 
-		if cancel is not None:
-			cancel.set()
 		if harness is not None:
 			harness.stop_event.set()
 

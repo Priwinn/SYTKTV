@@ -1,5 +1,6 @@
 """Track title/artist cleanup, matching heuristics and caption selection."""
 
+import os
 import re
 
 
@@ -29,7 +30,7 @@ def _norm_title(s):
 
     return "".join(
         ch for ch in unicodedata.normalize("NFKC", s or "").lower()
-        if ch.isalpha() or ch.isdigit()
+        if ch.isalnum()
     )
 
 
@@ -408,20 +409,36 @@ def _track_family(code):
     return ""
 
 
+def _system_language():
+    """Two-letter UI language of this machine ("" when unknown), the
+    counterpart of navigator.language in the extension."""
+    try:
+        if os.name == "nt":
+            # locale.getlocale() reports names like "English_United States".
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(85)
+            ctypes.windll.kernel32.GetUserDefaultLocaleName(buf, len(buf))
+            name = buf.value
+        else:
+            import locale
+
+            name = locale.getlocale()[0] or ""
+        code = re.split(r"[-_.]", name)[0].lower()
+        return code if len(code) in (2, 3) else ""
+    except Exception:
+        return ""
+
+
 def _pick_caption_track(tracks, song_prefs, mode):
     """Port of extension pickCaptionTrack. tracks: [{languageCode, kind}]
     kind is "asr" for auto captions, else manual. mode: manual|any|asr."""
     if not tracks:
         return None
     prefs = list(song_prefs or [])
-    try:
-        import locale
-
-        loc = (locale.getlocale()[0] or "").split("_")[0].lower()
-        if loc and not any(_track_base(p) == loc for p in prefs):
-            prefs.append(loc)
-    except Exception:
-        pass
+    loc = _system_language()
+    if loc and not any(_track_base(p) == loc for p in prefs):
+        prefs.append(loc)
     for l in ("en", "zh", "ja", "ko"):
         if not any(_track_base(p) == l for p in prefs):
             prefs.append(l)

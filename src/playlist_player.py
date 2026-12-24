@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 import qrcode
 from dotenv import load_dotenv
 
+from backend.platform.console import make_output_safe
 from backend.player_core_desktop import RandomPlayer as PlayerCore
 
 # Load environment variables
@@ -85,6 +86,7 @@ def prepare_spotify_desktop(spotify_url: str) -> bool:
 
 def main():
     """Main entry point."""
+    make_output_safe()
     print("=" * 50)
     print("🎶 Random Playlist Player")
     print("   YouTube + Spotify Edition")
@@ -119,11 +121,16 @@ def main():
         pass
     # The live karaoke separator is loaded lazily only when live VR
     # separation actually starts (VR ON on unprocessed playback).
-    player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)
+    try:
+        player.load_playlists(youtube_url, spotify_url, spotify_client_id, spotify_client_secret)
+    except Exception as e:
+        print(f"Playlist load failed: {e}")
 
     if not player.all_tracks:
-        print("\n❌ No tracks loaded. Please check your playlist URLs.")
-        return
+        print(
+            "\n⚠️  No tracks loaded yet (network down or wrong playlist URLs?). "
+            f"Retrying every {player.refresh_interval}s; the queue fills when it works."
+        )
 
     # Start auto-refresh
     player.start_auto_refresh()
@@ -141,16 +148,7 @@ def main():
         player.run_menu_window_event_loop()
     except KeyboardInterrupt:
         pass
-    player.stop_current(wait_after=False)
-    try:
-        player.save_ui_config()
-    except Exception:
-        pass
-    try:
-        player.shutdown()  # stops mpv player + preprocess worker/POT server
-    except Exception:
-        pass
-    player.stop_auto_refresh()
+    player.close_app()  # idempotent: the window may already have done it
     try:
         player.stop_menu_window()
     except Exception:

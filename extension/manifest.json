@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SYTKTV Lyrics",
-  "version": "0.1.0",
-  "description": "Synced LRCLIB/YouTube-CC lyrics overlay for YouTube (part of SYTKTV).",
+  "version": "0.2.0",
+  "description": "Synced LRCLIB/YouTube-CC lyrics overlay and song playback control for YouTube (part of SYTKTV).",
   "permissions": [
     "storage",
     "activeTab"
@@ -48,6 +48,16 @@
         "content_controls.js",
         "content_render.js",
         "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://youtu.be/*"
+      ],
+      "js": [
+        "content_link.js"
       ],
       "run_at": "document_idle"
     }

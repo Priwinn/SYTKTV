@@ -2,37 +2,13 @@
 
 import json
 import os
-import random
-import re
-import subprocess
-import sys
-import threading
-import time
-import webbrowser
-import ctypes
-from typing import Optional
 
-import pyautogui
-import pygetwindow as gw
-
-from backend.services import app_audio
 from backend.services.cohere_config import normalize_cohere_model
 from backend.services.separator_config import normalize_separator_preset
 from backend.services.lyrics_llm import (
     _llm_asr_correction_enabled,
-    _llm_correction_models,
     DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
 )
-from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
-from models import Track
 
 
 class SettingsMixin:
@@ -98,6 +74,10 @@ class SettingsMixin:
 			"YOUTUBE_PLAYLIST_URL": self.get_youtube_playlist_url(),
 			"SPOTIFY_PLAYLIST_URL": self.get_spotify_playlist_url(),
 		}
+		if "SYTKTV_LLM_CORRECT_MODEL_USER" in os.environ:
+			values["SYTKTV_LLM_CORRECT_MODEL_USER"] = os.environ[
+				"SYTKTV_LLM_CORRECT_MODEL_USER"
+			]
 		if pre is not None:
 			values["SYTKTV_PREPROCESS"] = "1" if bool(
 				getattr(pre, "enabled", True)
@@ -150,11 +130,11 @@ class SettingsMixin:
 			data["__swap_screens__"] = bool(getattr(self, "_swap_screens", False))
 			_mix_ctrl = getattr(self, "_vr_mix_controller", None)
 			_vm = getattr(self, "_vr_last_mix", None)
-			if _vm is None and _mix_ctrl is not None:
+			if _mix_ctrl is not None and (_vm is None or getattr(self, "_vr_on", False)):
 				try:
 					_vm = float(_mix_ctrl.get_vocal_mix())
 				except Exception:
-					_vm = None
+					pass
 			if _vm is not None:
 				data["__voice_mix__"] = round(max(0.0, min(1.0, float(_vm))), 3)
 			with open(tmp, "w", encoding="utf-8") as f:
@@ -369,15 +349,30 @@ class SettingsMixin:
 		return str(getattr(self, "_spotify_client_id", "") or "")
 
 	def set_spotify_client_id(self, value):
-		self._spotify_client_id = str(value or "").strip()
+		value = str(value or "").strip()
+		changed = value != self.get_spotify_client_id()
+		self._spotify_client_id = value
+		if changed:
+			self._spotify_credentials_changed(clear_token=True)
 		return self._spotify_client_id
 
 	def get_spotify_client_secret(self):
 		return str(getattr(self, "_spotify_client_secret", "") or "")
 
 	def set_spotify_client_secret(self, value):
-		self._spotify_client_secret = str(value or "").strip()
+		value = str(value or "").strip()
+		changed = value != self.get_spotify_client_secret()
+		self._spotify_client_secret = value
+		if changed:
+			self._spotify_credentials_changed(clear_token=False)
 		return self._spotify_client_secret
+
+	def _spotify_credentials_changed(self, clear_token: bool):
+		"""Re-authorise with the new credentials (desktop player only). A
+		token belongs to its client ID, so only an ID change drops it."""
+		reset = getattr(self, "reset_spotify_auth", None)
+		if reset is not None:
+			self._dispatch("spotify-auth", reset, clear_token)
 
 	def get_gemini_api_key(self):
 		return str(
@@ -443,10 +438,12 @@ class SettingsMixin:
 		).strip() or DEFAULT_LLM_CORRECT_MODEL
 
 	def set_llm_correct_model(self, model):
-		model = str(model or "").strip() or DEFAULT_LLM_CORRECT_MODEL
+		typed = str(model or "").strip()
+		model = typed or DEFAULT_LLM_CORRECT_MODEL
 		self._llm_correct_model = model
 		try:
 			os.environ["SYTKTV_LLM_CORRECT_MODEL"] = model
+			os.environ["SYTKTV_LLM_CORRECT_MODEL_USER"] = "1" if typed else ""
 		except Exception:
 			pass
 		return model

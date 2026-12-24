@@ -51,7 +51,7 @@ from ui.qt.widgets.thin_slider import ThinSlider
 
 __all__ = [
     "BG", "PANEL", "CARD", "FIELD", "EDGE", "TREE_BG", "FG", "DIM",
-    "CYAN", "PINK", "GREEN", "RED", "_CAT_PALETTE", "LEGEND", "UI_SCALE",
+    "CYAN", "PINK", "GREEN", "RED", "_CAT_PALETTE", "LEGEND", "UI_SCALE",  # noqa: F822  (see __getattr__)
     "_s", "_report", "_pil_to_pixmap", "_queue_col_layout", "_assets_dir",
     "_ensure_chevron_assets", "_build_qss",
     "_UpdateRelay", "_RootWindow", "_ResizeHook", "GradientStrip",

@@ -91,6 +91,7 @@ class SpotifyCaptureManager(
         self._bg_idle = threading.Event()
         self._bg_idle.set()
         self._bg_failed: dict[str, float] = {}
+        self._bg_length_rejects: dict[str, int] = {}
         self._pending_tracks: set[str] = set()
         self._bg_pause_unknown = False
         self._bg_playback_owned = False
@@ -100,6 +101,7 @@ class SpotifyCaptureManager(
         self._progress_lock = threading.Lock()
         self._progress: Optional[tuple[str, str, Optional[float]]] = None
         self._cleanup_stale_tmp()
+        self._scan_cache_at_startup()
         self._bg_thread = threading.Thread(
             target=self._background_loop, daemon=True, name="spotify-bg-capture"
         )
@@ -228,14 +230,6 @@ class SpotifyCaptureManager(
                     pass
 
     # ---------- lifecycle helpers ----------
-    def wait_idle(self, timeout: float = 120.0) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self._jobs.unfinished_tasks == 0 and not self._busy.is_set():
-                return True
-            time.sleep(0.05)
-        return False
-
     def shutdown(self) -> None:
         # Stop background prefetch from starting any new playback first.
         self._shutdown_flag.set()

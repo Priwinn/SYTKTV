@@ -342,7 +342,7 @@ def build_advanced_card(menu) -> QFrame:
     menu._remote_role_combo.currentTextChanged.connect(menu._on_remote_role)
     menu._bind_text_apply(
         menu._remote_url_entry,
-        menu.player.get_remote_cache_url,
+        menu.player.get_remote_cache_url_display,
         menu.player.set_remote_cache_url,
         "Remote cache URL updated.",
         "Remote cache URL",
@@ -371,7 +371,7 @@ def build_advanced_card(menu) -> QFrame:
     menu._bind_tip(b_reset_counts, "Set every song's play count to zero.")
     menu._bind_tip(b_adder, "Show or hide who added each song.")
     menu._bind_tip(b_qr, "Show or hide scannable codes for the playlists.")
-    menu._bind_tip(b_reset_cache, "Delete all saved YouTube songs and lyrics.")
+    menu._bind_tip(b_reset_cache, "Delete all saved YouTube and Spotify songs and lyrics.")
     for b in (b_reset_counts, b_adder, b_qr, b_reset_cache):
         adv_btns.addWidget(b)
     adv_btns.addStretch(1)

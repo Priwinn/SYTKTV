@@ -5,19 +5,9 @@ Implementation lives in :mod:`backend.services.spotify.constants`,
 :mod:`backend.services.spotify.desktop_audio` and
 :mod:`backend.platform.windows.windowing`.
 """
+# ruff: noqa: F401  (re-exports for the facade's users)
 
 from __future__ import annotations
-
-import os
-import queue
-import subprocess
-import threading
-import time
-from collections import deque
-from typing import Callable, Optional
-
-import numpy as np
-import soundfile as sf
 
 from backend.services import app_audio
 from backend.services.spotify.constants import (

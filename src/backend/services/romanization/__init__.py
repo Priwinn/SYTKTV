@@ -11,35 +11,13 @@ han runs as one group, latin/punctuation breaks groups.
 
 import re
 
-from .chars import _fold_kana, _is_han, _is_hangul, _is_kana, _kana_at
+from .chars import _is_han, _is_hangul, _is_kana, _kana_at
 from .chinese import _zh_han_run
-from .data import (
-    _DATA_JS,
-    _REPO_ROOT,
-    _ROMANIZATION_JS,
-    _cache,
-    _extract_object,
-    _load_tables,
-)
-from .hangul import (
-    _CODa7,
-    _DOUBLE_FINAL,
-    _FINAL,
-    _FINAL_TO_INITIAL,
-    _INITIAL,
-    _MEDIAL,
-    _N_R_TO_N_WORDS,
-    _hangul_run_romaji,
-)
+from .data import _load_tables
+from .hangul import _hangul_run_romaji
 from .japanese import (
-    _KANJI_DIGITS,
-    _PEOPLE_COUNTERS,
     _fix_digit_people_groups,
-    _get_pykakasi,
-    _hira_to_romaji,
     _ja_groups_pykakasi,
-    _people_counter_reading,
-    _to_kanji_numeral,
 )
 
 
@@ -185,12 +163,3 @@ def romanize_groups(text, mode=None):
 __all__ = [
     "romanize_groups",
 ]
-
-
-def __getattr__(name):
-    # These globals live (and mutate) in .japanese; expose current values.
-    if name in ("_pykakasi", "_pykakasi_failed"):
-        from . import japanese
-
-        return getattr(japanese, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

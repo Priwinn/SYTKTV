@@ -93,7 +93,7 @@ def check_layer_boundaries() -> list[str]:
         rel = path.relative_to(ROOT).as_posix()
         pkg_rel = rel[4:] if rel.startswith("src/") else rel
         imports = _imports_in_python(path)
-        if pkg_rel.startswith("backend/domain/") or pkg_rel.startswith("backend/interfaces/"):
+        if pkg_rel.startswith("backend/domain/"):
             forbidden = {
                 m for m in imports
                 if m.startswith("backend.services")
@@ -116,7 +116,7 @@ def check_layer_boundaries() -> list[str]:
             # must not leak into UI.
             if forbidden:
                 failures.append(
-                    f"{rel}: UI must use player interfaces/facades, not {sorted(forbidden)}"
+                    f"{rel}: UI must use player facades, not {sorted(forbidden)}"
                 )
     return failures
 

@@ -1,38 +1,11 @@
 """Extracted player-core mixin: Spotify capture, background prefetch and cache controls."""
 
-import json
-import os
-import random
-import re
-import subprocess
-import sys
-import threading
-import time
-import webbrowser
-import ctypes
-from typing import Optional
 
-import pyautogui
-import pygetwindow as gw
-
-from backend.services import app_audio
-from backend.services.cohere_config import normalize_cohere_model
-from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
-)
 from backend.services.media_ids import spotify_track_id, youtube_video_id
-from backend.services.preprocess import PreprocessManager
 from backend.services.spotify_audio import (
     _pause_spotify_playback,
     _start_spotify_uri,
 )
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
-from models import Track
 
 
 class CaptureControllerMixin:
@@ -44,6 +17,9 @@ class CaptureControllerMixin:
 		if getattr(self, "_vr_live_active", False):
 			return True
 		if getattr(self, "_spotify_playing", False):
+			return True
+		loading = getattr(self, "_loading_track", None)
+		if loading is not None and loading.platform == "spotify":
 			return True
 		if (
 			getattr(self, "_via_browser", False)
@@ -95,6 +71,9 @@ class CaptureControllerMixin:
 			return False
 		if getattr(self, "_vr_on", False):
 			print("[spotify-capture] VR ON active; skipping track capture")
+			# Stop background recording before the song starts: when it stops
+			# it pauses Spotify, which would pause the new song.
+			self._spotify_capture.suspend_background("VR ON")
 			return False
 		try:
 			return bool(self._spotify_capture.start_track(track))
@@ -112,6 +91,17 @@ class CaptureControllerMixin:
 		except Exception as exc:
 			print(f"[spotify-capture] stop error: {exc}")
 			return None
+
+	def _invalidate_spotify_capture(self, token, reason: str):
+		"""A pause or seek damages the live recording: discard it."""
+		if token != self._session_token:
+			return
+		invalidate = getattr(self._spotify_capture, "invalidate_active", None)
+		if callable(invalidate):
+			try:
+				invalidate(reason)
+			except Exception as exc:
+				print(f"[spotify-capture] invalidate error: {exc}")
 
 	def delete_track_cache(self, track):
 		"""Delete the cached preprocess entry for a single track (YouTube

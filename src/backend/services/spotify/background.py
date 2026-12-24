@@ -9,6 +9,7 @@ import time
 from backend.services.media_ids import spotify_track_id
 from backend.services.spotify.compat import legacy_symbol
 from backend.services.spotify.constants import (
+    MAX_BG_LENGTH_REJECTS,
     MIN_PEAK,
     MIN_RECORD_SEC,
     _BackgroundYield,
@@ -61,6 +62,8 @@ class BackgroundMixin:
                     getattr(track, "uri", None) or getattr(track, "url", "") or ""
                 )
                 if not sid or sid in busy_ids or self.is_cached(sid):
+                    continue
+                if self._bg_length_rejects.get(sid, 0) >= MAX_BG_LENGTH_REJECTS:
                     continue
                 failed = self._bg_failed.get(sid)
                 if failed and now - failed < 300.0:

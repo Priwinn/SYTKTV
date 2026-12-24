@@ -30,9 +30,6 @@ class _AsyncAsrHandle:
         finally:
             self._done.set()
 
-    def is_running(self):
-        return not self._done.is_set()
-
     def wait(self):
         self._done.wait()
         if self._error is not None:
@@ -214,14 +211,6 @@ class AsrServiceMixin:
         except Exception as e:
             print(f"[preprocess] ASR subs unavailable for {track.title}: {e}", flush=True)
             return False, []
-
-    def _make_asr_subs(self, track, tmp, audio_path=None, llm=None, duration_hint=None):
-        """Synchronous ASR helper kept for callers/tests: selected ASR +
-        optional LLM correction -> transcript/lines/ASS."""
-        raw_words, job = self._begin_asr(
-            track, tmp, audio_path=audio_path, llm=llm, duration_hint=duration_hint
-        )
-        return self._finish_asr_subs(track, tmp, raw_words, job)
 
     def _cohere_transcribe_rows(self, model, proc, raw_inputs, device, dtype, pause_sec=None):
         """Run Cohere generate one audio chunk at a time, with a short pause

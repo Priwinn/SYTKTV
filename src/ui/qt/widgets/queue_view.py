@@ -112,12 +112,23 @@ class QueueView(QAbstractScrollArea):
         cx = w - float(_s(10) + _s(14))
         return abs(x - cx) <= float(_s(15))
 
+    def _row_identity(self, idx: int) -> dict:
+        """``key=`` for queue commands, so a refresh between drawing the row
+        and the click cannot move a different song."""
+        key_of = getattr(type(self.player), "_track_key", None)
+        if not callable(key_of) or not (0 <= idx < len(self.rows)):
+            return {}
+        track = self.rows[idx].get("track")
+        return {} if track is None else {"key": self.player._track_key(track)}
+
     def _move_queue_item(self, from_idx: int, to_idx: Optional[int]) -> bool:
         """Move one item in the backing player queue immediately."""
         try:
             move_cmd = getattr(type(self.player), "move_track", None)
             if callable(move_cmd):
-                result = self.player.move_track(from_idx, to_idx)
+                result = self.player.move_track(
+                    from_idx, to_idx, **self._row_identity(from_idx)
+                )
                 return result is not False
             with self.player._playlist_lock:
                 if 0 <= from_idx < len(self.player._queue):
@@ -453,7 +464,7 @@ class QueueView(QAbstractScrollArea):
         try:
             next_cmd = getattr(type(self.player), "move_track_to_next", None)
             if callable(next_cmd):
-                self.player.move_track_to_next(idx)
+                self.player.move_track_to_next(idx, **self._row_identity(idx))
             else:
                 with self.player._playlist_lock:
                     if 0 <= idx < len(self.player._queue):

@@ -227,6 +227,7 @@ class ScreenRolesMixin:
             ("_queue_view", None),
             ("_latest_view", None),
             ("_windowed_geometry", None),
+            ("_np_last_text", "(nothing)"),
         ):
             setattr(self, attr, val)
         self._fullscreen_screen = target

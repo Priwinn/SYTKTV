@@ -1,0 +1,4 @@
+[
+ {"kind": "lyricsfile", "name": "words, blank line and quoting", "input": {"text": "version: '1.0'\nmetadata:\n  title: X\nlines:\n- text: '사랑 해'\n  start_ms: 1000\n  end_ms: 2500\n  words:\n  - text: '사랑 '\n    start_ms: 1000\n  - text: 해\n    start_ms: 1800\n- text: ''\n  start_ms: 3000\n- text: \"It's you\"\n  start_ms: 8000\n"}, "expected": [[1, 2.5, "사랑 해", [[1, 1.8, "사랑"], [1.8, 2.5, "해"]]], [8, 14, "It's you", null]]},
+ {"kind": "lyricsfile", "name": "CRLF", "input": {"text": "version: '1.0'\r\nmetadata:\r\n  title: X\r\nlines:\r\n- text: '사랑 해'\r\n  start_ms: 1000\r\n  end_ms: 2500\r\n  words:\r\n  - text: '사랑 '\r\n    start_ms: 1000\r\n  - text: 해\r\n    start_ms: 1800\r\n- text: ''\r\n  start_ms: 3000\r\n- text: \"It's you\"\r\n  start_ms: 8000\r\n"}, "expected": [[1, 2.5, "사랑 해", [[1, 1.8, "사랑"], [1.8, 2.5, "해"]]], [8, 14, "It's you", null]]}
+]

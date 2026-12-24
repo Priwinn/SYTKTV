@@ -98,8 +98,9 @@ class WorkerMixin:
             self._set_progress(vid, "Downloading", 0.40)
             # Extension-mirrored deterministic selection (no racing):
             # LLM parse first (when keyed), then every source is fetched;
-            # the Auto choice per title is manual CC > accepted LRCLIB >
-            # ASR CC > Cohere ASR > low-confidence LRCLIB > none.
+            # the Auto choice per title is word-synced LRCLIB (<=1s) >
+            # ASR > manual CC > accepted LRCLIB > auto CC >
+            # low-confidence LRCLIB > none.
             self._set_progress(vid, "Lyrics", 0.42)
             llm = self._llm_parse_cached(track) if f._gemini_api_key() else None
             if llm and llm.get("language"):

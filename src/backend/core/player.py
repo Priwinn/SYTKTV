@@ -1,44 +1,25 @@
 """Extracted player-core mixin: lifecycle, queue access and public facade hooks."""
 
-import json
 import os
-import random
-import re
-import subprocess
-import sys
 import threading
-import time
-import webbrowser
-import ctypes
 from typing import Optional
 
-import pyautogui
-import pygetwindow as gw
-
-from backend.services import app_audio
 from backend.services.cohere_config import normalize_cohere_model
 from backend.services.separator_config import normalize_separator_preset
 from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
     _llm_correction_models,
     DEFAULT_LLM_CORRECT_MODEL,
-    _LEGACY_LLM_CORRECT_DEFAULT,
     _is_legacy_correction_default,
 )
 from backend.services.media_ids import spotify_track_id, youtube_video_id
 from backend.services.preprocess import PreprocessManager
-from backend.services.spotify_audio import (
-    _pause_spotify_playback,
-    _start_spotify_uri,
-)
-from backend.services.spotify_playlist import SpotifyPlaylist
-from backend.services.youtube_playlist import YouTubePlaylist
 from models import Track
 
 
 class PlayerCoreMixin:
 
 	def __init__(self):
+		self._init_playback_state()
 		self.youtube_tracks: list[Track] = []
 		self.spotify_tracks: list[Track] = []
 		self.all_tracks: list[Track] = []
@@ -46,7 +27,6 @@ class PlayerCoreMixin:
 		# Spotify tracks are then kept out of the queue (cached ones still play).
 		self._spotify_available: bool = True
 		self.played_tracks: list[Track] = []
-		self.current_browser_process: Optional[subprocess.Popen] = None
 		self.current_platform: Optional[str] = None
 
 		# Playlist refresh settings
@@ -82,12 +62,8 @@ class PlayerCoreMixin:
 		self._queue_added_counter: int = 0
 		# Next Up window handle (optional)
 		self._next_up_window = None
-		# Last browser window a tab was successfully focused in (tried first)
-		self._last_browser_window = None
-		# Extension position bridge (seek/pause/ended reports resync the
-		# autoplay watchdog when the user manipulates the YouTube UI
-		# directly instead of the SYTKTV UI)
-		self._bridge_lock = threading.Lock()
+		# Extension bridge: browser playback commands, and seek/pause/ended
+		# reports that resync the autoplay watchdog
 		self._position_bridge_server = None
 		# Remote preprocess cache role/settings (Advanced UI): off|server|client
 		self._remote_cache_url = os.getenv("SYTKTV_REMOTE_CACHE_URL", "").strip()
@@ -116,7 +92,10 @@ class PlayerCoreMixin:
 			os.getenv("SYTKTV_SEP_PRESET", "")
 		)
 		_llm_model_raw = os.getenv("SYTKTV_LLM_CORRECT_MODEL", "").strip()
-		if not _llm_model_raw or _is_legacy_correction_default(_llm_model_raw):
+		if not _llm_model_raw or (
+			_is_legacy_correction_default(_llm_model_raw)
+			and os.getenv("SYTKTV_LLM_CORRECT_MODEL_USER", "") != "1"
+		):
 			_chain = _llm_correction_models()
 			_llm_model_raw = _chain[0] if _chain else DEFAULT_LLM_CORRECT_MODEL
 		self._llm_correct_model = _llm_model_raw
@@ -136,6 +115,7 @@ class PlayerCoreMixin:
 		self._vr_live_harness = None
 		self._vr_live_cancel: Optional[threading.Event] = None
 		self._vr_live_lock = threading.Lock()
+		self._vr_start_pending = False
 		# Vocal mix level to restore when VR is turned back on
 		self._vr_last_mix: Optional[float] = None
 		# Per-app output routing state (SoundVolumeView)
@@ -155,19 +135,22 @@ class PlayerCoreMixin:
 		# Load persisted play counts and queue-addition order from disk if present
 		self._load_play_counts()
 		self._load_queue_added_order()
-		# Start the extension position bridge (loopback HTTP, best-effort:
-		# if the port is taken the extension simply keeps working standalone)
+		# Start the extension bridge (loopback HTTP; without it, e.g. if the
+		# port is taken, browser songs are skipped)
 		try:
 			from backend.services.position_bridge import start_position_bridge
 
 			self._position_bridge_server, _bridge_thread = start_position_bridge(self)
 		except Exception as e:
 			print(f"[bridge] failed to start: {e}")
+		if self._position_bridge_server is None:
+			self._browser_link.disabled = (
+				"Browser songs are off: port 8765 is in use (see console)"
+			)
 		# YouTube preprocess cache + mpv synced playback (optional path;
 		# any failure falls back to browser playback)
 		self._mpv_player = None
 		self._via_browser = False  # True only while a browser tab owns playback
-		self._mpv_generation = 0
 		self._mpv_last_vid = None
 		self._mpv_last_spid = None
 		self._preprocess = None
@@ -291,33 +274,6 @@ class PlayerCoreMixin:
 		)
 		return server
 
-	def shutdown(self):
-		"""Stop mpv playback and the preprocess worker/POT server (app exit)."""
-		try:
-			self._stop_mpv_player()
-		except Exception:
-			pass
-		# Safety: if a live desktop Spotify track was still marked playing,
-		# pause it before the process exits.
-		if getattr(self, "_spotify_playing", False):
-			pause = getattr(self, "_spotify_pause", None)
-			if callable(pause):
-				try:
-					pause()
-				except Exception:
-					pass
-		self._stop_remote_cache_server()
-		if getattr(self, "_spotify_capture", None) is not None:
-			try:
-				self._spotify_capture.shutdown()
-			except Exception:
-				pass
-		if getattr(self, "_preprocess", None) is not None:
-			try:
-				self._preprocess.stop()
-			except Exception:
-				pass
-
 	def start_menu_window(self):
 		"""Start the PySide6 Next Up window. Call
 		run_menu_window_event_loop() on the main thread after this returns."""
@@ -338,8 +294,6 @@ class PlayerCoreMixin:
 
 	def stop_menu_window(self):
 		"""Stop the Next Up (Menu) GUI window if running."""
-		self._restore_app_routing()
-		self.stop_vr_live_processing()
 		if self._next_up_window:
 			self._next_up_window.stop()
 			self._next_up_window = None
@@ -373,8 +327,9 @@ class PlayerCoreMixin:
 	def _cache_protected_ids(self):
 		"""IDs that cache eviction must not delete (current playback)."""
 		ids = set()
-		tr = getattr(self, "_current_track", None)
-		if tr is not None:
+		for tr in (getattr(self, "_current_track", None), getattr(self, "_loading_track", None)):
+			if tr is None:
+				continue
 			vid = youtube_video_id(getattr(tr, "url", "") or "")
 			if vid:
 				ids.add(str(vid))

@@ -7,6 +7,7 @@ words in the same shape as the local Cohere ASR path:
 (``speaker`` is omitted when the API did not return a speaker label).
 """
 
+import http.client
 import json
 import os
 import random
@@ -20,6 +21,8 @@ from backend.services.asr_config import GEMINI_TRANSCRIBE_MODEL
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 _GEMINI_UPLOAD_URL = "https://generativelanguage.googleapis.com/upload/v1beta/files"
 _RETRY_HTTP_CODES = {429, 500, 502, 503, 504}
+# Raised while reading a response, outside urllib's URLError wrapping.
+_TRANSIENT_ERRORS = (TimeoutError, ConnectionError, http.client.HTTPException)
 
 
 class GeminiTranscribeError(RuntimeError):
@@ -76,6 +79,12 @@ def _urlopen_json(url, data, headers, method, timeout, retries):
             raise last_error from exc
         except urllib.error.URLError as exc:
             last_error = GeminiTranscribeError(f"network error: {exc.reason}")
+            if attempt < retries:
+                _backoff_sleep(attempt)
+                continue
+            raise last_error from exc
+        except _TRANSIENT_ERRORS as exc:
+            last_error = GeminiTranscribeError(f"network error: {exc!r}")
             if attempt < retries:
                 _backoff_sleep(attempt)
                 continue
@@ -138,6 +147,12 @@ def _upload_audio(path, api_key, timeout=300, retries=3, mime=None):
             raise last_error from exc
         except urllib.error.URLError as exc:
             last_error = GeminiTranscribeError(f"network error: {exc.reason}")
+            if attempt < retries:
+                _backoff_sleep(attempt)
+                continue
+            raise last_error from exc
+        except _TRANSIENT_ERRORS as exc:
+            last_error = GeminiTranscribeError(f"network error: {exc!r}")
             if attempt < retries:
                 _backoff_sleep(attempt)
                 continue
@@ -249,7 +264,9 @@ def _parse_words(data):
             transcription = part.get("audioTranscription") or {}
             part_speaker = str(
                 transcription.get("speakerLabel")
+                or transcription.get("speaker_label")
                 or part.get("speakerLabel")
+                or part.get("speaker_label")
                 or ""
             ).strip()
             for item in transcription.get("words") or []:
@@ -271,7 +288,10 @@ def _parse_words(data):
                     "start": round(float(start), 3),
                     "end": round(float(end), 3),
                 }
-                speaker = str(item.get("speakerLabel") or part_speaker or "").strip()
+                speaker = str(
+                    item.get("speakerLabel") or item.get("speaker_label")
+                    or part_speaker or ""
+                ).strip()
                 if speaker:
                     word["speaker"] = speaker
                 words.append(word)

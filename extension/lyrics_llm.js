@@ -25,6 +25,9 @@
     "- if you cannot tell, make your best guess from context",
   ].join("\n");
 
+  // Title/language detection chain; same as backend.lyrics.parse.
+  const LLM_PARSE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
+
   function sanitizeApiKey(k) {
     let v = String(k || "").trim();
     while (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
@@ -115,9 +118,7 @@
     }
 
     if (apiKey) {
-      // Language/title detection model (matches the Python preprocess path).
-      const chain = ["gemini-3.5-flash-lite"];
-      for (const model of chain) {
+      for (const model of LLM_PARSE_MODELS) {
         const direct = await attempt(
           "https://generativelanguage.googleapis.com/v1beta/models/" +
             encodeURIComponent(model) +
@@ -146,5 +147,8 @@
     return null;
   }
 
-  Object.assign(S, { fetchLlmParse, llmParseCache, sanitizeApiKey });
+  Object.assign(S, {
+    fetchLlmParse, llmParseCache, sanitizeApiKey,
+    llmParsePrompt: LLM_PARSE_PROMPT, llmParseModels: LLM_PARSE_MODELS,
+  });
 })(globalThis);

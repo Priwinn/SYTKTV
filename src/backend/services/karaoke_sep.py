@@ -34,20 +34,15 @@ preprocessing fails and retries.
 
 Implementation lives in ``backend.services.separator``.
 """
+# ruff: noqa: F401  (re-exports for the facade's users)
 
 from backend.services.separator import (
     ENSEMBLE_WEIGHTS,
     KaraokeStreamSeparator,
-    _LIVE_ACTIVE_GRACE_SEC,
-    _REPO_SUBDIRS,
-    _USABLE,
     _active_ensemble_weights,
-    _ensure_weights,
     _lead_for_model,
-    _live_lock,
     _load_model,
     _mark_live_activity,
-    _model_dir,
     _models,
     _models_lock,
     _separate_file_impl,
@@ -61,11 +56,3 @@ __all__ = [
     "KaraokeStreamSeparator",
     "separate_file",
 ]
-
-
-def __getattr__(name):
-    if name in ("_live_last_call", "_background_paused"):
-        from backend.services.separator import coordination
-
-        return getattr(coordination, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

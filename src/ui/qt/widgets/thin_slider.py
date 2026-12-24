@@ -28,10 +28,6 @@ class ThinSlider(QSlider):
         self.valueChanged.connect(self.update)
         self.rangeChanged.connect(self.update)
 
-    def set_accent(self, color: str):
-        self._accent = QColor(color)
-        self.update()
-
     def _x_from_value(self, value) -> float:
         r = self._knob_d / 2.0
         span = max(0.0, float(self.width()) - self._knob_d)

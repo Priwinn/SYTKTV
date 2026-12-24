@@ -154,11 +154,6 @@ class PreprocessManager(
         self._thread.start()
         print("[preprocess] worker started", flush=True)
 
-    def wake(self):
-        if not self.get_enabled():
-            return
-        self._wake.set()
-
     def stop(self):
         self._stop.set()
         self._wake.set()

@@ -46,7 +46,7 @@ def _llm_parse(track, description=""):
     )
     _model, text = _gemini_client._gemini_json_generate(
         prompt,
-        models=[_config.DEFAULT_LLM_PARSE_MODEL, "gemini-3.8-flash"],
+        models=list(_config.LLM_PARSE_DEFAULT_CHAIN),
         max_output_tokens=1024,
         timeout=12,
         response_schema=_LLM_PARSE_SCHEMA,

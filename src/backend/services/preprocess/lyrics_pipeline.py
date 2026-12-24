@@ -11,6 +11,8 @@ import urllib.request
 
 from . import common
 
+_INSTRUMENTAL_TEXT = "\u266a Instrumental \u266a"
+
 
 class LyricsPipelineMixin:
     """Lyrics-fetching methods mixed into PreprocessManager."""
@@ -31,7 +33,13 @@ class LyricsPipelineMixin:
                 if duration_override is not None
                 else (getattr(track, "duration", 0) or 0)
             )
-            if result["kind"] == "synced":
+            instrumental = bool(result.get("instrumental"))
+            if instrumental:
+                lines = [{"start": 0.0, "end": duration or 600.0,
+                          "text": _INSTRUMENTAL_TEXT, "words": None}]
+            elif result.get("lines"):
+                lines = [dict(line) for line in result["lines"]]
+            elif result["kind"] == "synced":
                 lines = f._lrc_enhanced_lines(result["text"])
                 if lines is None:
                     lines = [
@@ -89,6 +97,7 @@ class LyricsPipelineMixin:
         duration = round(float(dur)) if dur else None
         pairs = f._lrclib_pairs(track.title or "", track.artist or "", llm)
         best = None  # (key, result_dict)
+        best_instrumental = None
         for pi, (t_name, a_name) in enumerate(pairs):
             if pi > 0:
                 time.sleep(0.35)
@@ -103,7 +112,9 @@ class LyricsPipelineMixin:
                 res = self._lrclib_record_result(rec)
                 if not res:
                     continue
-                if res["kind"] == "synced":
+                if res.get("lines"):
+                    texts = [line["text"] for line in res["lines"]]
+                elif res["kind"] == "synced":
                     texts = [t for _s, _e, t in f._lrc_to_events(res["text"], 0)]
                 else:
                     texts = [l.strip() for l in res["text"].splitlines() if l.strip()]
@@ -120,7 +131,8 @@ class LyricsPipelineMixin:
                 })
             accepts = [
                 x for x in ranked
-                if x["res"]["kind"] == "synced" and not x["miss"] and (x["diff"] is None or x["diff"] <= 10)
+                if x["res"]["kind"] == "synced" and not x["res"].get("instrumental")
+                and not x["miss"] and (x["diff"] is None or x["diff"] <= 10)
             ]
             accepts.sort(key=lambda x: (-x["score"], x["diff"] if x["diff"] is not None else 1e18))
             if accepts:
@@ -131,16 +143,44 @@ class LyricsPipelineMixin:
             for x in ranked:
                 key = (0 if x["res"]["kind"] == "synced" else 1, 1 if x["miss"] else 0,
                        -x["score"], x["diff"] if x["diff"] is not None else 9999)
-                if best is None or key < best[0]:
+                instrumental = bool(x["res"].get("instrumental"))
+                current = best_instrumental if instrumental else best
+                if current is None or key < current[0]:
                     out = dict(x["res"])
                     out["low"] = bool(x["miss"])
                     out["duration_diff"] = x["diff"]
-                    best = (key, out)
+                    if instrumental:
+                        best_instrumental = (key, out)
+                    else:
+                        best = (key, out)
+        # An "instrumental" record only beats real lyrics when it matches
+        # the title and those lyrics do not.
+        if best_instrumental and (
+            best is None or (best[1]["low"] and not best_instrumental[1]["low"])
+        ):
+            best = best_instrumental
         return best[1] if best else None
 
     def _lrclib_record_result(self, rec):
         f = common.facade()
+        if rec.get("instrumental"):
+            return {
+                "kind": "synced", "text": _INSTRUMENTAL_TEXT, "instrumental": True,
+                "word_sync": False,
+                "lines": [{"start": 0.0, "end": 600.0,
+                           "text": _INSTRUMENTAL_TEXT, "words": None}],
+            }
         synced = (rec.get("syncedLyrics") or "").strip()
+        # Word-synced records carry timings in lyricsfile (syncedLyrics is
+        # plain line LRC there).
+        if rec.get("hasWordSync") and rec.get("lyricsfile"):
+            lines = f._parse_lyricsfile(rec["lyricsfile"])
+            if lines:
+                return {
+                    "kind": "synced", "lines": lines,
+                    "text": synced or "\n".join(line["text"] for line in lines),
+                    "word_sync": any(line["words"] for line in lines),
+                }
         if synced and f._lrc_to_events(synced, 0):
             return {
                 "kind": "synced", "text": synced,
@@ -262,7 +302,7 @@ class LyricsPipelineMixin:
     @staticmethod
     def _lrc_reference_text(lrc_result, tmp):
         """Extract clean newline-joined plain lyrics from an accepted LRCLIB result."""
-        if not lrc_result or lrc_result.get("low"):
+        if not lrc_result or lrc_result.get("low") or lrc_result.get("instrumental"):
             return None
         try:
             lrc_path = os.path.join(tmp, "lines_lrc.json")

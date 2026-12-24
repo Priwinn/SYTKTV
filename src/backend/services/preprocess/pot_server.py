@@ -1,5 +1,6 @@
 """bgutil POT server lifecycle and Windows kill-on-close job helper."""
 
+import ctypes
 import glob
 import os
 import shutil
@@ -23,41 +24,118 @@ def _find_deno():
     return None
 
 
+# Win32 job object structures (winnt.h), with fixed-width types so their layout
+# can be checked on any platform.
+_DWORD = ctypes.c_uint32
+_SIZE_T = ctypes.c_size_t
+_HANDLE = ctypes.c_void_p
+_BOOL = ctypes.c_int32
+
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_POT_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+
+class _BasicLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", _DWORD),
+        ("MinimumWorkingSetSize", _SIZE_T),
+        ("MaximumWorkingSetSize", _SIZE_T),
+        ("ActiveProcessLimit", _DWORD),
+        ("Affinity", _SIZE_T),
+        ("PriorityClass", _DWORD),
+        ("SchedulingClass", _DWORD),
+    ]
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _ExtendedLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _BasicLimitInformation),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", _SIZE_T),
+        ("JobMemoryLimit", _SIZE_T),
+        ("PeakProcessMemoryUsed", _SIZE_T),
+        ("PeakJobMemoryUsed", _SIZE_T),
+    ]
+
+
+_job_failure_logged = False
+
+
+def _log_job_failure(reason):
+    global _job_failure_logged
+    if not _job_failure_logged:
+        _job_failure_logged = True
+        print(
+            f"[preprocess] POT server job object unavailable ({reason}); "
+            "the server may outlive a crash",
+            flush=True,
+        )
+
+
+def _win32_error(call):
+    last = getattr(ctypes, "get_last_error", None)
+    return f"{call} failed, error {last() if last else 'unknown'}"
+
+
+def _load_kernel32():
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for name, restype, argtypes in (
+        ("CreateJobObjectW", _HANDLE, [ctypes.c_void_p, ctypes.c_wchar_p]),
+        ("SetInformationJobObject", _BOOL,
+         [_HANDLE, ctypes.c_int, ctypes.c_void_p, _DWORD]),
+        ("AssignProcessToJobObject", _BOOL, [_HANDLE, _HANDLE]),
+        ("CloseHandle", _BOOL, [_HANDLE]),
+    ):
+        function = getattr(k32, name)
+        function.restype = restype
+        function.argtypes = argtypes
+    return k32
+
+
 class _KillOnCloseJob:
     """Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (best effort)."""
 
-    def __init__(self):
+    def __init__(self, kernel32=None):
         self.handle = None
+        if kernel32 is None and os.name != "nt":
+            return
         try:
-            import ctypes
-
-            class BASIC_LIMIT(ctypes.Structure):
-                _fields_ = [
-                    ("PerProcessUserTime", ctypes.c_int64),
-                    ("PerJobUserTime", ctypes.c_int64),
-                    ("LimitFlags", ctypes.c_ulong),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", ctypes.c_ulong),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", ctypes.c_ulong),
-                    ("SchedulingClass", ctypes.c_ulong),
-                ]
-
-            k32 = ctypes.windll.kernel32
-            k32.CreateJobObjectW.restype = ctypes.c_void_p
+            k32 = kernel32 or _load_kernel32()
             job = k32.CreateJobObjectW(None, None)
             if not job:
+                _log_job_failure(_win32_error("CreateJobObjectW"))
                 return
-            info = BASIC_LIMIT()
-            info.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not k32.SetInformationJobObject(job, 2, ctypes.byref(info), ctypes.sizeof(info)):
+            info = _ExtendedLimitInformation()
+            info.BasicLimitInformation.LimitFlags = (
+                _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            )
+            if not k32.SetInformationJobObject(
+                job,
+                _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            ):
+                _log_job_failure(_win32_error("SetInformationJobObject"))
                 k32.CloseHandle(job)
                 return
             self.handle = job
             self._k32 = k32
-        except Exception:
-            self.handle = None
+        except Exception as e:
+            _log_job_failure(e)
 
     def assign(self, popen):
         if not self.handle:
@@ -66,9 +144,12 @@ class _KillOnCloseJob:
             h = getattr(popen, "_handle", None)
             if not h:
                 return False
-            return bool(self._k32.AssignProcessToJobObject(self.handle, h))
-        except Exception:
-            return False
+            if self._k32.AssignProcessToJobObject(self.handle, h):
+                return True
+            _log_job_failure(_win32_error("AssignProcessToJobObject"))
+        except Exception as e:
+            _log_job_failure(e)
+        return False
 
     def close(self):
         if self.handle:
@@ -104,6 +185,24 @@ class PotServerMixin:
                 return cand
         return None
 
+    def _close_pot_log(self):
+        if self._pot_log:
+            try:
+                self._pot_log.close()
+            except Exception:
+                pass
+            self._pot_log = None
+
+    def _open_pot_log(self):
+        """(Re)open the server log, starting it over once it has grown large."""
+        self._close_pot_log()
+        path = os.path.join(self.root, "pot_server.log")
+        try:
+            too_big = os.path.getsize(path) > _POT_LOG_MAX_BYTES
+        except OSError:
+            too_big = False
+        self._pot_log = open(path, "wb" if too_big else "ab")
+
     def ensure_pot_server(self):
         """Reuse a responding server, else spawn our own (owned, job-killed)."""
         if self._pot_responding():
@@ -122,7 +221,7 @@ class PotServerMixin:
             print("[preprocess] POT server unavailable (deno or bgutil server not found)", flush=True)
             return False
         try:
-            self._pot_log = open(os.path.join(self.root, "pot_server.log"), "ab")
+            self._open_pot_log()
             self._pot_proc = subprocess.Popen(
                 [deno, "run", "--allow-env", "--allow-net", "--allow-ffi=.", "--allow-read=.", "../src/main.ts"],
                 cwd=node_modules,
@@ -148,12 +247,7 @@ class PotServerMixin:
         return False
 
     def stop_pot_server(self):
-        if self._pot_log:
-            try:
-                self._pot_log.close()
-            except Exception:
-                pass
-            self._pot_log = None
+        self._close_pot_log()
         if self._pot_owned and self._pot_proc:
             try:
                 self._pot_proc.terminate()

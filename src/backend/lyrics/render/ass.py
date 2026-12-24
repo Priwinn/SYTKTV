@@ -1,7 +1,7 @@
 """ASS subtitle event generation, dialogue formatting and file writing."""
 import math
 
-from backend.lyrics.diarization import line_speaker, word_speaker
+from backend.lyrics.diarization import line_speaker
 from backend.lyrics.render.fonts import _font_spec, _line_font_key, _text_width
 from backend.lyrics.render.lines import (
     _despace_cjk_text,
@@ -31,10 +31,11 @@ _LATIN_SIZE_OFFSET = -4  # pt vs CJK at same scale (Latin-script lines a bit sma
 _ASS_PLAY_Y = 720
 
 def _ass_time(sec):
-    h = int(sec // 3600)
-    m = int((sec % 3600) // 60)
-    s = int(sec % 60)
-    cs = int(round((sec - int(sec)) * 100))
+    # Round once so 1.996s carries to 2.00 instead of printing "1.100".
+    total_cs = int(round(max(0.0, float(sec)) * 100))
+    s, cs = divmod(total_cs, 100)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 def _contains_cjk(text):
@@ -69,7 +70,6 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
     avail_w = max(200, int(play_w) - 80)
     fs_main = max(10, int(round(52 * scale)))
     ruby_fs = max(10, int(round((_RUBY_FS_ZH if script_family == "zh" else _RUBY_FS) * scale)))
-    ruby_dy = int(round(56 * scale))
     y_bottom = _ASS_PLAY_Y - _ASS_BASE_MARGIN_V
     slot_gap = max(6, int(round(10 * scale)))
     # Slot Y positions are dynamic (below, after line_fs): fixed pitch
@@ -320,12 +320,11 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
             ))
             continue
         # Current segment: held through the gap until the next line
-        # starts (capped +4s for word-timed lines, mirroring the
+        # starts (capped +4s past the line end, mirroring the
         # extension's display-window blanking); scrolls up from the
         # bottom slot over the first 350ms (mode >= 2, not first line).
         seg_end = float(lines[i + 1]["start"]) if i + 1 < n else end
-        if line.get("words"):
-            seg_end = min(seg_end, end + 4.0)
+        seg_end = min(seg_end, end + 4.0)
         seg_end = max(seg_end, end, start + 0.5)
         if zh_schedules and zh_schedules[i] and ruby_per_line[i]:
             _zt, _zs = zh_schedules[i]

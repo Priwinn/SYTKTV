@@ -262,7 +262,7 @@ class SpotifyRemoteCacheTests(unittest.TestCase):
         self.assertIn("sptrack1", entries)
         manifest = client.get_entry("sptrack1", kind="spotify")
         names = {f["name"] for f in manifest["files"]}
-        self.assertTrue({"raw.wav", "vocals.wav", "instrumental.wav", "meta.json"} <= names)
+        self.assertTrue({"vocals.wav", "instrumental.wav", "meta.json"} <= names)
 
         os.environ["SYTKTV_REMOTE_CACHE_URL"] = url
         os.environ["SYTKTV_REMOTE_CACHE_TOKEN"] = "secret"
@@ -276,9 +276,9 @@ class SpotifyRemoteCacheTests(unittest.TestCase):
         try:
             self.assertTrue(local_mgr.is_cached("sptrack1"))
             self.assertNotIn("sptrack1", local_mgr.ready_ids())
-            self.assertFalse(os.path.exists(os.path.join(self.local_root, "sptrack1", "raw.wav")))
+            self.assertFalse(os.path.exists(os.path.join(self.local_root, "sptrack1")))
             self.assertTrue(local_mgr.ensure_local("sptrack1"))
-            self.assertTrue(os.path.isfile(os.path.join(self.local_root, "sptrack1", "raw.wav")))
+            self.assertTrue(os.path.isfile(os.path.join(self.local_root, "sptrack1", "vocals.wav")))
             self.assertTrue(local_mgr.is_cached("sptrack1"))
             local_mgr.mark_played("sptrack1")
             meta = self.remote_mgr._cache_meta("sptrack1")

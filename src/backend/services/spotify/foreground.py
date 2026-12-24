@@ -8,6 +8,7 @@ import time
 from typing import Optional
 
 from backend.services.media_ids import spotify_track_id
+from backend.services.spotify.cache import capture_length_problem
 from backend.services.spotify.compat import legacy_symbol
 from backend.services.spotify.constants import MIN_PEAK, MIN_RECORD_SEC
 from backend.services.spotify.session import SpotifyCaptureSession
@@ -87,6 +88,15 @@ class ForegroundMixin:
             self.resume_background("foreground")
             return False
 
+    def invalidate_active(self, reason: str) -> bool:
+        """Mark the active foreground capture as damaged (pause, seek) so
+        stop_track discards it. False when nothing is being captured."""
+        with self._lock:
+            if self._active is None:
+                return False
+            self._active.setdefault("invalid_reason", str(reason))
+        return True
+
     def stop_track(self, reason: str = "stop", process: bool = True, discard: bool = False):
         with self._lock:
             active = self._active
@@ -107,20 +117,31 @@ class ForegroundMixin:
         tmpdir = active["tmpdir"]
         seconds = float(stats.get("seconds", 0.0) or 0.0)
         peak = float(stats.get("peak", 0.0) or 0.0)
+        # Skipped part-way: even before trimming there is not enough audio.
+        # No cooldown, so background prefetch can capture the whole track.
+        incomplete = (
+            capture_length_problem(seconds, active["duration"]) == "too short"
+        )
         if (
             discard
             or not process
             or seconds < MIN_RECORD_SEC
             or peak < MIN_PEAK
+            or incomplete
+            or active.get("invalid_reason")
         ):
             shutil.rmtree(tmpdir, ignore_errors=True)
             why = "discarded"
-            if not discard and not process:
+            if not discard and active.get("invalid_reason"):
+                why = f"damaged ({active['invalid_reason']})"
+            elif not discard and not process:
                 why = "not processed"
             elif not discard and process and seconds < MIN_RECORD_SEC:
                 why = f"too short ({seconds:.1f}s)"
             elif not discard and process and peak < MIN_PEAK:
                 why = "silent"
+            elif not discard and incomplete:
+                why = f"incomplete (track is {float(active['duration']):.1f}s)"
             self.log(
                 f"[spotify-capture] stopped '{active['title']}' ({reason}): "
                 f"{seconds:.1f}s peak={peak:.4f} -> {why}"

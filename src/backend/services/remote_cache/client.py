@@ -83,7 +83,7 @@ class RemoteCacheClient:
         data = self._request_json("GET", f"{prefix}/entries", timeout=timeout)
         entries = data.get("entries") if isinstance(data, dict) else None
         if not isinstance(entries, dict):
-            return {}
+            raise RemoteCacheError("malformed entry listing from remote cache")
         return entries
 
     def get_entry(self, vid, timeout=None, kind="preprocess"):

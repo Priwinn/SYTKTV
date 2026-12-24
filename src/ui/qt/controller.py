@@ -6,7 +6,6 @@ import os
 import threading
 from typing import Optional
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton
 
@@ -72,8 +71,7 @@ class MenuControllerMixin:
 
     def _next_track(self):
         try:
-            self.player._play_next_from_queue()
-            self.player.update_menu_file()
+            self.player.request_next()
         except Exception as e:
             _report("Play next track failed", e)
 
@@ -357,24 +355,10 @@ class MenuControllerMixin:
 
     def _quit_app(self):
         try:
-            try:
-                self.player.save_ui_config()
-            except Exception:
-                pass
-            self.player.stop_current(wait_after=False)
-            try:
-                self.player.shutdown()
-            except Exception:
-                pass
-            self.player.stop_auto_refresh()
-            self.player.stop_menu_window()
-            os._exit(0)
+            self.stop()
         except Exception as e:
             _report("Quit app failed", e)
-            try:
-                self.stop()
-            except Exception:
-                pass
+        os._exit(0)
 
     def _on_close(self):
         if not self._stopping:

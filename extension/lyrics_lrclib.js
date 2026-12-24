@@ -32,7 +32,7 @@
   // ---- LRCLIB ----
   function lrclibToResult(data) {
     if (!data) return null;
-    if (data.instrumental) return { synced: true, lines: [[0, "♪ Instrumental ♪"]], source: "lrclib" };
+    if (data.instrumental) return { synced: true, lines: [[0, "♪ Instrumental ♪"]], source: "lrclib", instrumental: true };
     // Word-synced records carry timings in lyricsfile (syncedLyrics is
     // plain line LRC there); other records may embed <mm:ss.xx> word tags.
     if (data.hasWordSync && data.lyricsfile) {
@@ -63,6 +63,7 @@
       (meta.llmParsed && meta.llmParsed.language) || detectSongLanguage((meta.title || "") + " " + (meta.artist || ""))[0] || ""
     );
     let best = null;
+    let bestInstrumental = null;
     // Fallback rank: synced > title/lang match > original-title score >
     // closest duration (duration alone lets wrong short clips beat the
     // correct full song on trailers/edits whose length differs).
@@ -106,14 +107,22 @@
         });
       }
       const accept = ranked
-        .filter((x) => x.res.synced && !x.miss && (x.diff == null || x.diff <= 10))
+        .filter((x) => x.res.synced && !x.res.instrumental && !x.miss && (x.diff == null || x.diff <= 10))
         // Tiebreak on original-title similarity first, then duration.
         .sort((a, b) => (b.score - a.score) || ((a.diff == null ? 1e9 : a.diff) - (b.diff == null ? 1e9 : b.diff)))[0];
       if (accept) return accept.res;
       for (const x of ranked) {
         const key = keyOf(x);
-        if (!best || keyLess(key, best.key) < 0) best = { res: x.res, key };
+        const current = x.res.instrumental ? bestInstrumental : best;
+        if (current && keyLess(key, current.key) >= 0) continue;
+        if (x.res.instrumental) bestInstrumental = { res: x.res, key };
+        else best = { res: x.res, key };
       }
+    }
+    // An "instrumental" record only beats real lyrics when it matches the
+    // title and those lyrics do not.
+    if (bestInstrumental && (!best || (best.key[1] === 1 && bestInstrumental.key[1] === 0))) {
+      best = bestInstrumental;
     }
     if (!best) return null;
     // Fallback whose title never matched any query is probably the wrong

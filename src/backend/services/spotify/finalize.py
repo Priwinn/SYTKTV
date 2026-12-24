@@ -11,8 +11,10 @@ import time
 import numpy as np
 import soundfile as sf
 
+from backend.services.spotify.cache import capture_length_problem
 from backend.services.spotify.constants import (
     CAPTURE_SR,
+    MAX_BG_LENGTH_REJECTS,
     MIN_PROCESS_SEC,
     MODEL_SR,
 )
@@ -116,7 +118,6 @@ class FinalizeMixin:
                 data = np.concatenate([data[:-seam], mixed, piece[seam:]], axis=0)
             else:
                 data = np.concatenate([data, piece], axis=0)
-        sr = CAPTURE_SR
 
         # Trim digital silence / capture pre-roll (relative threshold, 0.1s pad).
         peak = float(np.max(np.abs(data))) if data.size else 0.0
@@ -134,6 +135,33 @@ class FinalizeMixin:
                 except Exception:
                     pass
             data = data[first:last]
+
+        # Checked on the stitched, trimmed result and before the expensive
+        # stages. Skips leave it short; a pause or rewind leaves it long.
+        length = len(data) / float(CAPTURE_SR)
+        duration = job.get("expected_duration") or job.get("duration")
+        problem = capture_length_problem(length, duration)
+        if problem:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            # Cooldown for background captures only, so they do not loop; a
+            # rejected foreground track may be prefetched straight away.
+            rejects = 0
+            if job.get("background"):
+                sid = str(job["track_id"])
+                with self._lock:
+                    self._bg_failed[sid] = time.time()
+                    rejects = self._bg_length_rejects.get(sid, 0) + 1
+                    self._bg_length_rejects[sid] = rejects
+            self.log(
+                f"[spotify-capture] skipped '{title}': recording {problem} "
+                f"({length:.1f}s of {float(duration):.1f}s)"
+            )
+            if rejects == MAX_BG_LENGTH_REJECTS:
+                self.log(
+                    f"[spotify-capture] not prefetching '{title}' again this "
+                    f"session after {rejects} rejected captures"
+                )
+            return
 
         from scipy.signal import resample_poly
 
@@ -239,6 +267,12 @@ class FinalizeMixin:
             except Exception as exc:
                 self.log(f"[spotify-capture] lyrics failed for '{title}': {exc}")
 
+        # Separation and ASR (which reads it) are done; nothing else does.
+        try:
+            os.remove(raw_path)
+        except OSError:
+            pass  # removed by the next startup scan
+
         peak_amp = float(np.max(np.abs(data44))) if data44.size else 0.0
         capture_stats = dict(job.get("stats", {}) or {})
         capture_stats["seconds"] = round(recorded_frames / float(CAPTURE_SR), 3)
@@ -300,7 +334,7 @@ class FinalizeMixin:
                 pass
         self.log(
             f"[spotify-capture] cached '{title}': {seconds44:.1f}s "
-            f"raw+vocals+instrumental+video={bool(video_ok)} "
+            f"vocals+instrumental+video={bool(video_ok)} "
             f"lyrics={meta.get('selected_source', 'none')} -> {final_dir}"
         )
         try:
