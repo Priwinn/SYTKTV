@@ -417,8 +417,11 @@ class RemoteMirrorMixin:
         evicted = resp.get("evicted") if isinstance(resp, dict) else None
         if not isinstance(evicted, list):
             evicted = []
+        protected = self._protected_ids() if evicted else ()
         for ev in evicted:
             ev = str(ev)
+            if ev in protected:
+                continue  # about to play; later listings remove it
             with self._remote_lock:
                 self._remote_entries.pop(ev, None)
                 self._remote_missing.pop(ev, None)

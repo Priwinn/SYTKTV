@@ -127,6 +127,17 @@ class MissingEntryTests(_MirrorCase):
         self.mgr.mark_played("another")
         self.assertFalse(os.path.isdir(self.entry))
 
+    def test_eviction_spares_a_protected_song_until_it_has_played(self):
+        self._listings({VID: {}})
+        protected = {VID}
+        self.mgr._protected_provider = lambda: protected
+        self.mgr._remote.mark_played.return_value = {"evicted": [VID]}
+        self.mgr.mark_played("another")
+        self.assertTrue(os.path.isdir(self.entry))
+        protected.clear()
+        self._listings(*[{"other": {}}] * self.mgr._MISSING_CONFIRMATIONS)
+        self.assertFalse(os.path.isdir(self.entry))
+
 
 class FullMirrorLogTests(_MirrorCase):
     def test_full_cache_is_reported_once_until_room_returns(self):
