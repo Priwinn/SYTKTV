@@ -29,6 +29,8 @@ def _pause_spotify_compat():
 class SpotifyApiMixin:
 
 	_AUTH_RETRY_SEC = 60.0
+	# Rate limited or server error: no login check before this time.monotonic()
+	_spotify_retry_at = 0.0
 
 	def __init__(self):
 		super().__init__()
@@ -117,6 +119,7 @@ class SpotifyApiMixin:
 		self._spotify_oauth_manager = None
 		self._spotify_auth_failed = False
 		self._spotify_auth_retried = False
+		self._spotify_retry_at = 0.0
 		self._spotify_device_id = os.getenv("SPOTIFY_DEVICE_ID", "").strip()
 		if not clear_token:
 			return
@@ -132,10 +135,18 @@ class SpotifyApiMixin:
 		after a cooldown, and changing the credentials resets it.
 
 		Network errors (timeout/offline) are transient: drop the client so the
-		next request rebuilds it, but do not disable Spotify."""
+		next request rebuilds it, but do not disable Spotify. The same goes
+		for rate limits (429) and server errors, after the wait they ask for."""
 		self._spotify_api = None
 		if isinstance(exc, requests.exceptions.RequestException):
 			print(f"   [DEBUG] Spotify network error (will retry): {exc}")
+			return
+		status = getattr(exc, "http_status", None) or 0
+		if status == 429 or status >= 500:
+			wait = retry_after_seconds(exc, default=self._AUTH_RETRY_SEC)
+			self._spotify_retry_at = time.monotonic() + wait
+			self._spotify_auth_retried = False  # this was not a login failure
+			print(f"   [DEBUG] Spotify unavailable, retrying in {wait:.0f}s: {exc}")
 			return
 		self._spotify_oauth_manager = None
 		if not self._spotify_auth_failed:
@@ -161,6 +172,8 @@ class SpotifyApiMixin:
 		with self._spotify_auth_lock:
 			if self._spotify_api is not None:
 				return self._spotify_api
+			if time.monotonic() < self._spotify_retry_at:
+				return None
 			retrying = self._spotify_auth_failed
 			if retrying:
 				if not self._spotify_auth_retry_due():

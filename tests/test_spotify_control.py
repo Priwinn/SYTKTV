@@ -131,12 +131,13 @@ class AuthTests(unittest.TestCase):
         p._build_spotify_oauth_manager = lambda: self.manager
         self.calls = []
         self.fail = True
+        self.error = RuntimeError("auth")
 
         def client(**kwargs):
             def current_user():
                 self.calls.append(1)
                 if self.fail:
-                    raise RuntimeError("auth")
+                    raise self.error
             return SimpleNamespace(current_user=current_user)
 
         patcher = mock.patch.object(spotify_api.spotipy, "Spotify", client)
@@ -156,6 +157,37 @@ class AuthTests(unittest.TestCase):
         self.cool_down()
         self.assertIsNone(p._get_spotify_api())
         self.assertEqual(len(self.calls), 2)
+
+    def test_rate_limits_and_server_errors_are_temporary(self):
+        p = self.player
+        for status, headers, wait in (
+            (429, {"Retry-After": "30000"}, 30000), (503, None, 60),
+        ):
+            with self.subTest(status=status), mock.patch.object(
+                spotify_api, "time", SimpleNamespace(monotonic=lambda: self.now)
+            ):
+                self.now = 1000.0
+                self.calls.clear()
+                self.fail = True
+                self.error = SpotifyException(status, -1, "busy", headers=headers)
+                p.reset_spotify_auth(False)
+                for expected_calls in (1, 2, 3):  # more than one retry
+                    self.assertIsNone(p._get_spotify_api())
+                    self.now += wait - 1
+                    self.assertIsNone(p._get_spotify_api())
+                    self.assertEqual(len(self.calls), expected_calls)
+                    self.now += 2
+                self.fail = False
+                self.assertIsNotNone(p._get_spotify_api())
+
+    def test_rate_limit_keeps_the_single_login_retry(self):
+        p = self.player
+        p._get_spotify_api()
+        self.cool_down()
+        self.error = SpotifyException(429, -1, "busy", headers={"Retry-After": "0"})
+        self.assertIsNone(p._get_spotify_api())
+        self.fail = False
+        self.assertIsNotNone(p._get_spotify_api())
 
     def test_retry_never_reopens_the_login_page(self):
         p = self.player
