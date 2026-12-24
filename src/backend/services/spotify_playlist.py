@@ -126,16 +126,38 @@ class SpotifyPlaylist:
         print(f"[spotify] /{endpoint} failed for this playlist; using /{other}")
         return page
 
+    def _page_changed(self, sp, playlist_id: str, url: Optional[str],
+                      etag: str) -> bool:
+        """Ask for one loaded page again (no ``url``: the first page)."""
+        try:
+            if url:
+                self._if_changed(etag, sp.next, {"next": url})
+            else:
+                self._request_page(sp, playlist_id, self._endpoint, etag)
+        except _NotModified:
+            return False
+        except Exception as error:
+            if not _not_served(error):
+                raise
+        return True
+
     def _changed_first_page(self, sp, playlist_id: str):
         """First page, or _NotModified after one request for the last page."""
         if not (self._last_etag and self._last_url):
             return self._first_page(sp, playlist_id, self._last_etag)
-        try:
-            self._if_changed(self._last_etag, sp.next, {"next": self._last_url})
-        except Exception as error:
-            if not _not_served(error):
-                raise
+        if not self._page_changed(
+            sp, playlist_id, self._last_url, self._last_etag
+        ):
+            raise _NotModified
         return self._first_page(sp, playlist_id)
+
+    def _loaded_in_one_state(self, sp, playlist_id: str, pages) -> bool:
+        """Whether no edit came between the requests of a load. Such an edit
+        can leave an earlier page out of date while the last one is current."""
+        return all(etag for _, etag in pages) and not any(
+            self._page_changed(sp, playlist_id, url, etag)
+            for url, etag in pages[:-1]
+        )
 
     def fetch_tracks(self, quiet: bool = False) -> list[Track]:
         """Fetch tracks from the playlist using Spotipy."""
@@ -166,7 +188,7 @@ class SpotifyPlaylist:
                 results = self._changed_first_page(sp, playlist_id)
             except _NotModified:
                 return list(self.tracks)
-            last_etag, last_url = self._http.etag, None
+            pages = [(None, self._http.etag)]  # (URL, ETag) of each page
 
             tracks: list[Track] = []
             failed_users: set[str] = set()  # look each user up once per refresh
@@ -217,14 +239,17 @@ class SpotifyPlaylist:
                         )
 
                 if results["next"]:
-                    last_url = results["next"]
+                    url = results["next"]
                     results = sp.next(results)
-                    last_etag = self._http.etag
+                    pages.append((url, self._http.etag))
                 else:
                     results = None
 
+            last_url, last_etag = pages[-1]
+            if not self._loaded_in_one_state(sp, playlist_id, pages):
+                last_etag = None  # the next refresh loads it all again
             self.tracks = tracks
-            self._last_etag, self._last_url = last_etag, last_url
+            self._last_url, self._last_etag = last_url, last_etag
             if not quiet:
                 print(f"✓ Loaded {len(tracks)} tracks from Spotify playlist")
             return tracks

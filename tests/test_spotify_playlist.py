@@ -166,6 +166,7 @@ class FakeSpotify(requests.adapters.BaseAdapter):
         self.log = []  # (endpoint, offset, status) of every request
         self.status = {}  # endpoint -> error status to answer
         self.etags = True
+        self.after_next = None  # called once, after the next answer
 
     def send(self, request, **kwargs):
         url = urlparse(request.url)
@@ -193,6 +194,9 @@ class FakeSpotify(requests.adapters.BaseAdapter):
                 response.status_code, body = 304, b""
         response.raw = io.BytesIO(body)
         self.log.append((endpoint, offset, response.status_code))
+        if self.after_next:
+            action, self.after_next = self.after_next, None
+            action()
         return response
 
     def close(self):
@@ -255,7 +259,7 @@ class PlaylistCheckTests(unittest.TestCase):
             titles, log = self.refresh()
             self.assertEqual(titles, self.names)
             self.assertEqual(log[1:3], [("items", 0, 200), ("items", 100, 200)])
-            self.assert_unchanged(log[-1][1])
+            self.assert_unchanged((len(self.names) - 1) // 100 * 100)
 
     def test_growing_past_one_page_and_back(self):
         self.load(100)
@@ -266,6 +270,19 @@ class PlaylistCheckTests(unittest.TestCase):
         self.names.pop()
         self.assertEqual(self.refresh()[0], self.names)
         self.assert_unchanged(0)
+
+    def test_edit_between_two_pages_of_a_load_is_corrected_next_time(self):
+        for edit in (
+            lambda: (self.names.pop(3), self.names.append("swapped in")),
+            lambda: self.names.pop(3),
+            lambda: self.names.__delitem__(slice(67, None)),
+        ):
+            with self.subTest():
+                self.load(250)
+                self.playlist._last_etag = None  # the next refresh loads it all
+                self.spotify.after_next = edit
+                self.refresh()
+                self.assertEqual(self.refresh()[0], self.names)
 
     def test_without_etags_every_refresh_is_a_complete_load(self):
         self.load(67)
