@@ -197,3 +197,6 @@ data/
 _tmp_diffq/
 *.tmp
 preprocess_offsets.json
+
+# Personal Claude Code instructions
+CLAUDE.local.md
