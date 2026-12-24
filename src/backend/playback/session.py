@@ -478,5 +478,8 @@ class PlaybackSessionMixin:
 
 	def _emergency_cleanup(self):
 		pause = getattr(self, "_spotify_pause", None) if self._spotify_playing else None
-		steps = [self._restore_app_routing, self._stop_mpv_player, pause]
+		steps = [
+			getattr(self._spotify_capture, "_restore_spotify", None),
+			self._restore_app_routing, self._stop_mpv_player, pause,
+		]
 		self._run_steps(*[step for step in steps if step is not None])

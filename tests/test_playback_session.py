@@ -309,7 +309,9 @@ class ShutdownTests(_Case):
     def test_shutdown_returns_when_a_command_hangs(self):
         p = self.player(yt("y"))
         restored = []
-        p._restore_app_routing = lambda: restored.append(1)
+        p._spotify_capture = mock.Mock()
+        p._spotify_capture._restore_spotify = lambda: restored.append("capture")
+        p._restore_app_routing = lambda: restored.append("vr")
         release, entered = threading.Event(), threading.Event()
         self.addCleanup(release.set)
         p._playback_worker().submit("hang", lambda: (entered.set(), release.wait(30)))
@@ -317,7 +319,7 @@ class ShutdownTests(_Case):
         started = time.monotonic()
         p.shutdown(timeout=0.2)
         self.assertLess(time.monotonic() - started, 3)
-        self.assertEqual(restored, [1])
+        self.assertEqual(restored, ["capture", "vr"])
 
 
 if __name__ == "__main__":
