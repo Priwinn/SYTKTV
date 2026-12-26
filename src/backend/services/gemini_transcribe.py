@@ -29,6 +29,10 @@ class GeminiTranscribeError(RuntimeError):
     """Raised when Gemini Transcribe 1 cannot produce a timestamped transcript."""
 
 
+class GeminiNoWordsError(GeminiTranscribeError):
+    """Raised when Gemini answered, but without any timestamped words."""
+
+
 def _api_key(api_key=None):
     if api_key:
         return str(api_key).strip()
@@ -361,7 +365,7 @@ def transcribe_words(
         )
         words = _parse_words(data)
         if not words:
-            raise GeminiTranscribeError("no timestamped words returned")
+            raise GeminiNoWordsError("no timestamped words returned")
         if _has_collapsed_timing(words) and not allow_collapsed:
             raise GeminiTranscribeError("collapsed word timestamps returned")
         return words

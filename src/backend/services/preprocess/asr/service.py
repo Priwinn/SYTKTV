@@ -5,9 +5,11 @@ import os
 import threading
 import time
 
+from backend.services.asr_config import COHERE_MODEL_2
+
 from .. import common
 from . import cohere, gemini
-from .base import extract_asr_wav
+from .base import extract_asr_wav, wav_seconds
 
 
 class _AsyncAsrHandle:
@@ -224,52 +226,108 @@ class AsrServiceMixin:
         """Whole-file ASR with word timestamps (mixed audio).
 
         Uses the ASR model selected in Advanced / SYTKTV_COHERE_MODEL:
-        Cohere 2, Cohere 2 Nano, or Gemini Transcribe 1. Gemini Transcribe 1
-        requests speaker diarization (words carry optional ``speaker`` labels);
-        if it fails, no local Cohere fallback is attempted and the ASR stage is
-        treated as unavailable. Uses video.mp4 by default or audio_path for
-        audio-only entries
-        (Spotify cable captures). Serialized by _asr_lock so YouTube and
-        Spotify workers don't run ASR concurrently.
+        Cohere 2, Cohere 2 Nano, or Gemini Transcribe 1. Uses video.mp4 by
+        default or audio_path for audio-only entries (Spotify cable captures).
+        Serialized by _asr_lock so YouTube and Spotify workers don't run ASR
+        concurrently.
         """
+        f = common.facade()
+        mid = f.normalize_cohere_model(os.getenv("SYTKTV_COHERE_MODEL", ""))
+        if mid == f.GEMINI_TRANSCRIBE_MODEL:
+            return self._transcribe_gemini(track, tmp, audio_path, song_prefs)
         wav = extract_asr_wav(audio_path, tmp)
         try:
-            f = common.facade()
-            mid = f.normalize_cohere_model(os.getenv("SYTKTV_COHERE_MODEL", ""))
-            if mid == f.GEMINI_TRANSCRIBE_MODEL:
-                # Gemini Transcribe 1 only: failures propagate to _begin_asr
-                # (reported as ASR unavailable); do not load Cohere as fallback.
-                return gemini.transcribe_with_gemini(wav, song_prefs, self._asr_lock)
-
-            hf_home = os.environ.setdefault(
-                "HF_HOME", os.path.join(common._REPO_ROOT, "data", "hf_cache")
-            )
-            hf_hub = os.path.join(hf_home, "hub")
-
-            import torch
-            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
-            from backend.services.gpu_queue import gpu_slot
-
-            try:
-                from backend.services.karaoke_sep import _wait_for_live_idle
-
-                _wait_for_live_idle()
-            except Exception:
-                pass
-            with self._asr_lock:
-                with gpu_slot("cohere-asr"):
-                    model, proc = cohere.ensure_cohere_model(
-                        self, mid, torch, hf_hub,
-                        AutoModelForSpeechSeq2Seq, AutoProcessor,
-                    )
-                    device = "cuda" if torch.cuda.is_available() else "cpu"
-                    model = model.to(device)
-                    raw_inputs = proc.apply_transcription_request(wav, language=None)
-                    return self._cohere_transcribe_rows(
-                        model, proc, raw_inputs, device, model.dtype
-                    )
+            return self._transcribe_cohere(wav, mid)
         finally:
+            self._remove_wav(wav)
+
+    @staticmethod
+    def _remove_wav(wav):
+        try:
+            os.remove(wav)
+        except Exception:
+            pass
+
+    def _transcribe_gemini(self, track, tmp, audio_path, song_prefs):
+        """Gemini Transcribe 1; words may carry ``speaker`` labels.
+
+        A transcript with far too few words for the song is retried at the
+        next sample rate, then with Cohere 2 on this computer. A failed first
+        request (no key, network, quota) is raised without a fallback, so the
+        ASR stage is treated as unavailable.
+        """
+        from backend.services.gemini_transcribe import GeminiNoWordsError
+
+        for rate in gemini.SAMPLE_RATES:
+            first = rate == gemini.SAMPLE_RATES[0]
+            last = rate == gemini.SAMPLE_RATES[-1]
+            wav = extract_asr_wav(audio_path, tmp, rate)
             try:
-                os.remove(wav)
-            except Exception:
-                pass
+                try:
+                    words = gemini.transcribe_with_gemini(
+                        wav, song_prefs, self._asr_lock
+                    )
+                    problem = f"{len(words)} word(s)"
+                except GeminiNoWordsError:
+                    words, problem = [], "no words"
+                except Exception as e:
+                    if first:
+                        raise
+                    words, problem = [], str(e)
+                if not gemini.has_too_few_words(words, wav_seconds(wav)):
+                    return words
+                print(
+                    f"[preprocess] Gemini Transcribe failed at {rate} Hz for "
+                    f"{track.title} ({problem}); trying "
+                    f"{'Cohere' if last else 'another sample rate'}",
+                    flush=True,
+                )
+                if last:
+                    return self._transcribe_cohere_fallback(wav)
+            finally:
+                self._remove_wav(wav)
+
+    def _transcribe_cohere_fallback(self, wav):
+        """Cohere 2 for a song Gemini could not transcribe. Never starts the
+        multi-gigabyte download, and frees the GPU memory afterwards."""
+        if not cohere.is_downloaded(COHERE_MODEL_2, self._hf_hub()):
+            raise RuntimeError("too few words, and Cohere 2 is not downloaded")
+        try:
+            return self._transcribe_cohere(wav, COHERE_MODEL_2)
+        finally:
+            with self._asr_lock:
+                cohere.release_cohere_model(self)
+
+    @staticmethod
+    def _hf_hub():
+        hf_home = os.environ.setdefault(
+            "HF_HOME", os.path.join(common._REPO_ROOT, "data", "hf_cache")
+        )
+        return os.path.join(hf_home, "hub")
+
+    def _transcribe_cohere(self, wav, mid):
+        """Local Cohere ASR on one WAV file."""
+        hf_hub = self._hf_hub()
+
+        import torch
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+        from backend.services.gpu_queue import gpu_slot
+
+        try:
+            from backend.services.karaoke_sep import _wait_for_live_idle
+
+            _wait_for_live_idle()
+        except Exception:
+            pass
+        with self._asr_lock:
+            with gpu_slot("cohere-asr"):
+                model, proc = cohere.ensure_cohere_model(
+                    self, mid, torch, hf_hub,
+                    AutoModelForSpeechSeq2Seq, AutoProcessor,
+                )
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                model = model.to(device)
+                raw_inputs = proc.apply_transcription_request(wav, language=None)
+                return self._cohere_transcribe_rows(
+                    model, proc, raw_inputs, device, model.dtype
+                )

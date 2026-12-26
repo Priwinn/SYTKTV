@@ -5,19 +5,35 @@ import time
 from .. import common
 
 
+def is_downloaded(mid, hf_hub):
+    """True when the model is in the local cache, so loading won't fetch it."""
+    from huggingface_hub import try_to_load_from_cache
+
+    return isinstance(
+        try_to_load_from_cache(mid, "config.json", cache_dir=hf_hub), str
+    )
+
+
+def release_cohere_model(mgr):
+    """Drop the cached Cohere model on mgr and free its GPU memory."""
+    mgr._cohere_model = None
+    mgr._cohere_processor = None
+    mgr._cohere_model_id = None
+    try:
+        import torch
+
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def ensure_cohere_model(mgr, mid, torch, hf_hub, model_cls, processor_cls):
     """Load/switch the cached Cohere model on mgr and return (model, proc)."""
     if mgr._cohere_model is None or getattr(mgr, "_cohere_model_id", None) != mid:
         if mgr._cohere_model is not None:
             # Release the previous Cohere variant before loading
             # the newly selected one (Advanced > ASR Model).
-            mgr._cohere_model = None
-            mgr._cohere_processor = None
-            mgr._cohere_model_id = None
-            try:
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
+            release_cohere_model(mgr)
         print(f"[preprocess] loading Cohere model {mid} (first run downloads weights)", flush=True)
         mgr._cohere_processor = processor_cls.from_pretrained(
             mid, cache_dir=hf_hub

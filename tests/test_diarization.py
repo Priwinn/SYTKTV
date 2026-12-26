@@ -89,7 +89,7 @@ class GeminiDiarizationTests(unittest.TestCase):
         self.assertFalse(_has_collapsed_timing(normal))
         self.assertFalse(_has_collapsed_timing(collapsed[:5]))
 
-    def test_asr_wav_extraction_uses_48khz(self):
+    def test_asr_wav_extraction_defaults_to_48khz(self):
         from backend.services.preprocess.asr.base import extract_asr_wav
 
         captured = {}

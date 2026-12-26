@@ -3,14 +3,20 @@
 import os
 import shutil
 import subprocess
+import wave
 
 
-def extract_asr_wav(audio_path, tmp):
-    """Extract 48 kHz stereo WAV for ASR from video/audio source.
+def wav_seconds(path):
+    """Length of a PCM WAV file in seconds."""
+    with wave.open(path, "rb") as wav:
+        return wav.getnframes() / float(wav.getframerate())
 
-    Gemini Transcribe 1 corrupts timing on 44.1 kHz stereo WAV uploads
-    (collapsed word runs and duplicated tokens); 48 kHz matches the source
-    video/audio rate and transcribes cleanly.
+
+def extract_asr_wav(audio_path, tmp, rate=48000):
+    """Extract a stereo WAV for ASR from video/audio source.
+
+    Avoid 44.1 kHz for Gemini Transcribe 1: it corrupts timing on those
+    uploads (collapsed word runs and duplicated tokens).
     """
     ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
     wav = os.path.join(tmp, "asr.wav")
@@ -23,7 +29,7 @@ def extract_asr_wav(audio_path, tmp):
         )
     subprocess.run(
         [ffmpeg, "-y", "-v", "error", "-i", audio_src,
-         "-vn", "-ar", "48000", "-ac", "2", wav],
+         "-vn", "-ar", str(rate), "-ac", "2", wav],
         check=True, **ffmpeg_kwargs,
     )
     return wav
