@@ -18,10 +18,12 @@ from backend.lyrics.render.ruby import (
 )
 from backend.lyrics.render.zh_timing import _zh_char_timing, _zh_karaoke_text
 from backend.lyrics.render.speakers import (
+    SIDE_LINE_ALPHA,
     build_speaker_themes,
     preview_style_override,
     retained_style_override,
     speaker_at_time,
+    speaker_border_override,
     speaker_karaoke_override,
     speaker_theme,
 )
@@ -128,11 +130,12 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
     def _theme_for_line(line_obj):
         return _theme_for_speaker(line_speaker(line_obj))
 
-    def _static_style(line_obj, kind):
+    def _static_style(line_obj, kind, font_size, font_name):
         theme = _theme_for_line(line_obj)
-        if kind == "preview":
-            return preview_style_override(theme)
-        return retained_style_override(theme)
+        border = speaker_border_override(theme, font_size, font_name)
+        style = (preview_style_override if kind == "preview"
+                 else retained_style_override)
+        return style(theme) + border + SIDE_LINE_ALPHA
 
     # Per-line font size: CJK lines shrink-to-fit so they render on one
     # visual line (ruby positions are computed from unwrapped widths).
@@ -273,11 +276,13 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
                     txt = "{%s\\fn%s\\fs%d%s\\alpha&H26&}%s" % (
                         tag, fam, ruby_fs, style, body_txt)
                 elif kind == "retained":
-                    txt = "{%s\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
-                        tag, fam, ruby_fs, retained_style_override(theme), esc)
+                    txt = "{%s\\fn%s\\fs%d%s%s}%s" % (
+                        tag, fam, ruby_fs, retained_style_override(theme),
+                        SIDE_LINE_ALPHA, esc)
                 else:  # preview
-                    txt = "{%s\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
-                        tag, fam, ruby_fs, preview_style_override(theme), esc)
+                    txt = "{%s\\fn%s\\fs%d%s%s}%s" % (
+                        tag, fam, ruby_fs, preview_style_override(theme),
+                        SIDE_LINE_ALPHA, esc)
                 out.append((seg_start, seg_end, txt, True, 0))
         return out
 
@@ -288,16 +293,18 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
         fname = _font_spec(_line_font_key(line["text"], script_family))[0]
         if romanize == "only" and script_family == "zh":
             fname = "Yu Gothic"  # romanized display text in the previous sans
-        line_style = speaker_karaoke_override(_theme_for_line(line))
+        line_theme = _theme_for_line(line)
+        line_style = (speaker_karaoke_override(line_theme)
+                      + speaker_border_override(line_theme, line_fs[i], fname))
         # Preview segment: static in the bottom (next) slot during the
         # previous line (mode >= 2). Absolute \pos, no margins — wrapped
         # lines anchor-grow cleanly from the slot baseline.
         if mode >= 2 and i > 0 and (i - 1) not in cluster_y:
             ps = float(lines[i - 1]["start"])
             if ps < start - 0.05:
-                text = "{\\pos(%d,%d)\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
+                text = "{\\pos(%d,%d)\\fn%s\\fs%d%s}%s" % (
                     play_x, y_bottom, fname, line_fs[i],
-                    _static_style(line, "preview"), body)
+                    _static_style(line, "preview", line_fs[i], fname), body)
                 events.append((ps, start, text, True, 0))
                 events.extend(_ruby_events(i, ps, start, y_bottom, y_bottom, False, "preview"))
         # Overlapping lines (simultaneous speakers) get their own lane and
@@ -355,8 +362,9 @@ def _lines_to_ass_events(lines, mode=1, romanize="off", scale=1.0, play_w=1280, 
             if re_ > rs + 0.05:
                 move = "\\move(%d,%d,%d,%d,0,%d)" % (
                     play_x, mid_y[i], play_x, top_y[i], shift_ms)
-                text = "{%s\\fn%s\\fs%d%s\\alpha&H99&}%s" % (
-                    move, fname, line_fs[i], _static_style(line, "retained"), body)
+                text = "{%s\\fn%s\\fs%d%s}%s" % (
+                    move, fname, line_fs[i],
+                    _static_style(line, "retained", line_fs[i], fname), body)
                 events.append((rs, re_, text, True, 0))
                 events.extend(_ruby_events(i, rs, re_, mid_y[i], top_y[i], True, "retained"))
     events.sort(key=lambda e: e[0])

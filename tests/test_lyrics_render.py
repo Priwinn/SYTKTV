@@ -13,6 +13,7 @@ for _path in (SRC, ROOT):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from backend.lyrics.render.speakers import build_speaker_themes
 from backend.services.lyrics_render import (
     _lines_to_ass_events,
     _words_to_lines,
@@ -64,7 +65,7 @@ class LyricsRenderTests(unittest.TestCase):
         preview = [
             _visible(e[2]) for e in events
             if (
-                "KaiTi" in e[2] and "alpha&H99" in e[2]
+                "KaiTi" in e[2] and "alpha&H80" in e[2]
                 and e[0] == 0.0 and e[1] == 1.0
             )
         ]
@@ -196,6 +197,37 @@ class LyricsRenderTests(unittest.TestCase):
                 saved = json.load(fh)
             self.assertEqual(saved[0]["start"], 5.0)
             self.assertEqual(meta.get("lrc_auto_offset"), 5.0)
+
+    def test_upcoming_line_shows_its_singer_clearly(self):
+        def _events(speakers):
+            return _lines_to_ass_events([
+                {"start": i * 2.0, "end": i * 2.0 + 2.0, "text": f"line{i}",
+                 **({"speaker": s} if s else {})}
+                for i, s in enumerate(speakers)
+            ], 3)
+
+        lines = [{"text": "a", "speaker": "spk:0"}, {"text": "b", "speaker": "spk:1"}]
+        border = build_speaker_themes(lines)["spk:1"]["ass_border"]
+        events = _events(["spk:0", "spk:1", "spk:0"])
+        preview = next(e[2] for e in events if "line1" in e[2] and e[0] == 0.0)
+        self.assertIn(f"\\3c{border}\\bord5\\alpha&H80&", preview)
+        current = next(e[2] for e in events if "line1" in e[2] and e[0] == 2.0)
+        self.assertIn("\\bord5", current)
+        self.assertNotIn("\\alpha", current)
+        retained = next(e[2] for e in events if "line0" in e[2] and e[0] == 2.0)
+        self.assertIn("\\alpha&H80&", retained)
+
+        kaiti = _lines_to_ass_events(
+            [{"start": 0.0, "end": 2.0, "text": "\u6765\u5e2e\u6211", "speaker": "spk:0"}],
+            script_family="zh",
+        )
+        self.assertIn("KaiTi", kaiti[0][2])
+        self.assertNotIn("\\bord", kaiti[0][2])
+
+        plain = _events(["", "", ""])
+        self.assertFalse([e for e in plain if "\\bord" in e[2]])
+        preview = next(e[2] for e in plain if "line1" in e[2] and e[0] == 0.0)
+        self.assertIn("\\alpha&H80&", preview)
 
 
 if __name__ == "__main__":

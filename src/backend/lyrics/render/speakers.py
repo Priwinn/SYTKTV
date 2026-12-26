@@ -11,19 +11,23 @@ from backend.lyrics.diarization import (
 
 # Distinct high-contrast themes for up to 8 diarized speakers. ``base`` is
 # the unsung/preview font colour, ``highlight`` is the sung/current karaoke
-# fill, and ``border`` is the outline colour. Index 0 is male-default blue,
+# fill, and ``border`` is the outline colour: vivid enough to show who sings
+# a line before it starts, dark enough to set off the sung fill. Index 0 is male-default blue,
 # index 1 is female-default red; the remaining colours are only used when
 # there are more speakers than the two primary blue/red roles.
 _PALETTE = (
-    ("#E8F4FF", "#5AA9FF", "#0B4C8C"),  # blue — male / primary 1
-    ("#FFE8E8", "#FF5252", "#7A1010"),  # red — female / primary 2
-    ("#E9FFEF", "#55D97A", "#0F6B36"),  # green
-    ("#FFF5D9", "#FFC857", "#805400"),  # gold
-    ("#F2EBFF", "#B38BFF", "#4B288C"),  # violet
-    ("#E6FFFB", "#3ADBCB", "#0B6B60"),  # teal
-    ("#FFF0E0", "#FF9F43", "#8A4500"),  # orange
-    ("#F4FFE0", "#A6DB3F", "#4A6B00"),  # lime
+    ("#E8F4FF", "#5AA9FF", "#0C58BC"),  # blue — male / primary 1
+    ("#FFE8E8", "#FF5252", "#B81414"),  # red — female / primary 2
+    ("#E9FFEF", "#55D97A", "#0E8040"),  # green
+    ("#FFF5D9", "#FFC857", "#9C6600"),  # gold
+    ("#F2EBFF", "#B38BFF", "#5C2EC0"),  # violet
+    ("#E6FFFB", "#3ADBCB", "#0A8074"),  # teal
+    ("#FFF0E0", "#FF9F43", "#B05800"),  # orange
+    ("#F4FFE0", "#A6DB3F", "#5A8200"),  # lime
 )
+
+# Upcoming and preceding lines: 50% transparent (0x80 / 0xFF).
+SIDE_LINE_ALPHA = "\\alpha&H80&"
 
 _DEFAULT_PREVIEW_COLOR = "&H00FFFFFF&"
 _DEFAULT_RETAINED_COLOR = "&H00FFA95A&"
@@ -187,6 +191,16 @@ def speaker_static_override(theme, primary="base"):
         return ""
     color = theme["ass_highlight"] if primary == "highlight" else theme["ass_base"]
     return f"\\1c{color}\\3c{theme['ass_border']}"
+
+
+def speaker_border_override(theme, font_size, font_name):
+    """Thicker outline for speaker text, so its colour shows from afar.
+
+    KaiTi keeps the default outline: a thicker one swamps its thin strokes.
+    """
+    if not theme or font_name == "KaiTi":
+        return ""
+    return f"\\bord{max(3, round(font_size * 0.095))}"
 
 
 def preview_style_override(theme):

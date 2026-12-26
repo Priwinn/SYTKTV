@@ -17,14 +17,14 @@
   // Distinct high-contrast themes mirroring src/backend/lyrics/render/speakers.py.
   // Index 0 blue (male-default / primary 1), 1 red (female-default / primary 2).
   const PALETTE = [
-    ["#E8F4FF", "#5AA9FF", "#0B4C8C"],
-    ["#FFE8E8", "#FF5252", "#7A1010"],
-    ["#E9FFEF", "#55D97A", "#0F6B36"],
-    ["#FFF5D9", "#FFC857", "#805400"],
-    ["#F2EBFF", "#B38BFF", "#4B288C"],
-    ["#E6FFFB", "#3ADBCB", "#0B6B60"],
-    ["#FFF0E0", "#FF9F43", "#8A4500"],
-    ["#F4FFE0", "#A6DB3F", "#4A6B00"],
+    ["#E8F4FF", "#5AA9FF", "#0C58BC"],
+    ["#FFE8E8", "#FF5252", "#B81414"],
+    ["#E9FFEF", "#55D97A", "#0E8040"],
+    ["#FFF5D9", "#FFC857", "#9C6600"],
+    ["#F2EBFF", "#B38BFF", "#5C2EC0"],
+    ["#E6FFFB", "#3ADBCB", "#0A8074"],
+    ["#FFF0E0", "#FF9F43", "#B05800"],
+    ["#F4FFE0", "#A6DB3F", "#5A8200"],
   ];
 
   function hexRgba(hex, alpha) {
