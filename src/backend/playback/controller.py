@@ -1,16 +1,43 @@
 """Extracted player-core mixin: track playback, transport and current-playing state."""
 
 from backend.playback.worker import Superseded
-from backend.services.media_ids import youtube_video_id
+from backend.lyrics.asr_text import _zh_to_simplified
+from backend.services.media_ids import spotify_track_id, youtube_video_id
 from models import Track
 
 
 class PlaybackControllerMixin:
 
 	def display_title_artist(self, track):
-		"""Title/artist for Next Up display. YouTube rows prefer the
-		LLM-identified title/artist when available, falling back to the
-		raw YouTube metadata per field."""
+		"""Title/artist for display, in the chosen Chinese characters."""
+		names = self._identified_title_artist(track)
+		if self.get_chinese_script() != "simplified":
+			return names
+		simplified = tuple(_zh_to_simplified(name) for name in names)
+		if simplified != names and self._is_chinese_song(track):
+			return simplified
+		return names
+
+	def _is_chinese_song(self, track):
+		"""True when the song's language is known to be Chinese. Japanese
+		names use many of the same characters (東京), so the characters alone
+		don't tell."""
+		try:
+			if getattr(track, "platform", None) == "spotify":
+				source = self._spotify_capture
+				key = spotify_track_id(
+					getattr(track, "uri", None) or getattr(track, "url", "") or ""
+				)
+			else:
+				source = self._preprocess
+				key = youtube_video_id(getattr(track, "url", "") or "")
+			return bool(source is not None and key and source.is_chinese(key))
+		except Exception:
+			return False
+
+	def _identified_title_artist(self, track):
+		"""YouTube rows prefer the LLM-identified title/artist when
+		available, falling back to the raw YouTube metadata per field."""
 		title = getattr(track, "title", "") or ""
 		artist = getattr(track, "artist", "") or ""
 		if getattr(track, "platform", None) != "youtube" or self._preprocess is None:

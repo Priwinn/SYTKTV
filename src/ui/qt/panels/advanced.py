@@ -181,20 +181,21 @@ def build_advanced_card(menu) -> QFrame:
     )
 
     try:
-        model_init = str(menu.player.get_llm_correct_model())
+        script_init = str(menu.player.get_chinese_script()).capitalize()
     except Exception:
-        model_init = "gemini-helium"
-    menu._model_entry, cap_model = menu._make_field(
-        grid, 1, 2, "AI Model", "entry", model_init,
+        script_init = "Original"
+    menu._script_combo, cap_script = menu._make_field(
+        grid, 1, 2, "Chinese", "combo", values=["Original", "Simplified"],
     )
-    menu._bind_tip(cap_model, "AI model used to correct automatic lyrics.")
-    menu._bind_text_apply(
-        menu._model_entry,
-        menu.player.get_llm_correct_model,
-        menu.player.set_llm_correct_model,
-        "AI lyric model updated.",
-        "AI lyric model",
+    menu._script_combo.setCurrentText(
+        "Simplified" if script_init == "Simplified" else "Original"
     )
+    menu._bind_tip(
+        cap_script,
+        "Characters used for Chinese lyrics, titles and artists: Original "
+        "keeps them as they were published; Simplified converts traditional characters.",
+    )
+    menu._script_combo.currentTextChanged.connect(menu._on_chinese_script)
 
     try:
         sp_id_init = str(menu.player.get_spotify_client_id() or "")

@@ -5,10 +5,7 @@ import os
 
 from backend.services.cohere_config import normalize_cohere_model
 from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_asr_correction_enabled,
-    DEFAULT_LLM_CORRECT_MODEL,
-)
+from backend.services.lyrics_llm import _llm_asr_correction_enabled
 
 
 class SettingsMixin:
@@ -40,6 +37,9 @@ class SettingsMixin:
 						_rom = str(_val or "above").lower()
 						if _rom in ("off", "above", "only"):
 							self._romanization_mode = _rom
+					elif _key == "__chinese_script__":
+						if _val in ("original", "simplified"):
+							self._chinese_script = _val
 					elif _key == "__show_adder_nextup__":
 						self._show_adder_nextup = (
 							bool(_val) if isinstance(_val, bool)
@@ -64,7 +64,6 @@ class SettingsMixin:
 		values = {
 			"SYTKTV_COHERE_MODEL": self.get_cohere_model(),
 			"SYTKTV_SEP_PRESET": self.get_separator_preset(),
-			"SYTKTV_LLM_CORRECT_MODEL": self.get_llm_correct_model(),
 			"SYTKTV_VR_OUTPUT_DEVICE": str(
 				getattr(self, "_vr_output_device_pref", "") or ""
 			).strip(),
@@ -74,10 +73,6 @@ class SettingsMixin:
 			"YOUTUBE_PLAYLIST_URL": self.get_youtube_playlist_url(),
 			"SPOTIFY_PLAYLIST_URL": self.get_spotify_playlist_url(),
 		}
-		if "SYTKTV_LLM_CORRECT_MODEL_USER" in os.environ:
-			values["SYTKTV_LLM_CORRECT_MODEL_USER"] = os.environ[
-				"SYTKTV_LLM_CORRECT_MODEL_USER"
-			]
 		if pre is not None:
 			values["SYTKTV_PREPROCESS"] = "1" if bool(
 				getattr(pre, "enabled", True)
@@ -126,6 +121,7 @@ class SettingsMixin:
 			data["__lyrics_source__"] = str(getattr(self, "_lyrics_source", "auto"))
 			data["__display_lines__"] = int(getattr(self, "_display_lines", 1) or 1)
 			data["__romanization_mode__"] = str(getattr(self, "_romanization_mode", "above"))
+			data["__chinese_script__"] = self.get_chinese_script()
 			data["__show_adder_nextup__"] = bool(getattr(self, "_show_adder_nextup", False))
 			data["__swap_screens__"] = bool(getattr(self, "_swap_screens", False))
 			_mix_ctrl = getattr(self, "_vr_mix_controller", None)
@@ -302,6 +298,14 @@ class SettingsMixin:
 		self._save_offsets()
 		self._refresh_current_subs()
 
+	def get_chinese_script(self):
+		return getattr(self, "_chinese_script", "original")
+
+	def set_chinese_script(self, script):
+		self._chinese_script = "simplified" if script == "simplified" else "original"
+		self._save_offsets()
+		self._refresh_current_subs()
+
 	def set_display_lines(self, n):
 		try:
 			n = max(1, min(3, int(n)))
@@ -431,22 +435,6 @@ class SettingsMixin:
 		except Exception:
 			pass
 		return key
-
-	def get_llm_correct_model(self):
-		return str(
-			getattr(self, "_llm_correct_model", "") or ""
-		).strip() or DEFAULT_LLM_CORRECT_MODEL
-
-	def set_llm_correct_model(self, model):
-		typed = str(model or "").strip()
-		model = typed or DEFAULT_LLM_CORRECT_MODEL
-		self._llm_correct_model = model
-		try:
-			os.environ["SYTKTV_LLM_CORRECT_MODEL"] = model
-			os.environ["SYTKTV_LLM_CORRECT_MODEL_USER"] = "1" if typed else ""
-		except Exception:
-			pass
-		return model
 
 	def get_subtitle_scale(self):
 		return float(getattr(self, "_subtitle_scale", 1.0) or 1.0)

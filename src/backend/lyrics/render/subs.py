@@ -2,6 +2,7 @@
 import json
 import os
 
+from backend.lyrics.asr_text import _zh_to_simplified
 from backend.lyrics.render.ass import _ass_dialogue_line, _lines_to_ass_events, _write_ass
 from backend.lyrics.render.lines import _banner_events, split_cjk_lrc_lines
 
@@ -97,10 +98,35 @@ def _maybe_calibrate_entry_lrc(entry_dir, meta, source="auto"):
         pass
 
 
+def _simplified_lines(lines):
+    """Lines with Traditional Chinese converted. Words are converted together:
+    some characters (著) depend on their neighbours."""
+    out = []
+    for line in lines:
+        line = dict(line, text=_zh_to_simplified(line.get("text")))
+        words = line.get("words")
+        if words:
+            joined = "".join(str(w.get("text") or "") for w in words)
+            converted = _zh_to_simplified(joined)
+            if len(converted) == len(joined):
+                pos, new = 0, []
+                for w in words:
+                    end = pos + len(str(w.get("text") or ""))
+                    new.append(dict(w, text=converted[pos:end]))
+                    pos = end
+                line["words"] = new
+            else:
+                line["words"] = [
+                    dict(w, text=_zh_to_simplified(w.get("text"))) for w in words
+                ]
+        out.append(line)
+    return out
+
+
 def _render_entry_play_subs(
     entry_dir, meta, source="auto", display_lines=1, romanize="off",
     scale=1.0, play_w=1280, script_family=None,
-    banner_playing=None, banner_next=None, duration=None,
+    banner_playing=None, banner_next=None, duration=None, simplify=False,
 ):
     """Generate subs_play.ass for an entry directory from structured lines;
     falls back to static subtitle files via _pick_entry_subs. When banner
@@ -158,6 +184,8 @@ def _render_entry_play_subs(
             continue
         lines = data.get(subkey) if subkey else data
         if lines:
+            if simplify and script_family == "zh":
+                lines = _simplified_lines(lines)
             if filename == "lines_lrc.json" and script_family == "zh":
                 lines = split_cjk_lrc_lines(lines, "zh", max_chars=8)
             events = _lines_to_ass_events(

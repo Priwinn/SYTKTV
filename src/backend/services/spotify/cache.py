@@ -126,8 +126,19 @@ class CacheMixin(EntryCacheBase):
         """Track ids with complete local stems (for the UI legend/rows)."""
         return {name for name in self._cache_entries() if self._is_local_cached(name)}
 
+    @staticmethod
+    def _script_family(meta: dict):
+        family = meta.get("script_family")
+        if not family:
+            base = (meta.get("song_language") or "").lower().split("-")[0]
+            family = base if base in ("ja", "ko", "zh") else None
+        return family
+
+    def is_chinese(self, track_id: str) -> bool:
+        return self._script_family(self._cache_meta(track_id)) == "zh"
+
     def render_play_subs(self, track_id: str, source="auto", display_lines=1,
-                         romanize="off", scale=1.0,
+                         romanize="off", scale=1.0, simplify=False,
                          banner_playing=None, banner_next=None, duration=None):
         """Render subs_play.ass for a cached Spotify entry using the same
         structured-line/ASS renderer as preprocessed YouTube playback.
@@ -142,11 +153,7 @@ class CacheMixin(EntryCacheBase):
                 meta = json.load(f)
         except Exception:
             meta = {}
-        script_family = meta.get("script_family")
-        if not script_family:
-            base = (meta.get("song_language") or "").lower().split("-")[0]
-            if base in ("ja", "ko", "zh"):
-                script_family = base
+        script_family = self._script_family(meta)
         render = legacy_symbol("_render_entry_play_subs", _render_entry_play_subs)
         return render(
             entry,
@@ -157,6 +164,7 @@ class CacheMixin(EntryCacheBase):
             scale=scale,
             play_w=1280,
             script_family=script_family,
+            simplify=simplify,
             banner_playing=banner_playing,
             banner_next=banner_next,
             duration=duration,

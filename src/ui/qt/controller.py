@@ -294,6 +294,13 @@ class MenuControllerMixin:
         except Exception as e:
             _report("Romanization mode failed", e)
 
+    def _on_chinese_script(self, text: str):
+        try:
+            self.player.set_chinese_script(str(text).lower())
+            print(f"Chinese characters: {text}")
+        except Exception as e:
+            _report("Chinese characters failed", e)
+
     def _offset_step(self, delta: float):
         try:
             v = self.player.adjust_offset(delta)

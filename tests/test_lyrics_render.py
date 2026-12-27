@@ -1,9 +1,11 @@
 """Lightweight tests for lyric line grouping and ASS output (unittest)."""
 
+import json
 import os
 import re
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,7 @@ for _path in (SRC, ROOT):
 
 from backend.lyrics.render.speakers import build_speaker_themes
 from backend.services.lyrics_render import (
+    _render_entry_play_subs,
     _lines_to_ass_events,
     _words_to_lines,
     _write_ass,
@@ -161,7 +164,6 @@ class LyricsRenderTests(unittest.TestCase):
                 cur += dur
 
     def test_lrc_auto_offset_and_playback_calibration(self):
-        import json
         import numpy as np
         import soundfile as sf
         from backend.lyrics.lrc_sync import estimate_lrc_offset, shift_lrc_lines
@@ -197,6 +199,95 @@ class LyricsRenderTests(unittest.TestCase):
                 saved = json.load(fh)
             self.assertEqual(saved[0]["start"], 5.0)
             self.assertEqual(meta.get("lrc_auto_offset"), 5.0)
+
+    def test_simplified_choice_converts_chinese_lyrics(self):
+        words = [{"text": c, "start": float(i), "end": i + 1.0}
+                 for i, c in enumerate("\u8457\u540d\u7684\u4f60\u54ed\u8457\u5c0d\u6211\u8aaa")]
+        line = {"start": 0.0, "end": 9.0, "text": "".join(w["text"] for w in words),
+                "words": words}
+        simplified = "\u8457\u540d\u7684\u4f60\u54ed\u7740\u5bf9\u6211\u8bf4"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("lines_lrc.json", "lines_asr.json"):
+                Path(tmp, name).write_text(json.dumps([line]), encoding="utf-8")
+            for source in ("lrc", "asr"):
+                for simplify, family, expected in (
+                    (False, "zh", line["text"]),
+                    (True, "zh", simplified),
+                    (True, "ja", line["text"]),
+                ):
+                    path = _render_entry_play_subs(
+                        tmp, {"lrclib_word_sync": True}, source=source,
+                        script_family=family, simplify=simplify,
+                    )
+                    shown = re.sub(r"\{[^}]*\}", "", Path(path).read_text(encoding="utf-8"))
+                    shown = "".join(
+                        l.split(",,", 2)[-1] for l in shown.splitlines()
+                        if l.startswith("Dialogue")
+                    )
+                    self.assertEqual("".join(shown.split()), expected)
+
+    def test_chinese_script_choice_is_remembered(self):
+        from backend.core.settings import SettingsMixin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def _player():
+                player = SettingsMixin()
+                player._preprocess_offsets = {}
+                player._project_root = lambda: tmp
+                player._refresh_current_subs = lambda: None
+                player._load_ui_settings()
+                return player
+
+            self.assertEqual(_player().get_chinese_script(), "original")
+            _player().set_chinese_script("simplified")
+            self.assertEqual(_player().get_chinese_script(), "simplified")
+
+    def test_simplified_choice_converts_chinese_titles_only(self):
+        from types import SimpleNamespace
+
+        from backend.playback.controller import PlaybackControllerMixin
+        from backend.services.preprocess.entries import EntryMixin
+        from backend.services.spotify.cache import CacheMixin
+
+        entries = {
+            "aaaaaaaaaaa": {"script_family": "zh"},
+            "bbbbbbbbbbb": {"script_family": "ja"},
+            "ccccccccccc": {},
+            "ddddddddddd": {},
+        }
+
+        class Youtube(EntryMixin):
+            _mu = threading.Lock()
+            _llm_cache = {"ccccccccccc": {"language": "zh-Hant"}}
+            _read_meta = staticmethod(lambda vid: entries[vid])
+            _load_lines = staticmethod(lambda vid, name: None)
+            llm_display_meta = staticmethod(lambda vid: (None, None))
+
+        class Spotify(CacheMixin):
+            _cache_meta = staticmethod(lambda tid: {"song_language": "zh-Hant"})
+
+        player = PlaybackControllerMixin()
+        player._preprocess = Youtube()
+        player._spotify_capture = Spotify.__new__(Spotify)
+        names = ("\u7ae5\u8a71", "\u6797\u4fca\u5091")
+        simplified = ("\u7ae5\u8bdd", "\u6797\u4fca\u6770")
+
+        def shown(platform, url, script):
+            player.get_chinese_script = lambda: script
+            return player.display_title_artist(SimpleNamespace(
+                title=names[0], artist=names[1], platform=platform, url=url, uri=url,
+            ))
+
+        for vid, expected in (
+            ("aaaaaaaaaaa", simplified), ("bbbbbbbbbbb", names),
+            ("ccccccccccc", simplified), ("ddddddddddd", names),
+        ):
+            url = "https://www.youtube.com/watch?v=" + vid
+            self.assertEqual(shown("youtube", url, "simplified"), expected)
+            self.assertEqual(shown("youtube", url, "original"), names)
+        self.assertEqual(
+            shown("spotify", "spotify:track:" + "a" * 22, "simplified"), simplified
+        )
 
     def test_upcoming_line_shows_its_singer_clearly(self):
         def _events(speakers):

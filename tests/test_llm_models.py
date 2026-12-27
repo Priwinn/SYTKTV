@@ -78,17 +78,6 @@ class LlmModelTests(unittest.TestCase):
             }):
                 self.assertEqual(llm._llm_correction_models()[0], typed)
 
-    def test_settings_mark_a_typed_model(self):
-        from backend.core.settings import SettingsMixin
-
-        with mock.patch.dict(os.environ, {}):
-            player = SettingsMixin()
-            player.set_llm_correct_model("gemini-4-hydrogen")
-            self.assertEqual(os.environ["SYTKTV_LLM_CORRECT_MODEL_USER"], "1")
-            self.assertEqual(llm._llm_correction_models()[0], "gemini-4-hydrogen")
-            player.set_llm_correct_model("")
-            self.assertEqual(os.environ["SYTKTV_LLM_CORRECT_MODEL_USER"], "")
-
     def test_parse_uses_flash_lite_only(self):
         seen = []
 

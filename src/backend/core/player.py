@@ -6,11 +6,6 @@ from typing import Optional
 
 from backend.services.cohere_config import normalize_cohere_model
 from backend.services.separator_config import normalize_separator_preset
-from backend.services.lyrics_llm import (
-    _llm_correction_models,
-    DEFAULT_LLM_CORRECT_MODEL,
-    _is_legacy_correction_default,
-)
 from backend.services.media_ids import spotify_track_id, youtube_video_id
 from backend.services.preprocess import PreprocessManager
 from models import Track
@@ -91,18 +86,6 @@ class PlayerCoreMixin:
 		self._separator_preset = normalize_separator_preset(
 			os.getenv("SYTKTV_SEP_PRESET", "")
 		)
-		_llm_model_raw = os.getenv("SYTKTV_LLM_CORRECT_MODEL", "").strip()
-		if not _llm_model_raw or (
-			_is_legacy_correction_default(_llm_model_raw)
-			and os.getenv("SYTKTV_LLM_CORRECT_MODEL_USER", "") != "1"
-		):
-			_chain = _llm_correction_models()
-			_llm_model_raw = _chain[0] if _chain else DEFAULT_LLM_CORRECT_MODEL
-		self._llm_correct_model = _llm_model_raw
-		try:
-			os.environ["SYTKTV_LLM_CORRECT_MODEL"] = _llm_model_raw
-		except Exception:
-			pass
 		# Whether to show who added tracks in the Next Up window
 		self._show_adder_nextup = False
 		# Swap display roles: False = playing on primary / UI on secondary,
@@ -216,6 +199,7 @@ class PlayerCoreMixin:
 		# preprocessed (mpv) playback, mirroring the extension controls.
 		self._lyrics_source = "auto"
 		self._display_lines = 2  # current + next preview (extension mode 2)
+		self._chinese_script = "original"  # original|simplified
 		self._romanization_mode = "above"  # off|above|only (extension always annotates)
 		self._subtitle_scale = 1.0
 		self._preprocess_offsets = {}

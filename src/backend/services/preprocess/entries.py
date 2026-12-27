@@ -58,6 +58,17 @@ class EntryMixin:
             return "zh"
         return None
 
+    def is_chinese(self, vid):
+        """Whether the song is known to be Chinese; before it is prepared,
+        the language identified from its title counts."""
+        with self._mu:
+            llm = self._llm_cache.get(vid)
+        family = self._script_family(vid)
+        if family:
+            return family == "zh"
+        language = str((llm or {}).get("language") or "").lower().split("-")[0]
+        return language in ("zh", "yue")
+
     def _load_lines(self, vid, filename):
         try:
             with open(os.path.join(self._entry_dir(vid), filename), encoding="utf-8") as f:
@@ -66,7 +77,7 @@ class EntryMixin:
             return None
 
     def render_play_subs(self, vid, source="auto", display_lines=1, romanize="off", scale=1.0,
-                         banner_playing=None, banner_next=None, duration=None):
+                         simplify=False, banner_playing=None, banner_next=None, duration=None):
         """Generate subs_play.ass for the requested source + display-lines
         mode from stored structured lines; falls back to static subtitle
         files (pick_subs) for entries without structured data. Optional
@@ -82,6 +93,7 @@ class EntryMixin:
             scale=scale,
             play_w=self._play_width(vid),
             script_family=self._script_family(vid),
+            simplify=simplify,
             banner_playing=banner_playing,
             banner_next=banner_next,
             duration=duration,
