@@ -14,7 +14,7 @@ from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QSlider, QVBoxLayout, QWidget,
+    QSlider, QVBoxLayout, QWidget,
 )
 
 from ui.qt.controller import MenuControllerMixin
@@ -35,6 +35,7 @@ from ui.qt.widgets.controls import (
     GradientStrip, _DropDownStyle, _ResizeHook, _RootWindow, _UpdateRelay,
 )
 from ui.qt.widgets.flow_layout import FlowLayout
+from ui.qt.widgets.gutter_scroll import GutterScroll
 from ui.qt.widgets.latest_additions import LatestAdditionsView
 from ui.qt.widgets.queue_view import QueueView
 from ui.qt.widgets.scrolling_line import ScrollingLine
@@ -97,6 +98,7 @@ class Menu(
         self._body_host: Optional[QWidget] = None
         self._body_layout: Optional[QGridLayout] = None
         self._left_panel: Optional[QWidget] = None
+        self._left_scroll: Optional[GutterScroll] = None
         self._right_panel: Optional[QWidget] = None
         self._left_layout: Optional[QVBoxLayout] = None
         self._right_layout: Optional[QVBoxLayout] = None
@@ -247,19 +249,16 @@ class Menu(
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
-        scroll = QScrollArea()
-        scroll.setObjectName("mainScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll = GutterScroll("mainScroll")
         content = QWidget()
         content.setObjectName("content")
         scroll.setWidget(content)
         root_layout.addWidget(scroll)
 
         outer = QVBoxLayout(content)
-        outer.setContentsMargins(_s(20), _s(14), _s(20), _s(14))
+        # The scroll bar's gutter is part of the right margin.
+        right = max(0, _s(20) - scroll.gutter())
+        outer.setContentsMargins(_s(20), _s(14), right, _s(14))
         outer.setSpacing(0)
 
         self._np_ticker = ScrollingLine("Playing:", CYAN, _s(29))
@@ -338,6 +337,10 @@ class Menu(
         self._left_layout = QVBoxLayout(self._left_panel)
         self._left_layout.setContentsMargins(0, 0, 0, 0)
         self._left_layout.setSpacing(_s(10))
+        # Landscape only: the controls scroll on their own, so opening
+        # Advanced never resizes the queue next to them.
+        self._left_scroll = GutterScroll("leftScroll", self._body_host)
+        self._left_scroll.viewport().setAutoFillBackground(False)
         self._right_panel = QWidget()
         self._right_layout = QVBoxLayout(self._right_panel)
         self._right_layout.setContentsMargins(0, 0, 0, 0)

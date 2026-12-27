@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtGui import QGuiApplication
 
-from ui.qt.theme import _report
+from ui.qt.theme import _report, _s
 
 
 class ResponsiveLayoutMixin:
@@ -69,6 +69,8 @@ class ResponsiveLayoutMixin:
             self._clear_box_layout(self._body_layout)
             self._clear_box_layout(self._left_layout)
             self._clear_box_layout(self._right_layout)
+            if self._left_scroll.widget() is not None:
+                self._left_scroll.takeWidget()
             if landscape:
                 # Left column: controls. Right column: Queue + Latest Additions.
                 for widget in (
@@ -79,11 +81,19 @@ class ResponsiveLayoutMixin:
                 self._left_layout.addStretch(1)
                 self._right_layout.addWidget(self._table_card, 1)
                 self._right_layout.addWidget(self._latest_card, 0)
-                self._body_layout.addWidget(self._left_panel, 0, 0)
+                self._left_scroll.setWidget(self._left_panel)
+                # setWidget() turns this on; keep the window background.
+                self._left_panel.setAutoFillBackground(False)
+                self._body_layout.addWidget(self._left_scroll, 0, 0)
+                # The scroll bar's gutter is part of the gap between columns.
+                self._body_layout.setHorizontalSpacing(
+                    max(0, _s(12) - self._left_scroll.gutter())
+                )
                 self._body_layout.addWidget(self._right_panel, 0, 1)
                 self._body_layout.setColumnStretch(0, 11)
                 self._body_layout.setColumnStretch(1, 9)
                 self._body_layout.setRowStretch(0, 1)
+                self._left_scroll.show()
                 self._right_panel.show()
             else:
                 # Portrait: original single stacked column.
@@ -98,6 +108,7 @@ class ResponsiveLayoutMixin:
                 self._body_layout.setColumnStretch(0, 1)
                 self._body_layout.setColumnStretch(1, 0)
                 self._body_layout.setRowStretch(0, 1)
+                self._left_scroll.hide()
                 self._right_panel.hide()
             self._left_panel.show()
             self._body_host.updateGeometry()

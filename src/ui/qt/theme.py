@@ -154,7 +154,7 @@ QWidget#root, QWidget#content {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #091320, stop:0.5 #0f1e30, stop:1 #172b40);
 }}
-QScrollArea#mainScroll {{ background: transparent; border: none; }}
+QScrollArea#mainScroll, QScrollArea#leftScroll {{ background: transparent; border: none; }}
 QFrame#card {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #263d56, stop:0.45 #1f334a, stop:1 #17283b);
@@ -310,6 +310,7 @@ QScrollBar::handle:vertical:hover {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
         stop:0 #4a6b8d, stop:1 #628ab1);
 }}
+QScrollBar::handle:vertical:disabled {{ background: transparent; border: none; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 

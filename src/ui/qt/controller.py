@@ -6,7 +6,7 @@ import os
 import threading
 from typing import Optional
 
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton
 
 from backend.services.cohere_config import (
@@ -103,6 +103,8 @@ class MenuControllerMixin:
 
     def _toggle_advanced(self):
         try:
+            if self.window is not None:
+                self.window.setUpdatesEnabled(False)
             self._advanced_expanded = not self._advanced_expanded
             self._adv_body.setVisible(self._advanced_expanded)
             self._adv_header.setText("▾  Advanced" if self._advanced_expanded else "▸  Advanced")
@@ -115,23 +117,15 @@ class MenuControllerMixin:
                     adv_card.update()
                 except Exception:
                     pass
-            if self._advanced_expanded and self.window is not None:
-                # Grow an unmaximized window if Advanced would squeeze the queue.
-                try:
-                    if not self.window.isMaximized():
-                        hint = self.window.sizeHint()
-                        primary = QGuiApplication.primaryScreen()
-                        max_h = (
-                            primary.availableGeometry().height() - _s(40)
-                            if primary else _s(1000)
-                        )
-                        target_h = min(max_h, max(self.window.height(), hint.height()))
-                        if target_h > self.window.height():
-                            self.window.resize(self.window.width(), target_h)
-                except Exception:
-                    pass
+            # Finish the layout before the next paint; a change can pass
+            # through several nested layouts.
+            for _ in range(4):
+                QCoreApplication.sendPostedEvents(None, QEvent.LayoutRequest)
         except Exception as e:
             _report("Toggle Advanced failed", e)
+        finally:
+            if self.window is not None:
+                self.window.setUpdatesEnabled(True)
 
     def _on_pre_quality(self, text: str):
         try:

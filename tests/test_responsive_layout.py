@@ -128,6 +128,27 @@ class ResponsiveLayoutTests(unittest.TestCase):
             self.menu._right_layout.indexOf(self.menu._table_card), 0
         )
 
+    def test_opening_advanced_leaves_the_queue_alone(self):
+        m = self.menu
+        for width, height in ((2400, 900), (900, 1400)):
+            self.win.resize(width, height)
+            self.win.show()
+            self.app.processEvents()
+            if m._advanced_expanded:
+                m._toggle_advanced()
+                self.app.processEvents()
+            before = m._table_card.size()
+            left = m._left_panel.width()
+            m._toggle_advanced()
+            settled = m._adv_card.geometry()
+            self.app.processEvents()
+            self.assertTrue(m._adv_body.isVisible())
+            # Laid out once, before the first paint.
+            self.assertEqual(m._adv_card.geometry(), settled)
+            if m._layout_landscape:
+                self.assertEqual(m._table_card.size(), before)
+                self.assertEqual(m._left_panel.width(), left)
+
     def test_layout_syncs_when_window_is_shown_after_resize(self):
         self.win.resize(1200, 900)
         self.win.show()
