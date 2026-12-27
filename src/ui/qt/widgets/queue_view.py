@@ -10,7 +10,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame
 
 from ui.qt.snapshot import _queue_col_layout
-from ui.qt.theme import _CAT_PALETTE, DIM, FG, TREE_BG, _report, _s
+from ui.qt.theme import _CAT_PALETTE, DIM, FG, TREE_BG, _report, _s, ui_font
 
 
 class QueueView(QAbstractScrollArea):
@@ -43,12 +43,10 @@ class QueueView(QAbstractScrollArea):
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         self.verticalScrollBar().valueChanged.connect(lambda _v: self.viewport().update())
-        self._row_font = QFont("Segoe UI")
-        self._row_font.setPixelSize(_s(14))
+        self._row_font = ui_font(_s(14))
         self._row_font_bold = QFont(self._row_font)
         self._row_font_bold.setWeight(QFont.Bold)
-        self._small_font = QFont("Segoe UI")
-        self._small_font.setPixelSize(_s(11))
+        self._small_font = ui_font(_s(11))
         self._small_font.setWeight(QFont.Bold)
         self._head_font = QFont(self._row_font)
         self._head_font.setPixelSize(_s(14))

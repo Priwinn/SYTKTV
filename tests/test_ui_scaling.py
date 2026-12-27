@@ -71,6 +71,20 @@ class UiScalingTests(unittest.TestCase):
         self.assertNotEqual(view.ROW_H, int(34 * 1.5 + 0.5))
         self.assertGreater(scale, theme._MIN_UI_SCALE)
 
+    def test_title_fonts_name_a_chinese_font(self):
+        from ui.qt.widgets.latest_additions import LatestAdditionsView
+        from ui.qt.widgets.queue_view import QueueView
+        from ui.qt.widgets.scrolling_line import ScrollingLine
+
+        view = QueueView(SimpleNamespace(player=None))
+        latest = LatestAdditionsView()
+        line = ScrollingLine("Playing:", theme.FG)
+        for widget in (view, latest, line):
+            self.addCleanup(widget.deleteLater)
+        for font in (view._row_font, view._row_font_bold, latest._row_font, line._font):
+            self.assertEqual(font.families(), ["Segoe UI", "Microsoft YaHei UI"])
+        self.assertIn('font-family: "Segoe UI", "Microsoft YaHei UI";', theme._build_qss())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,7 @@ import os
 import tempfile
 
 from PIL import Image, ImageDraw
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QFont, QPixmap
 
 
 # Refined slate palette matching the approved PySide6 mockup.
@@ -18,6 +18,11 @@ CARD = "#24374e"
 FIELD = "#132033"
 EDGE = "#334b66"
 TREE_BG = "#192739"
+# Segoe UI has no Chinese characters. Without a named fallback, Windows draws
+# simplified-only characters in a different font from the others in a title.
+UI_FONTS = ["Segoe UI", "Microsoft YaHei UI"]
+UI_FONT_CSS = ", ".join(f'"{name}"' for name in UI_FONTS)
+
 FG = "#f1f5f9"
 DIM = "#93a4bd"
 CYAN = "#22d3ee"
@@ -143,6 +148,13 @@ def _ensure_chevron_assets() -> tuple[str, str]:
     return down_path, right_path
 
 
+def ui_font(px: int) -> QFont:
+    font = QFont()
+    font.setFamilies(UI_FONTS)
+    font.setPixelSize(px)
+    return font
+
+
 def _build_qss(down_path: str | None = None) -> str:
     arrow = down_path.replace("\\", "/") if down_path and os.path.exists(down_path) else ""
     arrow_rule = (
@@ -175,7 +187,7 @@ QFrame#qrCard {{
     border-radius: {_s(8)}px;
 }}
 
-QLabel {{ background: transparent; color: {FG}; font-family: "Segoe UI"; }}
+QLabel {{ background: transparent; color: {FG}; font-family: {UI_FONT_CSS}; }}
 QLabel#caption {{ color: #9db2cc; font-size: {_s(11)}px; font-weight: 700; }}
 QLabel#fieldCaption {{ color: #9db2cc; font-size: {_s(10)}px; font-weight: 700; }}
 QLabel#legendTitle {{ color: #9db2cc; font-size: {_s(11)}px; font-weight: 700; }}
@@ -184,7 +196,7 @@ QPushButton {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #375473, stop:0.5 #2b4360, stop:1 #21364e);
     color: #f3f7ff; border: 1px solid #4b6b8c;
-    border-radius: {_s(5)}px; padding: 0px; font-family: "Segoe UI";
+    border-radius: {_s(5)}px; padding: 0px; font-family: {UI_FONT_CSS};
     font-size: {_s(15)}px; font-weight: 700;
 }}
 QPushButton:hover {{
@@ -237,7 +249,7 @@ QPushButton#cornerQuit {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #dc2626, stop:0.6 #b91c1c, stop:1 #7f1d1d);
     color: #fee2e2; border: 1px solid #fca5a5;
-    border-radius: {_s(2.5)}px; padding: 0px; font-family: "Segoe UI";
+    border-radius: {_s(2.5)}px; padding: 0px; font-family: {UI_FONT_CSS};
     font-size: {_s(16)}px; font-weight: 700;
 }}
 QPushButton#cornerQuit:hover {{
@@ -270,7 +282,7 @@ QComboBox {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #0d192a, stop:1 #132439);
     color: {FG}; border: 1px solid #36516f;
-    border-radius: {_s(5)}px; padding: 0px {_s(10)}px; font-family: "Segoe UI";
+    border-radius: {_s(5)}px; padding: 0px {_s(10)}px; font-family: {UI_FONT_CSS};
     font-size: {_s(13)}px; font-weight: 600;
 }}
 QComboBox:hover {{ border-color: #5e83a8; }}
@@ -289,7 +301,7 @@ QLineEdit {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #0d192a, stop:1 #132439);
     color: {FG}; border: 1px solid #36516f;
-    border-radius: {_s(4.5)}px; padding: 0px {_s(9)}px; font-family: "Segoe UI";
+    border-radius: {_s(4.5)}px; padding: 0px {_s(9)}px; font-family: {UI_FONT_CSS};
     font-size: {_s(13)}px; selection-background-color: #0ea5b7;
 }}
 QLineEdit:hover {{ border-color: #5e83a8; }}
@@ -317,6 +329,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: tran
 QToolTip {{
     background: #101d2e; color: {FG}; border: 1px solid #4f7091;
     border-radius: {_s(4)}px;
-    padding: {_s(4)}px {_s(6)}px; font-family: "Segoe UI"; font-size: {_s(12)}px;
+    padding: {_s(4)}px {_s(6)}px; font-family: {UI_FONT_CSS}; font-size: {_s(12)}px;
 }}
 """

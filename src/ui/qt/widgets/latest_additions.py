@@ -7,7 +7,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, 
 from PySide6.QtWidgets import QWidget
 
 from ui.qt.snapshot import _queue_col_layout
-from ui.qt.theme import _CAT_PALETTE, FG, TREE_BG, _s
+from ui.qt.theme import _CAT_PALETTE, FG, TREE_BG, _s, ui_font
 
 
 class LatestAdditionsView(QWidget):
@@ -23,8 +23,7 @@ class LatestAdditionsView(QWidget):
         self.show_adder = False
         self.ROW_H = _s(34)
         self.setFixedHeight(self.ROWS * self.ROW_H + _s(8))
-        self._row_font = QFont("Segoe UI")
-        self._row_font.setPixelSize(_s(14))
+        self._row_font = ui_font(_s(14))
         self._row_font_bold = QFont(self._row_font)
         self._row_font_bold.setWeight(QFont.Bold)
 

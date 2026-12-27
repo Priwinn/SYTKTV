@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ui.qt.theme import FG, _s, _ui_scale
+from ui.qt.theme import FG, _s, _ui_scale, ui_font
 
 
 class ScrollingLine(QWidget):
@@ -17,8 +17,7 @@ class ScrollingLine(QWidget):
         self._prefix = prefix
         self._prefix_color = QColor(prefix_color)
         self._text = ""
-        self._font = QFont("Segoe UI")
-        self._font.setPixelSize(int(font_px))
+        self._font = ui_font(int(font_px))
         self._font.setWeight(QFont.Bold)
         self._fm = QFontMetrics(self._font)
         self._offset = 0.0
