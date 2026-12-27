@@ -41,7 +41,8 @@ def _load_tables():
     if "tables" in _cache:
         return _cache["tables"]
     tables = {"han": {}, "kanji": {}, "kana": {}, "kana_combo": {},
-              "macron": {}, "word_readings": {}, "kanji_overrides": {}}
+              "macron": {}, "word_readings": {}, "kanji_overrides": {},
+              "zh_phrases": {}}
     try:
         with open(_DATA_JS, encoding="utf-8") as f:
             raw = f.read()
@@ -59,6 +60,11 @@ def _load_tables():
         tables["macron"] = _extract_object(src, "MACRON")
         tables["word_readings"] = _extract_object(src, "WORD_READINGS")
         tables["kanji_overrides"] = _extract_object(src, "KANJI_OVERRIDES")
+        tables["zh_phrases"] = {
+            phrase: reading
+            for reading, phrases in _extract_object(src, "ZH_PHRASES").items()
+            for phrase in phrases.split()
+        }
     except Exception:
         pass
     tables["max_word_len"] = max(

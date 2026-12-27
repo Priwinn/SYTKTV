@@ -12,7 +12,7 @@ const ext = path.resolve(process.argv[2]);
 Object.defineProperty(globalThis, "navigator", { value: { language: "" }, configurable: true });
 const manifest = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8"));
 const allScripts = manifest.content_scripts[0].js;
-for (const file of allScripts.slice(0, allScripts.indexOf("lyrics.js") + 1)) {
+for (const file of allScripts.slice(0, allScripts.indexOf("romanization.js") + 1)) {
   vm.runInThisContext(fs.readFileSync(path.join(ext, file), "utf8"), { filename: file });
 }
 const S = globalThis.__sytktvLyricsParts;
@@ -87,6 +87,7 @@ const ADAPTERS = {
       d.words, d.duration, d.language, {});
     return { words: words(out.words), lines: grouped(out.lines) };
   },
+  pinyin: (d) => globalThis.SYTKTVRomaji.annotate(d.text).match(/<rt[^>]*>([^<]*)<\/rt>/)[1],
   speaker_themes: (d) => Object.fromEntries(
     Object.entries(S.buildSpeakerThemes(d.lines)).map(([label, theme]) => [label, theme.highlight])),
 };

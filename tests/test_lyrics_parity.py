@@ -25,6 +25,7 @@ from backend.lyrics.render.speakers import build_speaker_themes
 from backend.services import asr_config
 from backend.services import lyrics_metadata as md
 from backend.services.preprocess.lyrics_pipeline import LyricsPipelineMixin
+from backend.services.romanization import romanize_groups
 
 FIXTURES = ROOT / "tests" / "fixtures" / "lyrics_parity"
 NODE = shutil.which("node")
@@ -120,6 +121,7 @@ ADAPTERS = {
     "pregroup": lambda d: _grouped(_pregroup_asr_words(d["words"])),
     "group_raw": lambda d: _grouped(rl._words_to_lines(d["words"])),
     "mapping": _mapping,
+    "pinyin": lambda d: " ".join(g[1] for g in romanize_groups(d["text"], "zh")),
     "speaker_themes": lambda d: {
         label: theme["highlight"]
         for label, theme in build_speaker_themes(d["lines"]).items()

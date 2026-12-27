@@ -320,6 +320,42 @@
   };
   const MAX_WORD_LEN = Math.max(...Object.keys(WORD_READINGS).map((w) => [...w].length));
 
+  // Chinese readings of 了 and 着/著 by phrase; the longest phrase around the
+  // character wins, so longer entries undo a shorter match (为了解脱). Phrases
+  // with 着 also match 著. The app parses this table too (romanization/data.py).
+  const ZH_PHRASES = {
+    "liǎo": "了解 了不起 了结 了結 了断 了斷 不了了之 没完没了 沒完沒了 一了百了 一目了然 了然于心 了然於心 了如指掌 简单明了 簡單明了 了却心愿 了卻心願 了无痕 了無痕 了无牵挂 了無牽掛 了无遗憾 了無遺憾 未了 末了",
+    "le": "了解脱 了解脫 了解释 了解釋 了解开 了解開 了解决 了解決 了解放 了解药 了解藥 了结果 了結果 了结局 了結局 了结束 了結束 了结婚 了結婚 了断线 了斷線 了断肠 了斷腸 觉得了 覺得了 懂得了 记得了 記得了 晓得了 曉得了 认得了 認得了 获得了 獲得了 取得了 赢得了 贏得了 值得了 舍得了 捨得了 显得了 顯得了 变得了 變得了",
+    "zháo": "睡着 找着了 猜着了 着急 着迷 着火 着凉 着涼 着魔 着慌",
+    "zhuó": "执着 執着 衣着 着装 着裝 着陆 着陸 沉着 附着 着实 着實 没着落 沒着落 有着落 无着落 無着落",
+    "zhe": "沉睡着 着急忙 着迷人 着迷茫 着迷雾 着迷霧 着迷离 着迷離 着迷路 着迷宫 着迷宮 着火车 着火車 着火光 着火焰 着火花 着凉风 着涼風 着凉爽 着涼爽 着魔鬼 着魔法 着慌张 着慌張 着慌乱 着慌亂 觉得着 覺得着 记得着 記得着",
+    "zhù": "著名 著作 著称 著稱 显著 顯著 名著 巨著 原著 译著 譯著 专著 專著 论著 論著 昭著 卓著 土著 编著 編著",
+  };
+  const ZH_PHRASE_READING = new Map();
+  for (const [reading, phrases] of Object.entries(ZH_PHRASES)) {
+    for (const phrase of phrases.split(" ")) ZH_PHRASE_READING.set(phrase, reading);
+  }
+  const ZH_MAX_PHRASE = Math.max(...[...ZH_PHRASE_READING.keys()].map((p) => p.length));
+
+  // Reading of 了/着/著 at run[k]; mirrored by romanization/chinese.py.
+  function zhParticleReading(run, k) {
+    for (let len = Math.min(ZH_MAX_PHRASE, run.length); len > 1; len--) {
+      for (let s = Math.max(0, k - len + 1); s <= k && s + len <= run.length; s++) {
+        const part = run.slice(s, s + len).join("");
+        const reading = ZH_PHRASE_READING.get(part) || ZH_PHRASE_READING.get(part.replace(/著/g, "着"));
+        if (reading) return reading;
+      }
+    }
+    // 忘不了, 忘得了, 睡不着, 找得着: the "can / can't" complement.
+    const complement = run[k - 1] === "不" || (run[k - 1] === "得" && k > 1);
+    if (run[k] === "了") return complement ? "liǎo" : "le";
+    return complement ? "zháo" : "zhe";
+  }
+
+  function zhReading(run, k) {
+    return "了着著".includes(run[k]) ? zhParticleReading(run, k) : HAN[run[k]] || null;
+  }
+
   function annotate(text) {
     const chars = [...(text || "")];
     const hasKana = chars.some(isKana);
@@ -400,7 +436,7 @@
         let j = i;
         while (j < chars.length && isHan(chars[j])) j++;
         const run = chars.slice(i, j);
-        const roms = run.map((c) => HAN[c] || null);
+        const roms = run.map((_, k) => zhReading(run, k));
         if (roms.every(Boolean)) {
           flushBuffer();
           html += rtHtml(run.join(""), roms.join(" "), run.length);

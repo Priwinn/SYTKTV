@@ -119,7 +119,7 @@ def romanize_groups(text, mode=None):
             while j < len(chars) and _is_han(chars[j]):
                 j += 1
             run = chars[i:j]
-            full, roms = _zh_han_run(run, han_map)
+            full, roms = _zh_han_run(run, han_map, tables["zh_phrases"])
             if full is not None:
                 flush_buffer()
                 groups.append((full[0], full[1], i, len(run)))
